@@ -1,7 +1,8 @@
 /** Whose estate this instance watches.
  *
- *  The home headline, the tab title and the login card all name the operator's
- *  organisation rather than the product. A DCIM shows somebody THEIR
+ *  The home headline and the login card name the operator's organisation
+ *  rather than the product (the tab names the product and the page: see
+ *  `lib/pageTitle.ts`). A DCIM shows somebody THEIR
  *  datacentres; the product name is identical on every install, and an
  *  operator signed into two instances needs to know which estate they are
  *  about to acknowledge an alarm on.
@@ -11,7 +12,6 @@
  *  redeployed, never between two renders.
  */
 
-import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, type Instance } from '../api/client';
 
@@ -25,13 +25,4 @@ export function useOrg(): string {
     retry: false,
   });
   return data?.org_name || PRODUCT_NAME;
-}
-
-/** Put the estate's name in the tab, so two open instances are tellable apart
- *  from the tab strip rather than by clicking into one. */
-export function useOrgTitle(suffix?: string) {
-  const org = useOrg();
-  useEffect(() => {
-    document.title = suffix ? `${suffix} · ${org}` : org;
-  }, [org, suffix]);
 }

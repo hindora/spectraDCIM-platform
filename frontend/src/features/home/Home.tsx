@@ -47,7 +47,7 @@ import { FacilityToggle } from '../../components/estate';
 import { isWhiteSpace } from '../estate/useEstateTable';
 import { useHoverTip } from '../../components/HoverTip';
 import { useColumnWidths } from '../../lib/useColumnWidths';
-import { useOrg, useOrgTitle } from '../../lib/useOrg';
+import { useOrg } from '../../lib/useOrg';
 import { ALARM_EVENTS, useInvalidateOn, useTopics } from '../../ws/useSocket';
 import { SiteDrawer } from './SiteDrawer';
 import { RoomDrawer } from './RoomDrawer';
@@ -263,7 +263,6 @@ export function Home() {
 
   // The estate's name, in the headline and in the browser tab.
   const org = useOrg();
-  useOrgTitle();
 
   // The old alarm list's addresses, answered here: ?alarm=<id> opens that
   // condition's detail on top of the page (a ticket back-link, an email),

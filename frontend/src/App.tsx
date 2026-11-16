@@ -23,6 +23,7 @@ import { PollProfiles } from './features/settings/PollProfiles';
 import { Pools } from './features/settings/Pools';
 import { SettingsLayout } from './features/settings/SettingsLayout';
 import { BrandLogo } from './components/BrandLogo';
+import { usePageTitle } from './lib/pageTitle';
 import { TrustBanner } from './components/TrustBanner';
 import { UserMenu } from './components/UserMenu';
 import { Home } from './features/home/Home';
@@ -232,6 +233,7 @@ export default function App() {
   }, [arriving]);
   const location = useLocation();
   const navigate = useNavigate();
+  usePageTitle(authed ? undefined : 'Sign in');
   // A 401 anywhere ends the session for everything, so the shell has to hear
   // about it. Without this the token was cleared and nothing else happened:
   // the app kept rendering over a cache it could no longer refresh, and each
