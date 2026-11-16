@@ -95,12 +95,12 @@ against the running platform and simulator, with a full build plan. **Not built.
 |---|---|
 | `34-power-page-plan.md` | Bringing `/power` to Thermal's standard: Phase 0 fixes (same-day window, coincident site peak, NOW delta, PUE thresholds), Thermal-parity rack level + alarms + bands, trend panels, supply-chain tab with a reframed redundancy census, energy PUE / headroom / stranded kW / EV2 circuits, simulator-gated items, deploy order, UX checklist, risks, open questions |
 
+The headline finding: **no LLM in the detection path.** Rules and classical
+statistics detect; an optional, evidence-bound LLM may explain an incident
+after the fact, and the system must work fully with it switched off.
+
 ## Security (`39`)
 
 | Doc | Contents |
 |---|---|
 | `39-security-owasp-review.md` | **Findings, nothing fixed yet**, 2026-11-16: code review of backend, frontend, collector and deploy against the OWASP Top 10 (2021); verdict per category, every finding with severity, confidence and file:line, and a ranked fix checklist (F1-F21). Start with F1 user store, F2 login throttling, F3 dev collector config in packages. The simulator has its own in its repo, `docs/SECURITY_OWASP_REVIEW.md`. |
-
-The headline finding: **no LLM in the detection path.** Rules and classical
-statistics detect; an optional, evidence-bound LLM may explain an incident
-after the fact, and the system must work fully with it switched off.
