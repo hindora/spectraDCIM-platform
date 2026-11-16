@@ -8,12 +8,14 @@ fan-out.
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from sqlalchemy.exc import DBAPIError
 
 from app import __version__
 from app.api.v1 import api_router
@@ -140,8 +142,50 @@ def create_app() -> FastAPI:
                      "instance": request.url.path},
         )
 
+    @app.exception_handler(DBAPIError)
+    async def database_error(request: Request, exc: DBAPIError) -> JSONResponse:
+        # Most ids here are UUIDs carried in the path as text and cast by the
+        # query. "/devices/42" therefore failed in the DRIVER, as a DataError,
+        # and came back as a 500 - a server fault reported for what is a wrong
+        # address. One handler rather than a check in each of ~150 routes,
+        # because the next route added would not have had the check either.
+        param = malformed_path_id(exc, request.path_params)
+        if param is None:
+            return await unhandled(request, exc)
+        log.info("malformed id in path", path=request.url.path, param=param)
+        return JSONResponse(
+            status_code=404,
+            content={"type": "https://dcim/errors/not-found",
+                     "title": "Not Found",
+                     "status": 404,
+                     "detail": f"{param} is not a valid id",
+                     "instance": request.url.path},
+        )
+
     app.include_router(api_router, prefix=settings.api_prefix)
     return app
+
+
+def malformed_path_id(exc: DBAPIError, path_params: Mapping[str, Any]) -> str | None:
+    """The path parameter a database error is complaining about, if it is one.
+
+    Deliberately narrow. A DataError is also what a bug in our own SQL looks
+    like, and that has to stay a 500 where somebody will see it. It is the
+    caller's mistake only when BOTH hold: the driver or the server rejected a
+    value as a UUID, and the rejected value is one the caller put in the path.
+
+    The two wordings are the two places the cast can fail: asyncpg, encoding
+    the argument (``invalid UUID '42'``), and PostgreSQL, casting text
+    (``invalid input syntax for type uuid: "42"``).
+    """
+    text = str(exc.orig) if exc.orig is not None else str(exc)
+    if "uuid" not in text.lower():
+        return None
+    for name, value in path_params.items():
+        value = str(value)
+        if value and (f"'{value}'" in text or f'"{value}"' in text):
+            return name
+    return None
 
 
 app = create_app()
