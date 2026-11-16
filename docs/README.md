@@ -99,6 +99,13 @@ The headline finding: **no LLM in the detection path.** Rules and classical
 statistics detect; an optional, evidence-bound LLM may explain an incident
 after the fact, and the system must work fully with it switched off.
 
+## Alarm and incident system (`37`–`38`)
+
+| Doc | Contents |
+|---|---|
+| `37-alarm-and-incident-architecture.md` | **As built**, 2026-11-13: alarm / finding / incident vocabulary, component view (simulator → collectors → Redis streams → ingest workers → Postgres → API → websocket → React), tech stack, the nine alarm sources, the pipeline (dwell, hysteresis, one row per key, trap + poll on one row, reconciliation, state machine), data model and taxonomy, the three correlation layers, the anomaly layer in summary, how an incident forms, email / Jira / websocket fan-out, the API surface, every UI route and component with its data source and refresh, operations facts, and 24 items of drift between code and docs 11/18/29/30 |
+| `38-ml-and-ai-integration-plan.md` | **Plan for review**, 2026-11-13: review of the proposed ML/AI integration plan against the platform as built and docs 28-33; what already exists, what conflicts, what is missing; revised phases (lifecycle fixes, incident as operator record, power/network incidents, cause scoring, forecast detectors, evidence bundle and explainer, measurement); every UI surface that changes; what is deliberately not built; decisions owed. |
+
 ## Security (`39`)
 
 | Doc | Contents |
