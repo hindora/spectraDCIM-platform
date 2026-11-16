@@ -1399,3 +1399,19 @@ html[data-input="pointer"] input[type="range"]:focus-visible::-webkit-slider-thu
    instead. Pointer maths stays right: offsetX and the measured size are both
    screen pixels. */
 .r3f-fill canvas { width: 100% !important; height: 100% !important; }
+
+/* --- brand logo ----------------------------------------------------------- */
+
+/* Two pieces of artwork, one shown: the dark-ground logo unless the palette is
+   light. Same three-way key as the palette blocks above, so the logo can never
+   disagree with the page it sits on. Height is set where it is used; width
+   follows from the artwork. */
+.brand-logo { display: inline-flex; align-items: center; flex: none; line-height: 0; }
+.brand-logo-img { display: block; width: auto; height: 32px; user-select: none; }
+.brand-logo-img.on-light { display: none; }
+:root[data-theme="light"] .brand-logo-img.on-dark { display: none; }
+:root[data-theme="light"] .brand-logo-img.on-light { display: block; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .brand-logo-img.on-dark { display: none; }
+  :root:not([data-theme='dark']) .brand-logo-img.on-light { display: block; }
+}

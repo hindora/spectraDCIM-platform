@@ -197,10 +197,7 @@
 .topnav a, .topnav .sep { flex: none; white-space: nowrap; }
 .topbar .brand, .topbar .utilities { flex: none; }
 .topbar .brand { display: flex; align-items: center; gap: 10px; }
-.topbar .brand .mark {
-  width: 28px; height: 28px; border-radius: 7px; background: var(--accent);
-}
-.topbar .brand .wordmark { font-size: 16px; font-weight: 700; letter-spacing: .02em; }
+.topbar .brand .brand-logo-img { height: 34px; }
 
 /* The browser's full screen, from the row's end: an icon with a hit area
    the size of the row, so it does not read as a stray glyph. */

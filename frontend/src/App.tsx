@@ -22,6 +22,7 @@ import { Credentials } from './features/settings/Credentials';
 import { PollProfiles } from './features/settings/PollProfiles';
 import { Pools } from './features/settings/Pools';
 import { SettingsLayout } from './features/settings/SettingsLayout';
+import { BrandLogo } from './components/BrandLogo';
 import { TrustBanner } from './components/TrustBanner';
 import { UserMenu } from './components/UserMenu';
 import { Home } from './features/home/Home';
@@ -123,11 +124,10 @@ function TopBar({ onSignOut }: { onSignOut: () => void }) {
   return (
     <header className="topbar">
       <div className="brand">
-        <span className="mark" aria-hidden />
         {/* The product, not the customer. Top-left is where a user looks to
             know WHICH TOOL they are in; the estate's name is the page's
             headline, and printing it in both places says neither. */}
-        <span className="wordmark">DCIM</span>
+        <BrandLogo />
       </div>
 
       <nav className="topnav" aria-label="Primary">

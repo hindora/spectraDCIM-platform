@@ -19,6 +19,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, setToken, type Instance } from '../../api/client';
+import { BrandLogo } from '../../components/BrandLogo';
 import { Notice } from '../../components/Notice';
 import { useOrg } from '../../lib/useOrg';
 import aisle from '../../assets/login/racks.jpg';
@@ -182,6 +183,7 @@ export function Login({ onDone, returnTo }: { onDone: () => void; returnTo?: str
       </section>
 
       <form className="login-panel" onSubmit={submit} noValidate>
+        <BrandLogo className="login-brand" />
         <h2>Sign in</h2>
         <p className="login-sub">
           {returnTo ? 'Your session expired. Sign in to continue where you were.'
