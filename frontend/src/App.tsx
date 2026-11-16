@@ -23,6 +23,7 @@ import { PollProfiles } from './features/settings/PollProfiles';
 import { Pools } from './features/settings/Pools';
 import { SettingsLayout } from './features/settings/SettingsLayout';
 import { BrandLogo } from './components/BrandLogo';
+import { ErrorBoundary, NotFoundPage } from './components/PageState';
 import { usePageTitle } from './lib/pageTitle';
 import { TrustBanner } from './components/TrustBanner';
 import { UserMenu } from './components/UserMenu';
@@ -268,6 +269,9 @@ export default function App() {
       <TrustBanner />
       <TopBar onSignOut={() => { setToken(null); setAuthed(false); }} />
       <main>
+        {/* Inside the shell, so a page that throws leaves the top bar and the
+            way out standing; keyed on the path so moving on clears it. */}
+        <ErrorBoundary resetKey={location.pathname}>
         <Routes>
           <Route path="/" element={<Home />} />
 
@@ -319,6 +323,7 @@ export default function App() {
             <Route path="parts/:id" element={<PartDetail />} />
             <Route path="reservations" element={<ReservationList />} />
             <Route path="admin/tags" element={<TagAdmin />} />
+            <Route path="*" element={<NotFoundPage />} />
           </Route>
 
           {/* Reached from rows, drill-downs and links rather than the nav. */}
@@ -369,9 +374,14 @@ export default function App() {
             <Route path="notifications" element={<Notifications />} />
             <Route path="organisation" element={<Organisation />} />
             <Route path="appearance" element={<Appearance />} />
+            <Route path="*" element={<NotFoundPage />} />
           </Route>
-          <Route path="*" element={<Navigate to="/" replace />} />
+          {/* An address that matches nothing says so. It used to go to the home
+              page without a word, which a mistyped link and a dead bookmark
+              could not tell from the app ignoring them. */}
+          <Route path="*" element={<Page><NotFoundPage /></Page>} />
         </Routes>
+        </ErrorBoundary>
       </main>
       <Footer />
     </div>

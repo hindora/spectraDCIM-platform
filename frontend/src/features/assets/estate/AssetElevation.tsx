@@ -7,6 +7,7 @@ import { humanise } from '../../../lib/format';
 import { useHoverTip } from '../../../components/HoverTip';
 import { rackLabel, rowLabel } from './labels';
 import { Notice } from '../../../components/Notice';
+import { RecordNotFound, isNotFound } from '../../../components/PageState';
 
 /** What kind of thing occupies a slot, as a colour stripe. The hues are the
  *  console's own category tokens - power amber, cooling teal, network
@@ -67,6 +68,9 @@ export function AssetElevation() {
   });
   const { bind, tipEl } = useHoverTip();
 
+  if (isNotFound(error)) {
+    return <RecordNotFound kind="rack" id={id} listTo="/assets/estate" listLabel="The estate" />;
+  }
   if (error) return <Notice tone="error">Failed to load: {String(error)}</Notice>;
   if (isLoading || !data) return <p className="muted">Loading…</p>;
 

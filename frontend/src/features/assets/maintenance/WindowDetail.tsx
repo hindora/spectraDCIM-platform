@@ -6,6 +6,7 @@ import { usePaged } from '../../../components/Pagination';
 import { humanise, oneLine, relativeTime, untilTime } from '../../../lib/format';
 import { Tip } from '../../../components/HoverTip';
 import { Notice } from '../../../components/Notice';
+import { RecordNotFound, isNotFound } from '../../../components/PageState';
 
 /** One window: what it covers, and what it is holding back.
  *
@@ -51,6 +52,9 @@ export function WindowDetail() {
   const pagedTargets = usePaged(data?.targets ?? [], { noun: 'devices' });
   const pagedShelved = usePaged(data?.shelved ?? [], { noun: 'alarms' });
 
+  if (isNotFound(error)) {
+    return <RecordNotFound kind="maintenance window" id={id} listTo="/assets/maintenance" listLabel="All maintenance windows" />;
+  }
   if (error) return <Notice tone="error">Failed to load: {String(error)}</Notice>;
   if (isLoading || !data) return <p className="muted">Loading…</p>;
 

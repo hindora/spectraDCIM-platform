@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
-  ApiError,
   api,
   type CollectorDetail as Detail,
   type CollectorEndpoint,
@@ -15,6 +14,7 @@ import { usePaged } from '../../components/Pagination';
 import { KpiBand, type Kpi } from '../../components/estate';
 import { StateBadge } from './Collectors';
 import { Notice } from '../../components/Notice';
+import { RecordNotFound, isNotFound } from '../../components/PageState';
 
 /** One collector (docs/26 Phase 8): who it is, whether it is well, and what
  *  it is responsible for.
@@ -33,15 +33,14 @@ export function CollectorDetail() {
   });
 
   if (page.isLoading) return <p className="muted">Loading…</p>;
+  if (isNotFound(page.error)) {
+    return <RecordNotFound kind="collector" id={id} listTo="/settings/collectors" listLabel="All collectors" />;
+  }
   if (page.error) {
     return (
       <div className="stack">
         <p><Link to="/settings/collectors">← Collectors</Link></p>
-        <Notice tone="error">
-          {page.error instanceof ApiError && page.error.status === 404
-            ? <>No collector called <span className="mono">{id}</span>.</>
-            : 'Could not load this collector.'}
-        </Notice>
+        <Notice tone="error">Could not load this collector.</Notice>
       </div>
     );
   }

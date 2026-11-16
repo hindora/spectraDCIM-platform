@@ -6,6 +6,7 @@ import {
 import { humanise } from '../../../lib/format';
 import { rackLabel, rowLabel } from './labels';
 import { Notice } from '../../../components/Notice';
+import { RecordNotFound, isNotFound } from '../../../components/PageState';
 
 /** The racks in one room, walked the way the floor is: row by row.
  *
@@ -36,6 +37,9 @@ export function RoomView() {
     enabled: Boolean(id),
   });
 
+  if (isNotFound(error)) {
+    return <RecordNotFound kind="room" id={id} listTo="/assets/estate" listLabel="The estate" />;
+  }
   if (error) return <Notice tone="error">Failed to load: {String(error)}</Notice>;
   if (isLoading) return <p className="muted">Loading…</p>;
 

@@ -30,6 +30,7 @@ import {
 } from '../../lib/format';
 import './devices.css';
 import { Notice } from '../../components/Notice';
+import { RecordNotFound, isNotFound, isUuid } from '../../components/PageState';
 
 /** One device, the way an operator reads it.
  *
@@ -121,6 +122,9 @@ export function DeviceDetail() {
     retry: false,
   });
 
+  if (!isUuid(id) || isNotFound(device.error)) {
+    return <RecordNotFound kind="device" id={id} listTo="/devices" listLabel="All devices" />;
+  }
   if (device.isLoading) return <p className="muted">Loading…</p>;
   if (device.error) return <Notice tone="error">Failed to load: {String(device.error)}</Notice>;
   if (!device.data) return null;

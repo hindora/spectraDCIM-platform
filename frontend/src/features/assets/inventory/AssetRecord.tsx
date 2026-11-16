@@ -23,6 +23,7 @@ import { DeviceEditor } from '../../devices/DeviceEditor';
 import { ActionGlyph } from '../../../components/ActionGlyph';
 import '../../devices/devices.css';
 import { Notice } from '../../../components/Notice';
+import { RecordNotFound, isNotFound } from '../../../components/PageState';
 
 /** One asset, as an asset.
  *
@@ -128,6 +129,9 @@ export function AssetRecord() {
     enabled: Boolean(id) && tab === 'connections', retry: false,
   });
 
+  if (isNotFound(error)) {
+    return <RecordNotFound kind="asset" id={id} listTo="/assets/inventory" listLabel="All assets" />;
+  }
   if (error) return <Notice tone="error">Failed to load: {String(error)}</Notice>;
   if (isLoading || !data) return <p className="muted">Loading…</p>;
 

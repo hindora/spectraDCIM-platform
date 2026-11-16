@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App';
+import { ApiError } from './api/client';
+import { ErrorBoundary } from './components/PageState';
 import { apply, getMode, watchSystem } from './lib/theme';
 import { watchInputModality } from './lib/inputModality';
 import './index.css';
@@ -31,7 +33,10 @@ const queryClient = new QueryClient({
       // applies deltas on top; it will never be the source of truth after a
       // reconnect gap.
       staleTime: 5_000,
-      retry: 1,
+      // Once more for a network blip or a 5xx. Not for a 4xx: asking again
+      // for a record that is not there only delays saying so.
+      retry: (failures, error) =>
+        failures < 1 && !(error instanceof ApiError && error.status >= 400 && error.status < 500),
       refetchOnWindowFocus: false,
     },
   },
@@ -44,7 +49,8 @@ createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <App />
+        {/* The last line: for when it is the shell itself that threw. */}
+        <ErrorBoundary><App /></ErrorBoundary>
       </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>,

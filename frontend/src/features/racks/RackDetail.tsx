@@ -10,6 +10,7 @@ import {
 import { CategoryGlyph } from '../../components/CategoryGlyph';
 import { ActionGlyph } from '../../components/ActionGlyph';
 import { Notice } from '../../components/Notice';
+import { RecordNotFound, isNotFound } from '../../components/PageState';
 import { DeviceAlarms } from '../devices/DeviceAlarms';
 import { humanise, relativeTime, statusClass } from '../../lib/format';
 import { Elevation, OVERLAYS, type Overlay } from './Elevation';
@@ -95,6 +96,9 @@ export function RackDetail() {
   });
 
   if (detail.isLoading) return <p className="muted">Loading…</p>;
+  if (isNotFound(detail.error)) {
+    return <RecordNotFound kind="rack" id={id} listTo="/racks" listLabel="All racks" />;
+  }
   if (detail.error) return <Notice tone="error">Failed to load: {String(detail.error)}</Notice>;
   if (!detail.data) return null;
 

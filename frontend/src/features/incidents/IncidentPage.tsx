@@ -7,6 +7,7 @@ import {
 import { CategoryGlyph } from '../../components/CategoryGlyph';
 import { ActionGlyph } from '../../components/ActionGlyph';
 import { Notice } from '../../components/Notice';
+import { RecordNotFound, isNotFound } from '../../components/PageState';
 import { TimeChart, type ChartMark } from '../../components/TimeChart';
 import { usePaged } from '../../components/Pagination';
 import { AlarmDetailModal } from '../alarms/AlarmDetail';
@@ -130,13 +131,18 @@ export function IncidentPage() {
     setParams((p) => { p.delete('alarm'); return p; }, { replace: true });
 
   if (q.isLoading) return <IncidentSkeleton />;
-  if (q.isError) {
-    const gone = String(q.error).includes('404');
+  if (isNotFound(q.error)) {
     return (
       <div className="dv-page">
-        <Notice tone="error" heading={gone ? 'This incident is no longer on record' : 'The incident could not be read'}>
-          {gone ? 'It may have been superseded by a merge, or the link is old.' : String(q.error)}
-          {' '}<Link to="/incidents">All incidents</Link>
+        <RecordNotFound kind="incident" id={id} listTo="/incidents" listLabel="All incidents" />
+      </div>
+    );
+  }
+  if (q.isError) {
+    return (
+      <div className="dv-page">
+        <Notice tone="error" heading="The incident could not be read">
+          {String(q.error)}{' '}<Link to="/incidents">All incidents</Link>
         </Notice>
       </div>
     );

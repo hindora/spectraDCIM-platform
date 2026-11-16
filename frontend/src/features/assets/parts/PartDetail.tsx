@@ -12,6 +12,7 @@ import { usePaged } from '../../../components/Pagination';
 import { humanise, relativeTime } from '../../../lib/format';
 import { Dialog, DialogActions } from '../components/Dialog';
 import { Notice } from '../../../components/Notice';
+import { RecordNotFound, isNotFound } from '../../../components/PageState';
 
 /** One part: where it is, and every movement that got it there.
  *
@@ -42,6 +43,9 @@ export function PartDetail() {
   });
   const pagedLedger = usePaged(ledger?.items ?? [], { noun: 'movements' });
 
+  if (isNotFound(error)) {
+    return <RecordNotFound kind="part" id={id} listTo="/assets/parts" listLabel="All parts" />;
+  }
   if (error) return <Notice tone="error">Failed to load: {String(error)}</Notice>;
   if (isLoading || !data) return <p className="muted">Loading…</p>;
 
