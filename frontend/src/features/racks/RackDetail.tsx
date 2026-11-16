@@ -10,7 +10,7 @@ import {
 import { CategoryGlyph } from '../../components/CategoryGlyph';
 import { ActionGlyph } from '../../components/ActionGlyph';
 import { Notice } from '../../components/Notice';
-import { RecordNotFound, isNotFound } from '../../components/PageState';
+import { RecordNotFound, isNotFound, isUuid } from '../../components/PageState';
 import { DeviceAlarms } from '../devices/DeviceAlarms';
 import { humanise, relativeTime, statusClass } from '../../lib/format';
 import { Elevation, OVERLAYS, type Overlay } from './Elevation';
@@ -95,10 +95,10 @@ export function RackDetail() {
     refetchInterval: 15_000,
   });
 
-  if (detail.isLoading) return <p className="muted">Loading…</p>;
-  if (isNotFound(detail.error)) {
+  if (!isUuid(id) || isNotFound(detail.error)) {
     return <RecordNotFound kind="rack" id={id} listTo="/racks" listLabel="All racks" />;
   }
+  if (detail.isLoading) return <p className="muted">Loading…</p>;
   if (detail.error) return <Notice tone="error">Failed to load: {String(detail.error)}</Notice>;
   if (!detail.data) return null;
 

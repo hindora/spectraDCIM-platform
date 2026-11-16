@@ -28,9 +28,10 @@ export function isNotFound(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 404 || error.status === 422);
 }
 
-/** Device ids are UUIDs. An address carrying anything else - "/devices/42",
- *  a name pasted where the id goes - cannot match a device, and the server
- *  answers that one with a 500 rather than a 404, so it is settled here. */
+/** Devices, racks and incidents are keyed by UUID. An address carrying
+ *  anything else - "/devices/42", a name pasted where the id goes - cannot
+ *  match one, and the server does not answer those with a 404 (a 400 from one
+ *  endpoint, a 500 from two), so it is settled here before asking. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function isUuid(id: string): boolean {
   return UUID.test(id);

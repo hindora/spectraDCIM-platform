@@ -92,7 +92,9 @@ export function suggestPage(pathname: string): { to: string; name: string; withi
     if (word === first) return { to, name, within: true };
     // Also against the name on the link: "/network" for the Network map.
     const label = name.toLowerCase().split(' ').join('');
-    const score = Math.min(distance(first, word), distance(first, label));
+    // The start of a longer name is that name: "/network", "/floor", "/system".
+    const stem = first.length >= 4 && (label.startsWith(first) || word.startsWith(first));
+    const score = stem ? 0 : Math.min(distance(first, word), distance(first, label));
     if (!best || score < best.score) best = { to, name, score };
   }
   // Two slips in a long word, one in a short one. Looser than that and the

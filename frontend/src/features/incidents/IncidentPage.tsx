@@ -7,7 +7,7 @@ import {
 import { CategoryGlyph } from '../../components/CategoryGlyph';
 import { ActionGlyph } from '../../components/ActionGlyph';
 import { Notice } from '../../components/Notice';
-import { RecordNotFound, isNotFound } from '../../components/PageState';
+import { RecordNotFound, isNotFound, isUuid } from '../../components/PageState';
 import { TimeChart, type ChartMark } from '../../components/TimeChart';
 import { usePaged } from '../../components/Pagination';
 import { AlarmDetailModal } from '../alarms/AlarmDetail';
@@ -130,14 +130,14 @@ export function IncidentPage() {
   const closeAlarm = () =>
     setParams((p) => { p.delete('alarm'); return p; }, { replace: true });
 
-  if (q.isLoading) return <IncidentSkeleton />;
-  if (isNotFound(q.error)) {
+  if (!isUuid(id) || isNotFound(q.error)) {
     return (
       <div className="dv-page">
         <RecordNotFound kind="incident" id={id} listTo="/incidents" listLabel="All incidents" />
       </div>
     );
   }
+  if (q.isLoading) return <IncidentSkeleton />;
   if (q.isError) {
     return (
       <div className="dv-page">
