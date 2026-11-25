@@ -46,7 +46,7 @@ GDACS_EVENTS = (
     "https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH"
     "?eventlist=EQ;TC;FL;VO;WF&alertlevel=Orange;Red"
 )
-USER_AGENT = "dcim-platform world map (https://github.com/hindora/dcim-platform)"
+USER_AGENT = "dcim-platform world map (https://github.com/hindora/spectraDCIM-platform)"
 CACHE_TTL_S = 300.0
 TIMEOUT_S = 10.0
 

@@ -11,7 +11,7 @@
 
 [Unit]
 Description=DCIM collector
-Documentation=https://github.com/hindora/dcim-platform/blob/main/docs/26-collector-deployment-plan.md
+Documentation=https://github.com/hindora/spectraDCIM-platform/blob/main/docs/26-collector-deployment-plan.md
 After=network-online.target
 Wants=network-online.target
 

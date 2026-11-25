@@ -18,7 +18,7 @@ maintainer: "DCIM platform <noreply@example.com>"
 description: |
   DCIM platform collector: polls SNMP, Redfish, BACnet, Modbus and gNMI
   device planes and publishes canonical telemetry to the platform.
-homepage: https://github.com/hindora/dcim-platform
+homepage: https://github.com/hindora/spectraDCIM-platform
 license: proprietary
 
 contents:

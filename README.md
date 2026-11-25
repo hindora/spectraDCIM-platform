@@ -113,7 +113,7 @@ mirrored networking WSL reaches the published ports over 127.0.0.1.
 
 ```bash
 # in WSL, on the WSL filesystem (NOT /mnt/c - DrvFs makes pip and npm crawl)
-git clone https://github.com/hindora/dcim-platform.git ~/dcim-platform
+git clone https://github.com/hindora/spectraDCIM-platform.git ~/dcim-platform
 cd ~/dcim-platform
 
 cp deploy/.env.example deploy/.env    # then fill in every secret
