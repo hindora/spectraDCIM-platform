@@ -65,9 +65,9 @@ def _find_docker() -> str:
 DOCKER = _find_docker()
 WSL = ["wsl.exe", "-d", "Ubuntu", "--", "bash", "-lc"]
 
-COLLECTOR_CWD = "/home/hari/dcim-platform/collector"
+COLLECTOR_CWD = "/home/hari/spectraDCIM-platform/collector"
 COLLECTOR_CMD = "./bin/collector --config /home/hari/collector-live.yaml"
-WORKER_CWD = "/home/hari/dcim-platform"
+WORKER_CWD = "/home/hari/spectraDCIM-platform"
 WORKER_CMD = "./backend/.venv/bin/python -m app.ingest.worker"
 
 
@@ -113,7 +113,7 @@ def _relaunch(cwd: str, cmd: str, log: str) -> str:
     return f"""
 cd {cwd} || exit 1
 set -a
-. /home/hari/dcim-platform/deploy/.env
+. /home/hari/spectraDCIM-platform/deploy/.env
 set +a
 export DCIM_DATABASE_URL="postgresql+asyncpg://${{POSTGRES_USER:-dcim}}:${{POSTGRES_PASSWORD}}@127.0.0.1:5432/${{POSTGRES_DB:-dcim}}"
 export DCIM_REDIS_URL="redis://:${{REDIS_PASSWORD}}@127.0.0.1:6379/0"

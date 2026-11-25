@@ -3,7 +3,7 @@
 DCIM product built against the Datacenter Network Simulator (its device
 plane). Go collector, FastAPI backend, React frontend, PostgreSQL +
 TimescaleDB + Redis. Datastores run in Docker; backend, ingest worker,
-collector and UI run in WSL from `~/dcim-platform` via `scripts/dev.sh`.
+collector and UI run in WSL from `~/spectraDCIM-platform` via `scripts/dev.sh`.
 
 ## Chart rulebook
 

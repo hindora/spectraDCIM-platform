@@ -20,7 +20,7 @@ warn() { printf '%s[warn]%s %s\n' "$c_yellow" "$c_reset" "$*" >&2; }
 case "$ROOT" in
   /mnt/*) warn "this checkout is on a Windows drive ($ROOT).
        Under WSL that is slow for pip/npm and unreliable for file watching.
-       Prefer a clone inside the WSL filesystem, e.g. ~/dcim-platform." ;;
+       Prefer a clone inside the WSL filesystem, e.g. ~/spectraDCIM-platform." ;;
 esac
 
 # --------------------------------------------------------------- python

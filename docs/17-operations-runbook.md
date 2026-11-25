@@ -51,7 +51,7 @@ Authentication required`. It looks alive on every dashboard and moves no data.
 Use this preamble for **any** restart:
 
 ```bash
-cd /home/hari/dcim-platform
+cd /home/hari/spectraDCIM-platform
 set -a; . ./deploy/.env; set +a
 export DCIM_DATABASE_URL="postgresql+asyncpg://${POSTGRES_USER:-dcim}:${POSTGRES_PASSWORD}@127.0.0.1:5432/${POSTGRES_DB:-dcim}"
 export DCIM_REDIS_URL="redis://:${REDIS_PASSWORD}@127.0.0.1:6379/0"
@@ -61,17 +61,17 @@ export DCIM_REDIS_URL="redis://:${REDIS_PASSWORD}@127.0.0.1:6379/0"
 
 ```bash
 # collector
-cd /home/hari/dcim-platform/collector
+cd /home/hari/spectraDCIM-platform/collector
 setsid nohup ./bin/collector --config /home/hari/collector-live.yaml \
     > /home/hari/collector.log 2>&1 < /dev/null &
 
 # ingest worker
-cd /home/hari/dcim-platform
+cd /home/hari/spectraDCIM-platform
 setsid nohup ./backend/.venv/bin/python -m app.ingest.worker \
     > /home/hari/worker.log 2>&1 < /dev/null &
 
 # API
-cd /home/hari/dcim-platform
+cd /home/hari/spectraDCIM-platform
 setsid nohup ./backend/.venv/bin/python -m uvicorn app.main:app \
     --host 0.0.0.0 --port 8000 --app-dir backend \
     > /home/hari/api.log 2>&1 < /dev/null &
@@ -271,7 +271,7 @@ starts again from the same stream position with the same late timestamps.
 
 ### 6.1 Upgrading
 ```bash
-cd /home/hari/dcim-platform && git pull
+cd /home/hari/spectraDCIM-platform && git pull
 ./backend/.venv/bin/python -m alembic upgrade head     # with §2.1 env sourced
 # restart worker, then API, then collector
 ```
