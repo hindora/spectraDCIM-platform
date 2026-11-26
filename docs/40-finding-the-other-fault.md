@@ -232,6 +232,14 @@ CAUSE choice. The Live tab of every alarm panel is one list, worst first:
 - `GET /estate/alarm-board` returns it, paged in the database over a total
   order, with `q` searching titles, devices, conditions, rooms and sites.
   The panel's chips narrow it as they narrow everything else.
+- An incident is shown as one only once it is a cascade: its common alarm
+  is up (consequences on three devices, `CASCADE_MIN_DEVICES`, the ISA-18.2
+  flood point). Before that its row is its root alarm - "CHL1-DC1-CP:
+  Chiller high pressure", linked to the device - with what has followed it
+  so far under it. Operator's call, 2026-11-26: when a chiller's alarms
+  arrive it is the chiller; it becomes the incident later. The counters do
+  not move at the switch: it is one row either way. The incident rail and
+  the incident pages are unchanged and show it from the moment it opens.
 - History keeps the room table: a cleared condition has no live cause.
 - The counters and cells print the length of this list (operator's call,
   same day: IT read 0 during the plant failure while its panel listed the

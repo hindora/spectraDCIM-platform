@@ -290,3 +290,25 @@ def test_the_counter_reads_what_the_overview_returns():
     assert out["rows_by_group"]["it_network"] == 2
     assert out["rows_alarms_by_group"]["it_network"] == 2
     assert out["rows_by_category"]["it_equipment"] == 2 and out["rows_alarms"] == 3
+
+
+
+def test_an_incident_is_shown_as_one_only_once_it_is_a_cascade():
+    """Operator's call: when a chiller's alarms arrive it is the chiller,
+    and it becomes the incident when it becomes a cascade."""
+    import asyncio
+
+    from app.services import estate as svc
+    s = _BoardSession([])
+    asyncio.run(svc.alarm_board(s, categories=["cooling"]))
+    assert "x.alarm_type = 'cascade_incident'" in s.sql
+    assert "COALESCE(e.on, false) AS is_incident" in s.sql
+    assert "CASE WHEN e.on THEN i.title END AS title" in s.sql
+    # Before then the row is named by the incident's root alarm.
+    assert "ELSE i.root_alarm_id END" in s.sql
+    out = asyncio.run(svc.alarm_board(_BoardSession([_board_row(
+        row_kind="cause", key="inc-1", is_incident=False, title=None,
+        alarm_type="chiller_high_pressure", device_name="CHL1-DC1-CP", n=4)]),
+        categories=["cooling"]))
+    assert out["items"][0]["kind"] == "fold"
+    assert out["items"][0]["device_name"] == "CHL1-DC1-CP"
