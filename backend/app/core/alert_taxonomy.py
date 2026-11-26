@@ -282,6 +282,23 @@ def cause_key_sql(alias: str = "a") -> str:
             f"WHEN {alias}.is_symptom THEN {alias}.root_cause_alarm_id END)")
 
 
+#: The row a condition is said by on the live panel, when its cause has none.
+NO_CAUSE_KEY = "00000000-0000-0000-0000-000000000000"
+
+
+def board_key_sql(alias: str = "a") -> str:
+    """The live panel's row this condition is said by (docs/40 s5.6): its
+    cause when it is under one, its incident when it is that incident's lead,
+    else itself. So the number of distinct keys in a domain is the number of
+    rows that domain's panel lists, and a counter can never disagree with the
+    list it opens: a plant failure is 2 in Cooling and 2 in IT, and a UPS
+    that failed on its own is the 3rd in Alarms."""
+    return (f"(CASE WHEN {under_cause_sql(alias)} "
+            f"THEN COALESCE({cause_key_sql(alias)}, CAST('{NO_CAUSE_KEY}' AS uuid)) "
+            f"WHEN {alias}.incident_lead AND {alias}.incident_id IS NOT NULL "
+            f"THEN {alias}.incident_id ELSE {alias}.id END)")
+
+
 def under_cause_sql(alias: str = "a") -> str:
     """The predicate, on an alarm row. One definition for every counter and
     filter: two that disagreed would make a panel total differ from the

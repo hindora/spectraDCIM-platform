@@ -36,7 +36,14 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.alert_taxonomy import ALARM, CATEGORIES, DETECTIONS, under_cause_sql
+from app.core.alert_taxonomy import (
+    ALARM,
+    CATEGORIES,
+    DETECTIONS,
+    STRIP_GROUPS,
+    board_key_sql,
+    under_cause_sql,
+)
 
 #: How long a condition reads as NEW beside an open incident (docs/40 s5.5).
 NEW_WINDOW_S = 15 * 60
@@ -107,7 +114,9 @@ _ALARM_CTE = f"""
                a.detection      AS detection,
                a.response_class AS response_class,
                a.is_symptom     AS is_symptom,
-               {under_cause_sql('a')} AS under_cause
+               {under_cause_sql('a')} AS under_cause,
+               {board_key_sql('a')} AS board_key,
+               (dev.room_id IS NOT NULL) AS located
         FROM alarm a
         JOIN dev ON dev.device_id = a.device_id
         WHERE a.state <> 'CLEARED'
@@ -168,9 +177,29 @@ _CATEGORY_UNDER_ALARM_COLUMNS = ",\n".join(
     for c in CATEGORIES
 )
 
+# The rows each live panel lists (docs/40 s5.6): distinct board keys, located
+# conditions only, as the panel's own list is. Per category for the site and
+# room cells, per strip group for the counters - a cause reaching both cooling
+# and environmental is ONE row of the Cooling counter, so a group cannot be
+# summed from its categories - and over the alarm class for the ALARMS
+# counter and the "N alarms" line.
+_ROW_COLUMNS = ",\n".join(
+    [f"count(DISTINCT board_key) FILTER (WHERE category = '{c}' AND located) "
+     f"AS rows_{c}" for c in CATEGORIES]
+    + [f"count(DISTINCT board_key) FILTER (WHERE category = '{c}' AND located "
+       f"AND response_class = '{ALARM}') AS rows_alarms_{c}" for c in CATEGORIES]
+    + [f"count(DISTINCT board_key) FILTER (WHERE category IN "
+       f"({', '.join(repr(x) for x in cats)}) AND located) AS rows_g_{key}"
+       for key, _, cats in STRIP_GROUPS]
+    + [f"count(DISTINCT board_key) FILTER (WHERE category IN "
+       f"({', '.join(repr(x) for x in cats)}) AND located "
+       f"AND response_class = '{ALARM}') AS rows_alarms_g_{key}"
+       for key, _, cats in STRIP_GROUPS]
+)
+
 _ALL_CATEGORY_COLUMNS = ",\n".join(
     (_CATEGORY_COLUMNS, _CATEGORY_ALARM_COLUMNS, _CATEGORY_FOLDED_COLUMNS,
-     _CATEGORY_UNDER_COLUMNS, _CATEGORY_UNDER_ALARM_COLUMNS,
+     _CATEGORY_UNDER_COLUMNS, _CATEGORY_UNDER_ALARM_COLUMNS, _ROW_COLUMNS,
      _DETECTION_COLUMNS))
 
 # `alerts_total` is the ALARM count, whatever its name says - it drives the
@@ -184,6 +213,8 @@ _SEVERITY_COLUMNS = f"""
     count(*) FILTER (WHERE under_cause)                         AS under_total,
     count(*) FILTER (WHERE under_cause
                      AND response_class = '{ALARM}')            AS under_alarms_total,
+    count(DISTINCT board_key) FILTER (WHERE located
+                     AND response_class = '{ALARM}')            AS rows_alarms_total,
     count(*) FILTER (WHERE response_class = '{ALARM}'
                      AND severity = 'CRITICAL')                 AS crit,
     count(*) FILTER (WHERE response_class = '{ALARM}'
@@ -203,6 +234,10 @@ _AGG_COALESCE = ",\n               ".join(
                  + [f"folded_{c}" for c in CATEGORIES]
                  + [f"under_{c}" for c in CATEGORIES]
                  + [f"under_alarms_{c}" for c in CATEGORIES]
+                 + [f"rows_{c}" for c in CATEGORIES]
+                 + [f"rows_alarms_{c}" for c in CATEGORIES]
+                 + [f"rows_g_{k}" for k, _, _ in STRIP_GROUPS]
+                 + [f"rows_alarms_g_{k}" for k, _, _ in STRIP_GROUPS]
                  + [f"detected_{d}" for d in DETECTIONS])
 )
 
@@ -262,6 +297,7 @@ async def site_rollups(session: AsyncSession) -> list[dict[str, Any]]:
                COALESCE(agg.folded_total, 0)      AS folded_total,
                COALESCE(agg.under_total, 0)       AS under_total,
                COALESCE(agg.under_alarms_total, 0) AS under_alarms_total,
+               COALESCE(agg.rows_alarms_total, 0) AS rows_alarms_total,
                COALESCE(agg.crit, 0)              AS crit,
                COALESCE(agg.major, 0)             AS major,
                COALESCE(agg.minor, 0)             AS minor,
@@ -324,6 +360,7 @@ async def room_rollups(session: AsyncSession,
                COALESCE(agg.folded_total, 0)      AS folded_total,
                COALESCE(agg.under_total, 0)       AS under_total,
                COALESCE(agg.under_alarms_total, 0) AS under_alarms_total,
+               COALESCE(agg.rows_alarms_total, 0) AS rows_alarms_total,
                COALESCE(agg.crit, 0)              AS crit,
                COALESCE(agg.major, 0)             AS major,
                COALESCE(agg.minor, 0)             AS minor,
@@ -366,7 +403,9 @@ async def fleet_alert_totals(session: AsyncSession) -> dict[str, Any]:
                    a.detection      AS detection,
                    a.response_class AS response_class,
                    a.is_symptom     AS is_symptom,
-                   {under_cause_sql('a')} AS under_cause
+                   {under_cause_sql('a')} AS under_cause,
+                   {board_key_sql('a')} AS board_key,
+                   (dev.room_id IS NOT NULL) AS located
             FROM alarm a
             JOIN dev ON dev.device_id = a.device_id
             WHERE a.state <> 'CLEARED'

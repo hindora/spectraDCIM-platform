@@ -156,51 +156,38 @@ const sumOf = (by: Partial<Record<AlarmCategory, number>> | undefined,
                categories: AlarmCategory[]) =>
   categories.reduce((n, c) => n + (by?.[c] ?? 0), 0);
 
-/** A count, split by which side of a cause it is on.
- *
- *  `own` is what stands on its own and is what the counter prints. During a
- *  plant failure the two cooling incidents are 2 of these and their 1,300
- *  consequences are `under`; a fan that fails for its own reasons makes
- *  `own` 3, which is the whole point - at 1,301 nobody would see it. */
-interface Split { all: number; under: number; own: number }
-const split = (all: number, under: number): Split => {
-  const u = Math.max(0, Math.min(all, under));
-  return { all, under: u, own: all - u };
-};
 const underWords = (n: number) => `+${n.toLocaleString()} under a cause`;
 
-function Indicator({ category, count, alarms, label, scope, onOpen }: {
-  category: AlarmCategory; count: Split; alarms: Split; label: string;
-  scope?: Scope; onOpen: (sel: Selection) => void;
+/** A domain cell. It prints the rows its panel lists: each cause once, each
+ *  alarm under no cause once. A plant failure is 2 in IT as in Cooling; the
+ *  size of it is in the tooltip and on the strip. */
+function Indicator({ category, rows, alarmRows, open, under, label, scope, onOpen }: {
+  category: AlarmCategory; rows: number; alarmRows: number; open: number; under: number;
+  label: string; scope?: Scope; onOpen: (sel: Selection) => void;
 }) {
   const meta = metaFor(category);
-  const on = count.all > 0;
-  // Nothing here stands on its own; all of it follows a cause elsewhere.
-  // Drawn outlined rather than filled - a second channel, not a second
-  // hue - so a hall in the middle of an incident does not read as quiet.
-  const underOnly = on && count.own === 0;
+  const on = rows > 0;
   const where = scope ? ` in ${scope.label}` : '';
   const { bind, tipEl } = useHoverTip();
   return (
     <td className="ind-cell"
         {...bind(on
-          ? <><b>{label}{where}</b>:{' '}
-              {count.under > 0
-                ? <>{count.own} independent, {count.under} under a cause</>
-                : <>{count.all} open</>}
-              {alarms.own > 0
-                ? <>, <b>{alarms.own}</b> needing a response</>
-                : count.own > 0 ? ', none needing a response' : ''} — open the list</>
+          ? <><b>{label}{where}</b>: {rows} to look at
+              {under > 0 && <> ({open.toLocaleString()} open, {under.toLocaleString()} under
+                a cause)</>}
+              {alarmRows > 0
+                ? <>, <b>{alarmRows}</b> needing a response</>
+                : ', none needing a response'} — open the list</>
           : <><b>{label}</b>: nothing open{where} — open for the history</>)}>
       {/* Lit when anything is open, and marked when some of it needs
           answering. Clickable at zero: the panel carries the cleared
           history, and quiet is when somebody asks what happened. */}
-      <button className={`ind ${meta.tone} ${on ? 'on' : ''} ${underOnly ? 'under' : ''} ${alarms.own > 0 ? 'has-alarm' : ''}`}
+      <button className={`ind ${meta.tone} ${on ? 'on' : ''} ${alarmRows > 0 ? 'has-alarm' : ''}`}
               onClick={() => onOpen({
                 key: category, label, categories: [category], scope,
               })}>
         <CategoryGlyph kind={meta.glyph} />
-        {on && <span>{underOnly ? `+${count.under}` : count.own}</span>}
+        {on && <span>{rows}</span>}
       </button>
       {tipEl}
     </td>
@@ -230,8 +217,7 @@ function IndicatorCells({ alarms, labels, scope, onOpen }: {
   onOpen: (sel: Selection) => void;
 }) {
   const n = alarms.total;
-  const alm = split(n, alarms.under_cause_alarms ?? 0);
-  const underOnly = n > 0 && alm.own === 0;
+  const rows = alarms.rows_alarms ?? n;
   const sev = worst(alarms);
   const { bind, tipEl } = useHoverTip();
   return (
@@ -241,26 +227,25 @@ function IndicatorCells({ alarms, labels, scope, onOpen }: {
             ? <><b>{n} open alarm{n === 1 ? '' : 's'}</b>
                 {scope ? ` in ${scope.label}` : ''}:{' '}
                 {alarms.critical} critical, {alarms.major} major,{' '}
-                {alarms.minor} minor
-                {alm.under > 0 && <>; {alm.own} independent, {alm.under} under a cause</>}</>
+                {alarms.minor} minor; {rows} to look at</>
             : 'No open alarms — open for the history')}>
-        <button className={`ind alarms ${sev ? `on sev-${sev}` : ''} ${underOnly ? 'under' : ''}`}
+        <button className={`ind alarms ${sev ? `on sev-${sev}` : ''}`}
                 onClick={() => onOpen({
                   key: 'all', label: 'Alarms', categories: [...COLUMN_ORDER],
                   scope, alarmsOnly: true,
                 })}>
           <CategoryGlyph kind="alarms" />
-          {n > 0 && <span>{underOnly ? `+${alm.under}` : alm.own}</span>}
+          {n > 0 && <span>{rows}</span>}
         </button>
         {tipEl}
       </td>
       {COLUMN_ORDER.map((c) => (
         <Indicator key={c} category={c} onOpen={onOpen} scope={scope}
                    label={labels[c] ?? c}
-                   count={split(alarms.by_category?.[c] ?? 0,
-                                alarms.by_category_under_cause?.[c] ?? 0)}
-                   alarms={split(alarms.by_category_alarms?.[c] ?? 0,
-                                 alarms.by_category_alarms_under_cause?.[c] ?? 0)} />
+                   rows={alarms.rows_by_category?.[c] ?? 0}
+                   alarmRows={alarms.rows_alarms_by_category?.[c] ?? 0}
+                   open={alarms.by_category?.[c] ?? 0}
+                   under={alarms.by_category_under_cause?.[c] ?? 0} />
       ))}
     </>
   );
@@ -413,13 +398,17 @@ export function Home() {
           // number is what stands on its own; what follows a cause is
           // printed under it, so the size of an event is on the face of the
           // counter without burying the one fault that is not part of it.
-          const s = !data ? split(0, 0)
-            : total ? split(n, data.totals.under_cause_alarms ?? 0)
-              : split(n, sumOf(data.totals.by_category_under_cause, c.categories));
+          // The rows the panel lists: what the counter prints. The size of
+          // the event is the line under it.
+          const rows = !data ? 0
+            : total ? (data.totals.rows_alarms ?? n)
+              : (data.totals.rows_by_group?.[c.key] ?? n);
+          const under = !data ? 0
+            : total ? (data.totals.under_cause_alarms ?? 0)
+              : sumOf(data.totals.by_category_under_cause, c.categories);
           const answerable = !data || total ? 0
-            : sumOf(data.totals.by_category_alarms, c.categories)
-              - sumOf(data.totals.by_category_alarms_under_cause, c.categories);
-          const empty = n === 0;
+            : (data.totals.rows_alarms_by_group?.[c.key] ?? 0);
+          const empty = rows === 0;
           const open = () => setDrill(total
             ? { key: 'all', label: 'Alarms', categories: [...COLUMN_ORDER], alarmsOnly: true }
             : { key: c.key, label: c.label, categories: c.categories });
@@ -430,22 +419,22 @@ export function Home() {
                    ? <>Nothing open in {(total ? 'any category' : c.label.toLowerCase())}
                        {' '}— open for the history</>
                    : total
-                     ? (s.under > 0
-                       ? <>Open alarms, all categories: <b>{s.own}</b> independent,{' '}
-                           {s.under} under a cause, {s.all} in all</>
-                       : 'Every open alarm, all categories — by room')
+                     ? <>Open alarms, all categories: <b>{rows}</b> to look at
+                         {under > 0 && <>, {under.toLocaleString()} of {n.toLocaleString()} under
+                           a cause</>}</>
                      : <>Everything open in {c.categories
                          .map((k) => (labels[k] ?? k).toLowerCase())
                          .join(' and ')}
-                         {s.under > 0 && <>: <b>{s.own}</b> independent, {s.under} under
-                           a cause, {s.all} in all</>}
+                         : <b>{rows}</b> to look at
+                         {under > 0 && <> ({n.toLocaleString()} open, {under.toLocaleString()}{' '}
+                           under a cause)</>}
                          , <b>{answerable}</b> needing a response</>)}>
               {/* Clickable at zero on purpose: the panel carries the CLEARED
                   history, and a quiet counter is exactly when somebody asks
                   what happened overnight. */}
               <button className="face" onClick={() => open()}>
                 <span className="row">
-                  <span className="n">{s.own}</span>
+                  <span className="n">{rows}</span>
                   <CategoryGlyph kind={total ? 'alarms' : c.glyph} size={24} />
                 </span>
                 <span className="name">{total ? 'Alarms' : c.label}</span>
@@ -461,15 +450,15 @@ export function Home() {
                   it shorter than its neighbours, so the strip centred it a few
                   pixels below the row it belongs to. */}
               <span className={`needs ${!total && answerable > 0 ? 'on' : ''}`}>
-                {total || s.own === 0 ? ' '
+                {total || rows === 0 ? ' '
                   : `${answerable} alarm${answerable === 1 ? '' : 's'}`}
               </span>
               {/* The other half, and the way into it. Always rendered, for
                   the same reason as the line above: the strip keeps one
                   baseline whether or not an incident is open. */}
-              {s.under > 0
+              {under > 0
                 ? <button type="button" className="under"
-                          onClick={() => open()}>{underWords(s.under)}</button>
+                          onClick={() => open()}>{underWords(under)}</button>
                 : <span className="under" aria-hidden> </span>}
             </div>
           );

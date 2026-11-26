@@ -257,3 +257,36 @@ def test_a_cause_is_said_once():
     assert out == {"items": [], "total": 0, "limit": 25, "offset": 0}
     assert "WHERE c.key = b.id OR c.key = b.incident_id" in s.sql
     assert "WHERE NOT b.uc" in s.sql and "dev.room_id IS NOT NULL" in s.sql
+
+
+# --- counters count the rows their panel lists ------------------------------------
+
+def test_a_condition_is_said_by_its_cause_its_incident_or_itself():
+    from app.core.alert_taxonomy import NO_CAUSE_KEY, board_key_sql
+    sql = board_key_sql("a")
+    # Under a cause first, then an incident's lead, then the alarm itself.
+    assert sql.index(under_cause_sql("a")) < sql.index("a.incident_lead") < sql.index(
+        "ELSE a.id")
+    assert NO_CAUSE_KEY in sql   # a cause whose root has gone is still one row
+
+
+def test_every_counter_counts_distinct_rows_over_located_conditions():
+    from app.core.alert_taxonomy import STRIP_GROUPS
+    cols = sites._ROW_COLUMNS
+    for c in CATEGORIES:
+        assert f"AS rows_{c}" in cols and f"AS rows_alarms_{c}" in cols
+    for key, _, cats in STRIP_GROUPS:
+        # A group is counted in one DISTINCT, never summed from its parts: a
+        # cause reaching cooling and environmental is one Cooling row.
+        assert f"AS rows_g_{key}" in cols
+        assert all(repr(c) in cols for c in cats)
+    assert "count(DISTINCT board_key)" in cols and "AND located" in cols
+    assert "rows_alarms_total" in sites._SEVERITY_COLUMNS
+
+
+def test_the_counter_reads_what_the_overview_returns():
+    out = sites_service._alarms({"rows_g_it_network": 2, "rows_alarms_g_it_network": 2,
+                                 "rows_it_equipment": 2, "rows_alarms_total": 3})
+    assert out["rows_by_group"]["it_network"] == 2
+    assert out["rows_alarms_by_group"]["it_network"] == 2
+    assert out["rows_by_category"]["it_equipment"] == 2 and out["rows_alarms"] == 3

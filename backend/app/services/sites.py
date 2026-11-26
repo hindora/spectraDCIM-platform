@@ -27,7 +27,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import ashrae
-from app.core.alert_taxonomy import ALARM, CATEGORIES, DETECTIONS
+from app.core.alert_taxonomy import ALARM, CATEGORIES, DETECTIONS, STRIP_GROUPS
 from app.repositories import sites as repo
 from app.services import cooling as cooling_service
 from app.services import pue as pue_service
@@ -101,6 +101,16 @@ def _alarms(row: dict[str, Any]) -> dict[str, Any]:
         },
         "under_cause": int(row.get("under_total") or 0),
         "under_cause_alarms": int(row.get("under_alarms_total") or 0),
+        # The rows each live panel lists: a cause once, an alarm under no
+        # cause once (docs/40 s5.6). What the counters and cells print, so
+        # the number is always the length of the list it opens.
+        "rows_by_category": {c: int(row.get(f"rows_{c}") or 0) for c in CATEGORIES},
+        "rows_alarms_by_category": {
+            c: int(row.get(f"rows_alarms_{c}") or 0) for c in CATEGORIES},
+        "rows_by_group": {k: int(row.get(f"rows_g_{k}") or 0) for k, _, _ in STRIP_GROUPS},
+        "rows_alarms_by_group": {
+            k: int(row.get(f"rows_alarms_g_{k}") or 0) for k, _, _ in STRIP_GROUPS},
+        "rows_alarms": int(row.get("rows_alarms_total") or 0),
     }
 
 

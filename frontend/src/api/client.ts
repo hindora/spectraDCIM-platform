@@ -3006,6 +3006,15 @@ export interface AlarmCounts {
   /** Of `open_total`, and of `total`, what is under a cause. */
   under_cause?: number;
   under_cause_alarms?: number;
+  /** The rows each live panel lists - a cause once, an alarm under no cause
+   *  once. What the counters and cells print, so the number is always the
+   *  length of the list it opens. By category for cells, by strip group
+   *  (taxonomy `strip_groups` keys) for counters, and the alarm class alone. */
+  rows_by_category?: Record<AlarmCategory, number>;
+  rows_alarms_by_category?: Record<AlarmCategory, number>;
+  rows_by_group?: Record<string, number>;
+  rows_alarms_by_group?: Record<string, number>;
+  rows_alarms?: number;
   by_detection: Record<AlarmDetection, number>;
 }
 

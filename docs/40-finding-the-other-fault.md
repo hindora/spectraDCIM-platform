@@ -233,6 +233,14 @@ CAUSE choice. The Live tab of every alarm panel is one list, worst first:
   order, with `q` searching titles, devices, conditions, rooms and sites.
   The panel's chips narrow it as they narrow everything else.
 - History keeps the room table: a cleared condition has no live cause.
+- The counters and cells print the length of this list (operator's call,
+  same day: IT read 0 during the plant failure while its panel listed the
+  two incidents). Each condition maps to the row that says it
+  (`board_key_sql`: its cause, else its incident if it is the lead, else
+  itself) and a counter is the number of distinct rows in its domain - per
+  strip group in one DISTINCT, never summed from the categories, so a cause
+  reaching cooling and environmental is one Cooling row. The number of
+  conditions under a cause stays on the line beneath.
 - Live CSV download went with the room table; History still has it.
 
 ## 6. Edge cases
