@@ -108,10 +108,13 @@ def test_a_condition_is_under_its_incident_before_the_alarm_it_folds_beneath():
 
 
 def test_a_cause_row_opens_to_exactly_what_it_counted():
-    from app.core.alert_taxonomy import cause_key_sql
+    """By the row's key, so an incident's lead is in what its row opens to.
+    It was not: an incident down to its last alert counted 1 and opened to
+    nothing (2026-11-26)."""
+    from app.core.alert_taxonomy import board_key_sql
     params: dict = {}
     sql = estate._facet_clauses(None, None, params, causes=["11111111-1111-1111-1111-111111111111"])
-    assert sql == f" AND {cause_key_sql('a')} = ANY(CAST(:causes AS uuid[]))"
+    assert sql == f" AND {board_key_sql('a')} = ANY(CAST(:causes AS uuid[]))"
     assert params == {"causes": ["11111111-1111-1111-1111-111111111111"]}
 
 
@@ -123,7 +126,7 @@ def test_the_room_list_under_a_row_takes_the_halves_and_the_cause():
     from app.api.v1 import alarms as api
     from app.repositories import alarms as repo
     src = inspect.getsource(repo.list_alarms)
-    assert "RELATIONS" in src and "cause_key_sql" in src
+    assert "RELATIONS" in src and "board_key_sql" in src
     assert "(*STANDINGS, *RELATIONS)" in inspect.getsource(api)
 
 

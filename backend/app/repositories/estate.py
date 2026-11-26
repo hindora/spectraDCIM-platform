@@ -2245,10 +2245,12 @@ def _facet_clauses(severities: list[str] | None,
     if alarm_types:
         sql += " AND a.alarm_type = ANY(:alarm_types)"
         params["alarm_types"] = alarm_types
-    # Under one cause - an open incident, or the alarm a fold sits beneath:
-    # what a cause row on the panel opens to (docs/40 s5.4).
+    # Said by one row of the live panel - an incident, the alarm a fold sits
+    # beneath, or one alarm: what that row opens to (docs/40 s5.6). The row's
+    # key, not the narrower "under a cause": an incident's lead is in its
+    # row, and an incident down to its last condition is down to its lead.
     if causes:
-        sql += f" AND {cause_key_sql('a')} = ANY(CAST(:causes AS uuid[]))"
+        sql += f" AND {board_key_sql('a')} = ANY(CAST(:causes AS uuid[]))"
         params["causes"] = causes
     return sql
 

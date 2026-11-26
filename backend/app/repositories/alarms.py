@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.alarms.rule_edit import rules_that_can_fire
 from app.core import alert_taxonomy
-from app.core.alert_taxonomy import RELATIONS, UNDER_CAUSE, cause_key_sql, under_cause_sql
+from app.core.alert_taxonomy import RELATIONS, UNDER_CAUSE, board_key_sql, under_cause_sql
 
 # ------------------------------------------------------------------- rules
 
@@ -621,7 +621,8 @@ async def list_alarms(session: AsyncSession, *, states: list[str] | None = None,
         where.append(under_cause_sql("a") if UNDER_CAUSE in relations
                      else f"NOT {under_cause_sql('a')}")
     if causes:
-        where.append(f"{cause_key_sql('a')} = ANY(CAST(:causes AS uuid[]))")
+        # The panel row's key, as on the drill (repositories/estate.py).
+        where.append(f"{board_key_sql('a')} = ANY(CAST(:causes AS uuid[]))")
         params["causes"] = causes
     if standings:
         # Same expression the drill facets use, so the room list under a

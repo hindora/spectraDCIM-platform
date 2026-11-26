@@ -432,7 +432,9 @@ function CauseRooms({ cause, categories, scope, alarmsOnly, facets, span, refres
   onOpen: (a: Alarm) => void;
 }) {
   const [open, setOpen] = useState<Set<string>>(() => new Set());
-  const narrowed: Facets = { ...facets, standing: ['under_cause'], cause: [cause.key ?? ''] };
+  // Everything the row stands for, its lead included: an incident down to
+  // its last condition is down to its lead.
+  const narrowed: Facets = { ...facets, standing: [], cause: [cause.key ?? ''] };
   const { data, isLoading, error } = useQuery({
     queryKey: ['estate-alarms', 'live', ...categories, ...facetKey(narrowed)],
     queryFn: () => api.estateAlarms(categories, 'open', narrowed),
