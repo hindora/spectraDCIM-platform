@@ -1,0 +1,309 @@
+# 40 — Finding the other fault during an incident
+
+Status: **plan.** Written 2026-11-26 against platform `2d3c862`, during a live
+all-chillers run (forced `Alarm_HighPressure` on six chillers, both sites).
+Nothing in here is built yet; §9 is the order of work.
+
+## 1. The problem
+
+Twelve minutes into the run the home page read Cooling & Environment 870,
+IT 310, and 1,268 conditions were open. An operator looking at that page
+cannot tell whether a CRAH fan that failed for its own reasons is among them.
+
+The platform already knew most of the answer. Of the 1,268:
+
+| | Folded under the chiller incidents | Not folded |
+|---|---|---|
+| IT equipment | 375 | 0 |
+| Environmental | 804 | 48 |
+| Cooling | 31 | 10 |
+
+The home counters count everything on purpose (`repositories/sites.py`: a
+strip that read "6" during a stopped plant with 659 alarms open hid the size
+of the event). That reason stands. What is missing is the second number, and
+the 58 "not folded" is itself wrong: an honest count is 2, the two incidents.
+
+## 2. What was already there
+
+- `alarm.is_symptom` + `root_cause_alarm_id`: folded under a cause, hidden
+  from the list by default.
+- `attributes->'l5'`: tied to a cooling root, folded or not. A consequence
+  worse than its cause stays visible, one per kind per room.
+- `anomaly_incident.member_alarm_ids`: roots, peers and members of an open
+  incident. `cascade_incident`: the one common alarm an incident raises once
+  three devices are affected.
+- `/sites/overview` returns `by_category_folded` and `folded`. The home page
+  reads neither.
+- The alarm panel has a `Standing` filter (Cause / Consequence / Stands
+  alone) inside a menu, built on `is_symptom`.
+
+## 3. One definition, used everywhere
+
+An open condition is **under a cause** when either holds:
+
+1. `is_symptom` (any layer: management, fieldbus, power, cooling); or
+2. it belongs to an open incident and is not that incident's lead.
+
+Everything else is **independent**. An incident is answered through exactly
+one alarm, its **lead**: the `cascade_incident` alarm when there is one, else
+the incident's root alarm, else (a room incident, which has no root) its
+earliest member.
+
+So an incident of any size adds exactly 1 to the independent count, and a
+fault that has nothing to do with it adds 1 more. That is the number the
+operator needs to see move.
+
+Two columns on `alarm` carry it, written by the correlator in the transaction
+that writes the incident, so every count is a plain predicate with no join:
+
+    incident_id    uuid NULL      -- the open incident this alarm belongs to
+    incident_lead  boolean        -- this alarm speaks for that incident
+
+    under_cause := is_symptom OR (incident_id IS NOT NULL AND NOT incident_lead)
+
+Not derived at query time from `member_alarm_ids`: at 100k–200k devices an
+incident can hold tens of thousands of members and the home page asks every
+thirty seconds.
+
+This axis is separate from **folded** (`is_symptom`). Folded decides what the
+list hides and what notifies. Under-a-cause decides what the counters and the
+filter split on. A critical inlet in Hall B that stays visible as its room's
+representative is not folded and is under a cause.
+
+## 4. Making the count honest (the correlator)
+
+Read off the live run; each is a case where the answer was "independent" and
+should not have been.
+
+| # | Seen live | Why | Change |
+|---|---|---|---|
+| C1 | 4 of 6 chiller alarms outside both incidents | A plant root joins an incident only if some member picked it; every member picks the earliest chiller | Open root-eligible plant alarms in the incident's site join as peers, as unit alarms already do by room |
+| C2 | `equipment_alarm` (high CHW supply) on the root chiller stood alone | `pick_root` never ties an alarm to its own device | A later cooling condition on a machine that already carries the incident's root is a member: one machine, one story |
+| C3 | 24 `humidity_low`, 24 `dew_point_high` stood alone | Only thermal types are symptoms | Humidity-family alarms follow the heat: tied to a root when the same room already has heat tied to it |
+| C4 | Roots, peers and the common alarm all counted | No lead | §3 |
+
+Guards, so a second real fault is not swallowed:
+
+- C1 takes only capacity-loss conditions (`root_eligible`). A dirty filter or
+  low delta-T at the same site stays independent.
+- C1 has a start bound: the alarm began no earlier than `LEAD_S` before the
+  incident's root. A chiller that has been in alarm since yesterday is not
+  part of this morning's event.
+- C2 excludes `NOT_A_CAPACITY_LOSS` types and anything that began more than
+  `LEAD_S` before the root.
+- C3 needs heat in the same room tied to the same root, and the humidity
+  alarm must not predate the root by more than `LEAD_S`. Low humidity in a
+  room that is not hot is a humidifier fault and stays independent.
+- C3 never applies to `humidity_*` on a cooling unit; only rack and room
+  sensors.
+- Nothing here changes what is a root. `NOT_A_CAPACITY_LOSS` still keeps
+  humidity from explaining heat.
+- Fan, PSU, link, power and unreachable alarms are never tied by this layer.
+  A server fan that dies in a hot hall stays independent, which is the whole
+  point.
+- Fire rooms and maintenance-shelved alarms: unchanged, still excluded.
+
+Expected on a rerun of this fault: independent = 2 (one lead per site).
+
+## 5. The home page
+
+### 5.1 Strip counters
+
+The big number becomes what is independent. The size of the event stays on
+the face of the counter, in the line that already exists under the name.
+
+    quiet                         during the run
+    ┌───────────────────┐         ┌───────────────────────┐
+    │ 12  ❄             │         │ 2  ❄                  │
+    │ Cooling & Environ │         │ Cooling & Environment │
+    │ 3 alarms          │         │ 2 alarms  +880 under a cause
+    └───────────────────┘         └───────────────────────┘
+
+- Number: independent conditions in the group. Tone and `zero` follow it.
+- Line under the name: `N alarms` counts the independent alarms. When
+  anything is under a cause, `+N under a cause` follows it in faint ink. The
+  line is always rendered, so the baseline does not move.
+- Nothing independent but something under a cause: the number is `0` in the
+  domain's ink, not the faint zero, and the line reads `+310 under a cause`.
+  A domain in the middle of an incident must not look quiet.
+- Two click targets. The number opens the panel on INDEPENDENT; the
+  `+N under a cause` text opens it on UNDER A CAUSE. Whatever was clicked is
+  the number the panel totals to.
+- Tooltip says all three: "Cooling and environment: 2 independent, 880 under
+  a cause, 882 open."
+- The middle Alarms counter gets the same treatment over alarms only.
+
+### 5.2 Site and room cells
+
+A cell prints the independent count. With none independent and some under a
+cause it is drawn outlined rather than filled and prints the under-a-cause
+count in faint ink. Outline against fill is the second channel; the hue does
+not change. Tooltip as above. A click opens the panel on whichever number
+the cell printed.
+
+### 5.3 The panel
+
+A segmented strip on the Live tab, above the filter bar, replacing the
+Standing menu:
+
+    ┌──────────┬────────────────┬──────────────────┐
+    │ ALL  882 │ INDEPENDENT  2 │ UNDER A CAUSE 880 │
+    └──────────┴────────────────┴──────────────────┘
+
+The house segmented control at 28px, counts in faint ink, ALL first. Room
+rows, facet counts, CSV and the trend all follow it, as they follow every
+other filter. Not shown on History: a cleared condition has dropped its mark.
+The `standing` API parameter keeps its old values and gains `independent` and
+`under_cause`.
+
+Empty states, each a sentence:
+
+- INDEPENDENT, none: "Nothing here stands on its own. All 880 open conditions
+  follow a cause."
+- UNDER A CAUSE, none: "Nothing here follows a cause."
+
+### 5.4 Grouped by cause (after 5.1–5.3)
+
+On UNDER A CAUSE the table's first level is the cause, not the room:
+
+    ▸ CHL1-DC1-CP: chiller high pressure and 2 more plant machines   692   CRITICAL   07:50
+    ▸ CHL3-DC2-CP: chiller high pressure and 2 more plant machines   560   CRITICAL   07:50
+    ▸ OOB2-DC1-HA-R1-03 unreachable                                   21   MAJOR      06:12
+
+A row opens to the rooms under it, then the conditions, with the one pager.
+An incident row links to `/incidents/:id`. Causes that are not incidents (a
+dead switch with unreachable devices folded under it) are rows too.
+
+### 5.5 New while an incident is open (last)
+
+An independent condition is **new during an incident** when it began after an
+open incident at the same site did, and less than 15 minutes ago. The home
+incident rail gets one line per site, "1 new condition outside the incident",
+that opens the panel on INDEPENDENT sorted newest first; those rows carry a
+`NEW` mark. The line leaves when the condition is acknowledged, clears, or
+ages past 15 minutes. An incident gaining a plant machine (C1) bumps the
+incident's own activity, not this line.
+
+## 6. Edge cases
+
+Counting
+
+- **No incident, no folds.** Identical to today, to the pixel: number = all
+  open, line = `N alarms`.
+- **Folds without an incident** (dead OOB switch, 21 unreachable folded). The
+  root is independent, the 21 are under a cause. No incident row exists and
+  none is needed.
+- **Incident too small for a common alarm** (under three devices). The root
+  alarm is the lead.
+- **Room incident** ("3 devices hot, no cooling alarm"). No root, no common
+  alarm: the earliest member is the lead, or the incident would add nothing
+  to the independent count and vanish from it.
+- **Lead in another category.** A power-tier incident's lead is a `power`
+  alarm; its consequences are `cooling` and `it_equipment`. Cooling then
+  reads `0 +431 under a cause`, Power reads 1. Correct: the thing to answer
+  is in Power.
+- **Lead acknowledged.** Still open, still the lead, still counted.
+- **Lead or members shelved.** Shelved conditions are in no count today and
+  stay out.
+- **Alarm in two incidents.** Cannot happen: device incidents take `l5`-tied
+  alarms and room incidents take only untied ones.
+- **Alerts and alarms.** The split applies to both classes. `N alarms` is the
+  independent alarms, so it can never exceed the number above it.
+- **Sums.** independent + under a cause = open, per category, per room, per
+  site, and the categories still partition the total. Tested, not assumed.
+
+Time
+
+- **The first minute.** A consequence folded at raise time is under a cause
+  at once. A visible member, a peer or a new lead waits for the next sweep
+  (60 s), so the independent count can read high for up to a minute as an
+  event starts. `mark()` copies the root's `incident_id` to shorten this.
+  Stated in the tooltip of nothing; it is a minute.
+- **The lead changes** (root alarm, then a common alarm once three devices
+  are hit). Count stays 1. One statement sets the new lead and unsets the old.
+- **Root clears before its consequences.** Members stay tied until they
+  clear (existing rule), the incident stays open, the lead stays the common
+  alarm.
+- **Incident resolves with a root still open** (all heat gone, chiller alarm
+  still up). The root loses its `incident_id` and is independent again. The
+  count rises at the end of the event. Honest: it is an open fault with no
+  consequence left.
+- **Re-raise.** An alarm row that goes back to open must not carry a resolved
+  incident's id. Every refresh clears `incident_id` on open alarms that are
+  not in a current membership, whatever put it there.
+- **Cleared rows keep `incident_id`.** Harmless to every live count
+  (`state <> 'CLEARED'`), and it records which incident a condition was in.
+- **Two workers.** Stamping happens inside `refresh_incidents`, already under
+  the cooling-correlation advisory lock.
+- **Stack off overnight.** On wake everything is stale at once; staleness
+  alarms are visibility alarms, never tied by this layer, and count as
+  independent. Unchanged by this work.
+
+Correctness of the fold
+
+- **A second real fault inside the blast radius.** Covered by type (§4
+  guards). The residual risk is a thermal alarm with its own local cause, a
+  blocked tile under one rack during a plant outage: indistinguishable by
+  type, and tied. Mitigation in a later phase: a member far hotter than its
+  row is flagged as an outlier on the incident page. Listed as a known limit.
+- **Heat in a room the plant does not serve.** `ancestors()` already bounds
+  this by site and room.
+- **Humidity alarm that predates the heat.** Stays independent (C3 guard).
+- **A plant machine already in alarm before the event.** Stays independent
+  (C1 start bound).
+- **Sequencer rotation.** Chiller alarms raise and clear as standby machines
+  are called; peers come and go. The incident's identity is anchored
+  (existing rule) so the lead does not move.
+
+Interface
+
+- **Clicked number = panel number.** The counter passes which side was
+  clicked; the panel opens with that segment pressed.
+- **Deep links.** `/alarms?room=` drill opens on ALL, as today.
+- **Scope.** A site or room cell applies the same split inside its scope.
+- **Old API clients.** `by_category`, `by_category_alarms`, `folded` keep
+  their meaning. New fields are additive.
+- **Width.** `+880 under a cause` must fit the counter at the compact zoom
+  (0.85) on a 1366px laptop; if it does not, it shortens to `+880 caused`.
+  Checked in the browser, not guessed.
+- **Wall display, greyscale.** The split never rests on colour: a number and
+  words on the strip, outline against fill in the cells.
+- **Notifications and ticketing.** Untouched. They follow `is_symptom` and
+  the common alarm, as now.
+
+## 7. What this does not do
+
+- It does not hide anything. Every condition is still listed and still
+  counted; the counters gain a second number.
+- It does not change which alarms notify or ticket.
+- It does not tie power or network consequences to incidents. Those folds
+  keep working through `is_symptom`.
+- It does not solve the local-cause thermal alarm (§6).
+
+## 8. Scale
+
+- Counts: two more `FILTER` columns per category on a query that already
+  scans open alarms once.
+- Stamping: one `UPDATE … WHERE id = ANY(:ids) AND incident_id IS DISTINCT
+  FROM :inc` per incident per sweep; it writes only rows that changed.
+- Partial index on `alarm (incident_id) WHERE incident_id IS NOT NULL`.
+- C1–C3 add no query per alarm: they work on the lists the sweep already
+  holds.
+
+## 9. Order of work
+
+One deploy per phase (the run host is tight on memory).
+
+1. **Correlator.** Migration (two columns, index). Lead and membership
+   stamping, C1, C2, C3. Unit tests for every guard in §4 and every counting
+   case in §6. Deploy API and both workers; rerun the all-chillers fault and
+   read independent = 2.
+2. **Counts and the strip.** `under_cause` beside `folded` in
+   `/sites/overview` and the drill; `standing=independent|under_cause`. Strip
+   counters, site and room cells, panel strip. Browser check at both themes
+   and the compact zoom, during the fault and at rest.
+3. **Grouped by cause** (§5.4).
+4. **New during an incident** (§5.5).
+
+Left for later, named so it is not forgotten: the same split on the room and
+site drawers and the world map, and the outlier flag.

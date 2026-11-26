@@ -145,6 +145,25 @@ def is_thermal(alarm_type: str, metric_key: str | None = None) -> bool:
     return alarm_type in THERMAL_SYMPTOMS or (metric_key or "") in THERMAL_METRICS
 
 
+#: What the air's moisture reads when a room heats: relative humidity falls
+#: as the same air warms, and the dew point drifts once the coils stop
+#: condensing. Never a cause (NOT_A_CAPACITY_LOSS) and never a consequence on
+#: its own - only where the same room is already hot because of a root, see
+#: `humidity_root`. Low humidity in a room that is not hot is a humidifier
+#: fault and belongs to nothing upstream.
+HUMIDITY_SYMPTOMS = frozenset({
+    "humidity_low", "humidity_high", "humidity_critical", "humidity_alert",
+    "dew_point_high", "dew_point_critical", "dew_point_low", "dew_point_alert",
+    "sensor_low_humidity", "sensor_high_humidity", "sensor_critical_humidity",
+    "pdu_humidity_high",
+})
+HUMIDITY_METRICS = frozenset({"relative_humidity", "dew_point"})
+
+
+def is_humidity(alarm_type: str, metric_key: str | None = None) -> bool:
+    return alarm_type in HUMIDITY_SYMPTOMS or (metric_key or "") in HUMIDITY_METRICS
+
+
 _COOLING_PREFIXES = ("crah_", "crac_", "chiller_", "cdu_", "cooling_", "tower_",
                      "pump_", "valve_", "plant_")
 
@@ -378,6 +397,48 @@ def pick_root(graph: CoolingGraph, symptom: dict[str, Any],
             "device_name": graph.nodes[root["device_id"]].name}
 
 
+def humidity_root(graph: CoolingGraph, alarm: dict[str, Any],
+                  room_heat: dict[str, dict[str, int]],
+                  roots: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """The root a humidity alarm follows, or None.
+
+    `room_heat` is room -> {root alarm id: heat alarms in that room tied to
+    it}; `roots` are the candidate roots by id (open, or cleared inside the
+    hold). A rack or room sensor's humidity alarm follows a root only when
+    its own room is already hot because of that root - the heat is what moved
+    the reading - and only when it did not start before the root could have
+    caused it. The root with the most heat in the room wins.
+
+    all-chillers, 2026-11-26: 24 `humidity_low` and 24 `dew_point_high` stood
+    on their own beside 804 folded heat alarms, so "what here is NOT the
+    incident" read 48 where the answer was none.
+    """
+    node = graph.nodes.get(alarm["device_id"])
+    if node is None or node.tier != "zone" or not node.room_id:
+        return None
+    if not is_humidity(alarm["alarm_type"], alarm.get("metric_key")):
+        return None
+    tied = room_heat.get(node.room_id)
+    if not tied:
+        return None
+    anc = graph.ancestors(alarm["device_id"])
+    t_alarm = _ts(alarm["first_seen"])
+    for root_id in sorted(tied, key=lambda r: (-tied[r], r)):
+        root = roots.get(root_id)
+        if root is None:
+            continue
+        at = anc.get(root["device_id"])
+        if at is None:
+            continue
+        if t_alarm < _ts(root["first_seen"]) - LEAD_S:
+            continue
+        worse = (SEVERITY_RANK.get(alarm["severity"], 9)
+                 < SEVERITY_RANK.get(root["severity"], 9)) or bool(root.get("cleared"))
+        return {**root, "tier": at, "suppress": not worse, "representative": False,
+                "device_name": graph.nodes[root["device_id"]].name}
+    return None
+
+
 # --- database -----------------------------------------------------------------
 
 _GRAPH: tuple[float, CoolingGraph] | None = None
@@ -420,7 +481,8 @@ async def load_graph(session: AsyncSession) -> CoolingGraph:
 
 _OPEN_VISIBLE = """
     SELECT a.id::text AS id, a.device_id::text AS device_id, a.alarm_type,
-           a.instance, a.category, a.metric_key, a.severity::text AS severity, a.first_seen
+           a.instance, a.category, a.metric_key, a.severity::text AS severity, a.first_seen,
+           (coalesce(a.attributes, '{}'::jsonb) ? 'l5') AS tied
       FROM alarm a
      WHERE a.state <> 'CLEARED' AND NOT a.is_symptom
        AND a.shelved_by_window IS NULL
@@ -489,10 +551,19 @@ async def fire_rooms(session: AsyncSession) -> frozenset[str]:
 
 async def mark(session: AsyncSession, *, alarm_id: str, root: dict[str, Any],
                now: datetime | None = None) -> None:
-    """Tie an alarm to its cooling root; fold it only when `suppress`."""
+    """Tie an alarm to its cooling root; fold it only when `suppress`.
+
+    The root's incident comes with it. The correlator stamps membership once
+    a minute (analytics/correlator.py); without this a consequence that stays
+    visible reads as standing on its own until the next pass.
+    """
     await session.execute(text("""
         UPDATE alarm
            SET is_symptom = is_symptom OR CAST(:sup AS boolean),
+               incident_id = COALESCE(
+                   (SELECT r.incident_id FROM alarm r
+                     WHERE r.id = CAST(:root AS uuid) AND r.state <> 'CLEARED'),
+                   incident_id),
                root_cause_alarm_id = CASE WHEN CAST(:sup AS boolean)
                                           THEN CAST(:root AS uuid)
                                           ELSE root_cause_alarm_id END,
@@ -625,6 +696,32 @@ async def sweep(session: AsyncSession) -> dict[str, int]:
         tied.add(a["id"])
         adopted += 1
 
+    # Humidity follows the heat. After the adoption above, so the heat this
+    # pass has just tied counts toward its room.
+    humid = [a for a in visible
+             if not a.get("tied") and is_humidity(a["alarm_type"], a.get("metric_key"))]
+    damp = 0
+    if humid:
+        room_heat: dict[str, dict[str, int]] = {}
+        for r in (await session.execute(text("""
+            SELECT d.room_id::text AS room, a.attributes->'l5'->>'root' AS root,
+                   count(*) AS n
+              FROM alarm a JOIN device d ON d.id = a.device_id
+             WHERE a.state <> 'CLEARED' AND a.attributes ? 'l5'
+               AND d.room_id IS NOT NULL
+               AND (a.alarm_type = ANY(:types) OR a.metric_key = ANY(:metrics))
+             GROUP BY 1, 2
+        """), {"types": sorted(THERMAL_SYMPTOMS),
+              "metrics": sorted(THERMAL_METRICS)})).mappings().all():
+            room_heat.setdefault(r["room"], {})[r["root"]] = int(r["n"])
+        by_id = {c["id"]: c for c in candidates}
+        for a in humid:
+            root = humidity_root(graph, a, room_heat, by_id)
+            if root is None:
+                continue
+            await mark(session, alarm_id=a["id"], root=root, now=now)
+            damp += 1
+
     # A symptom that has cleared is no longer anyone's consequence. Its mark
     # goes with it, so an incident's members are what is still open and the
     # incident resolves when the last of them clears. Nothing open is ever
@@ -639,7 +736,8 @@ async def sweep(session: AsyncSession) -> dict[str, int]:
          WHERE s.attributes ? 'l5' AND s.state = 'CLEARED'
         RETURNING s.id::text AS id
     """))).all()
-    if adopted or moved or spoken:
+    if adopted or moved or spoken or damp:
         log.info("cooling correlation sweep", adopted=adopted, moved=moved, spoken=spoken,
-                 cleared=len(released))
-    return {"adopted": adopted, "moved": moved, "spoken": spoken, "released": len(released)}
+                 humidity=damp, cleared=len(released))
+    return {"adopted": adopted, "moved": moved, "spoken": spoken, "humidity": damp,
+            "released": len(released)}

@@ -1,0 +1,248 @@
+"""What is under a cause, and what stands on its own (docs/40).
+
+Pure: a hand-built pair of sites, no database. Each test is a case from the
+all-chillers run of 2026-11-26, where 58 open conditions read as unrelated to
+the two plant incidents and the honest number was 2.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from app.alarms import cooling_correlation as cc
+from app.analytics import correlator
+
+T0 = 1_800_000_000.0
+
+# Two sites, each with three chillers and a hall. DC1's hall has a CRAH, a
+# rack probe, a room sensor and a server; a second hall has its own probe.
+DEVICES = [
+    ("chl1", "chiller", "plant1", "dc1"), ("chl2", "chiller", "plant1", "dc1"),
+    ("chl3", "chiller", "plant1", "dc1"), ("tower", "cooling_tower", "plant1", "dc1"),
+    ("crah1", "crah", "hall-a", "dc1"), ("crah2", "crah", "hall-a", "dc1"),
+    ("probe-a", "sensor", "hall-a", "dc1"), ("srv-a", "server", "hall-a", "dc1"),
+    ("probe-b", "sensor", "hall-b", "dc1"),
+    ("x-chl1", "chiller", "plant2", "dc2"), ("x-probe", "sensor", "x-hall", "dc2"),
+]
+
+
+def graph() -> cc.CoolingGraph:
+    return cc.CoolingGraph.build(
+        [{"id": i, "name": i.upper(), "device_type": t, "room_id": r, "datacenter_id": dc}
+         for i, t, r, dc in DEVICES], [], [])
+
+
+def alarm(id_, dev, typ, sev="MAJOR", t=T0, **kw):
+    return {"id": id_, "device_id": dev, "alarm_type": typ, "severity": sev,
+            "first_seen": t, "category": kw.pop("category", None), "instance": "", **kw}
+
+
+def _also(tier="plant", rdev="chl1", roots=("chl1",), taken=(), causes=(), opened=T0):
+    return [a["id"] for a in correlator.same_event_alarms(
+        graph(), rdev=rdev, tier=tier, root_devices=set(roots), taken=set(taken),
+        cause_alarms=list(causes), opened_at=opened)]
+
+
+# --- C1: the rest of the plant ---------------------------------------------------
+
+def test_the_other_chillers_of_the_site_are_the_same_event():
+    causes = [alarm("a2", "chl2", "chiller_high_pressure", t=T0 + 20),
+              alarm("a3", "chl3", "chiller_high_pressure", t=T0 + 21)]
+    assert _also(causes=causes) == ["a2", "a3"]
+
+
+def test_another_sites_plant_is_another_event():
+    causes = [alarm("x1", "x-chl1", "chiller_high_pressure", t=T0 + 5)]
+    assert _also(causes=causes) == []
+
+
+def test_a_machine_in_alarm_since_yesterday_is_not_this_mornings_event():
+    causes = [alarm("old", "chl2", "chiller_high_pressure", t=T0 - 86_400),
+              alarm("edge", "chl3", "chiller_high_pressure", t=T0 - cc.LEAD_S)]
+    assert _also(causes=causes) == ["edge"]
+
+
+def test_what_is_already_in_the_incident_is_not_added_twice():
+    causes = [alarm("a2", "chl2", "chiller_high_pressure", t=T0 + 20)]
+    assert _also(causes=causes, taken={"a2"}) == []
+
+
+def test_a_room_incident_does_not_take_the_plant():
+    """A CRAH-rooted incident is about its hall. A chiller alarm at the same
+    site with no consequence tied to it is not that hall's event."""
+    causes = [alarm("a2", "chl2", "chiller_high_pressure", t=T0 + 20)]
+    assert _also(tier="unit", rdev="crah1", roots=("crah1",), causes=causes) == []
+
+
+def test_a_maintenance_condition_never_joins_by_this_door():
+    """The candidates are root-eligible alarms only, and these are not."""
+    for typ in ("chiller_low_delta_t", "cooling_filter_dirty", "chiller_short_cycling",
+                "makeup_water_low", "cascade_incident"):
+        assert not cc.root_eligible(typ, "cooling", "plant")
+
+
+# --- C2: one machine, one story --------------------------------------------------
+
+def test_a_later_condition_on_the_root_machine_is_in_its_incident():
+    causes = [alarm("hi-chw", "crah1", "supply_temp_high", t=T0 + 240)]
+    assert _also(tier="unit", rdev="crah1", roots=("crah1",), causes=causes) == ["hi-chw"]
+
+
+def test_a_condition_on_the_neighbouring_unit_is_left_to_the_room_rule():
+    causes = [alarm("other", "crah2", "plant_unit_stopped", t=T0 + 5)]
+    assert _also(tier="unit", rdev="crah1", roots=("crah1",), causes=causes) == []
+
+
+def test_a_condition_that_predates_the_machines_root_is_its_own():
+    causes = [alarm("before", "crah1", "supply_temp_high", t=T0 - 3 * cc.LEAD_S)]
+    assert _also(tier="unit", rdev="crah1", roots=("crah1",), causes=causes) == []
+
+
+# --- the lead ---------------------------------------------------------------------
+
+ROOT = {"id": "root", "state": "ACTIVE", "first_seen": T0}
+MEMBERS = [{"id": "m2", "first_seen": T0 + 90}, {"id": "m1", "first_seen": T0 + 60}]
+
+
+def test_the_common_alarm_speaks_for_a_cascade():
+    assert correlator.pick_lead("common", ROOT, MEMBERS) == "common"
+
+
+def test_a_small_incident_is_answered_through_its_root():
+    assert correlator.pick_lead(None, ROOT, MEMBERS) == "root"
+
+
+def test_a_cleared_root_hands_over_to_the_earliest_consequence():
+    assert correlator.pick_lead(None, {**ROOT, "state": "CLEARED"}, MEMBERS) == "m1"
+
+
+def test_a_room_incident_has_a_lead_though_it_has_no_root():
+    """Without one it adds nothing to what stands on its own, and an open
+    incident cannot be found from the counters."""
+    assert correlator.pick_lead(None, None, MEMBERS) == "m1"
+
+
+def test_nothing_open_nothing_leads():
+    assert correlator.pick_lead(None, None, []) is None
+
+
+# --- C3: humidity follows the heat ------------------------------------------------
+
+CHL = alarm("r-chl", "chl1", "chiller_high_pressure", "CRITICAL", category="cooling")
+ROOTS = {"r-chl": CHL}
+HOT_A = {"hall-a": {"r-chl": 40}}
+
+
+def _hum(dev="probe-a", typ="humidity_low", sev="WARNING", t=T0 + 600, heat=HOT_A,
+         roots=ROOTS, **kw):
+    return cc.humidity_root(graph(), alarm("h", dev, typ, sev, t, **kw), heat, roots)
+
+
+def test_low_humidity_in_a_room_hot_from_the_plant_follows_the_plant():
+    root = _hum()
+    assert root is not None and root["id"] == "r-chl"
+    assert root["tier"] == "plant" and root["suppress"] is True
+
+
+def test_the_dew_point_does_too_and_so_does_an_operators_own_rule():
+    assert _hum(typ="dew_point_high")["id"] == "r-chl"
+    assert _hum(typ="my_rh_rule", metric_key="relative_humidity")["id"] == "r-chl"
+
+
+def test_low_humidity_in_a_room_that_is_not_hot_is_a_humidifier_fault():
+    assert _hum(dev="probe-b") is None
+    assert _hum(heat={}) is None
+
+
+def test_humidity_that_was_low_before_the_plant_failed_is_its_own():
+    assert _hum(t=T0 - cc.LEAD_S - 1) is None
+    assert _hum(t=T0 - cc.LEAD_S + 1) is not None
+
+
+def test_a_heat_alarm_is_not_taken_by_the_humidity_rule():
+    assert _hum(typ="ambient_temp_high") is None
+
+
+def test_a_cooling_units_own_humidity_alarm_is_never_a_consequence():
+    assert _hum(dev="crah1") is None
+
+
+def test_a_server_is_not_a_hygrometer():
+    assert _hum(dev="srv-a", metric_key="relative_humidity") is None
+
+
+def test_heat_tied_to_a_root_that_does_not_serve_the_room_explains_nothing():
+    """The other site's chiller cannot have dried this hall."""
+    far = alarm("r-far", "x-chl1", "chiller_high_pressure", "CRITICAL", category="cooling")
+    assert _hum(heat={"hall-a": {"r-far": 9}}, roots={"r-far": far}) is None
+
+
+def test_a_root_that_has_left_the_candidates_adopts_nothing_new():
+    assert _hum(roots={}) is None
+
+
+def test_the_root_with_the_most_heat_in_the_room_wins():
+    crah = alarm("r-crah", "crah1", "plant_unit_stopped", "MAJOR", category="cooling")
+    heat = {"hall-a": {"r-chl": 3, "r-crah": 30}}
+    assert _hum(heat=heat, roots={**ROOTS, "r-crah": crah})["id"] == "r-crah"
+
+
+def test_a_humidity_alarm_worse_than_its_cause_stays_on_the_console():
+    """Tied to the incident, so it is under a cause; not folded, so it still
+    says what it has to say."""
+    crah = alarm("r-crah", "crah1", "plant_unit_stopped", "MAJOR", category="cooling")
+    root = _hum(sev="CRITICAL", heat={"hall-a": {"r-crah": 5}}, roots={"r-crah": crah})
+    assert root is not None and root["suppress"] is False
+
+
+def test_humidity_still_explains_no_heat():
+    for typ in ("humidity_low", "humidity_high", "humidity_critical"):
+        assert typ in cc.NOT_A_CAPACITY_LOSS
+
+
+# --- the stamp ----------------------------------------------------------------------
+
+class _Session:
+    def __init__(self):
+        self.calls: list[tuple[str, dict]] = []
+
+    async def execute(self, stmt, params=None):
+        self.calls.append((" ".join(str(stmt).split()), params or {}))
+
+
+def test_each_incident_is_written_onto_its_alarms_and_the_rest_are_released():
+    s = _Session()
+    asyncio.run(correlator._stamp(s, [("inc-1", ["a", "b", "a", None], "a"),
+                                      ("inc-2", ["c"], "c")]))
+    assert len(s.calls) == 3
+    sql, p = s.calls[0]
+    assert "SET incident_id = CAST(:inc AS uuid)" in sql and "state <> 'CLEARED'" in sql
+    assert p == {"inc": "inc-1", "lead": "a", "ids": ["a", "b"]}
+    assert s.calls[1][1] == {"inc": "inc-2", "lead": "c", "ids": ["c"]}
+    release, rp = s.calls[2]
+    assert "SET incident_id = NULL, incident_lead = false" in release
+    assert "state <> 'CLEARED'" in release
+    assert rp == {"ids": ["a", "b", "c"]}
+
+
+def test_with_no_incident_open_every_open_alarm_is_released():
+    """An empty list must release everything, not nothing: this is the pass
+    that runs when the last incident resolves."""
+    s = _Session()
+    asyncio.run(correlator._stamp(s, []))
+    assert len(s.calls) == 1
+    assert "incident_id = NULL" in s.calls[0][0] and s.calls[0][1] == {"ids": []}
+
+
+def test_only_rows_that_change_are_written():
+    s = _Session()
+    asyncio.run(correlator._stamp(s, [("inc-1", ["a"], "a")]))
+    assert "IS DISTINCT FROM" in s.calls[0][0]
+
+
+def test_a_consequence_takes_its_roots_incident_when_it_is_tied():
+    """So a visible consequence does not read as standing alone for the
+    minute until the correlator's next pass."""
+    s = _Session()
+    asyncio.run(cc.mark(s, alarm_id="x", root={"id": "r", "tier": "plant", "suppress": True}))
+    assert "SELECT r.incident_id FROM alarm r" in s.calls[0][0]

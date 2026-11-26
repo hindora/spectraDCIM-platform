@@ -79,6 +79,72 @@ def device_summary(root_name: str, root_type: str, members: list[dict[str, Any]]
     return title, summary
 
 
+def _at(v: Any) -> float:
+    return v.timestamp() if isinstance(v, datetime) else float(v)
+
+
+def same_event_alarms(graph: cc.CoolingGraph, *, rdev: str, tier: str,
+                      root_devices: set[str], taken: set[str],
+                      cause_alarms: list[dict[str, Any]],
+                      opened_at: float) -> list[dict[str, Any]]:
+    """Open cooling conditions that belong to an incident without having a
+    consequence of their own to put them there (docs/40 C1, C2).
+
+    Every consequence picks ONE root: the highest tier, then the earliest.
+    So when three chillers fault within seconds, every hot rack names the
+    first, the other two carry nothing, and they stood outside the incident
+    they were half of (all-chillers, 2026-11-26: four of six chiller alarms
+    read as unrelated to either site's incident). Two ways in:
+
+    - a plant incident takes the site's other plant machines: one
+      chilled-water plant is one event, which is what `_merge_by_scope`
+      already says of the roots that do have consequences;
+    - any incident takes a later cooling condition on a machine that already
+      carries one of its roots: one machine, one story.
+
+    `cause_alarms` are open, visible, root-eligible alarms on units and plant
+    (so a dirty filter or a hunting valve never comes in this way). `taken`
+    are alarm ids already in the incident. Nothing that began more than
+    `LEAD_S` before the incident did: a chiller in alarm since yesterday is
+    not part of this morning's event.
+    """
+    anchor = graph.nodes.get(rdev)
+    floor = opened_at - cc.LEAD_S
+    out = []
+    for a in cause_alarms:
+        if a["id"] in taken or _at(a["first_seen"]) < floor:
+            continue
+        node = graph.nodes.get(a["device_id"])
+        if node is None:
+            continue
+        on_root_machine = a["device_id"] in root_devices
+        same_plant = (tier == "plant" and node.tier == "plant" and anchor is not None
+                      and anchor.datacenter_id is not None
+                      and node.datacenter_id == anchor.datacenter_id)
+        if on_root_machine or same_plant:
+            out.append(a)
+    return out
+
+
+def pick_lead(common_alarm_id: str | None, root: dict[str, Any] | None,
+              members: list[dict[str, Any]]) -> str | None:
+    """The one open alarm an incident is answered through (docs/40 section 3).
+
+    The common alarm when the cascade raised one; else the root while it is
+    open; else the earliest member still open. A room incident has neither a
+    common alarm nor a root, and without the last rule it would add nothing
+    to the count of what stands on its own - an open incident nobody could
+    find from the counters.
+    """
+    if common_alarm_id:
+        return common_alarm_id
+    if root is not None and root.get("state") != "CLEARED":
+        return root["id"]
+    if not members:
+        return None
+    return min(members, key=lambda m: (_at(m["first_seen"]), m["id"]))["id"]
+
+
 async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None = None,
                             now: datetime | None = None) -> dict[str, int]:
     now = now or datetime.now(UTC)
@@ -114,18 +180,24 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
 
     open_rows = (await session.execute(text("""
         SELECT root_key, tier, datacenter_id::text AS datacenter_id, room_id::text AS room_id,
-               title
+               title, opened_at
           FROM anomaly_incident WHERE state = 'open' AND root_key LIKE 'device:%'
     """))).mappings().all()
     open_titles = {r["root_key"]: r["title"] for r in open_rows}
+    open_since = {r["root_key"]: r["opened_at"] for r in open_rows}
     groups = _merge_by_scope(graph, groups, [dict(r) for r in open_rows])
 
-    # Open, visible cooling alarms on units: candidate peers of a unit root.
-    unit_alarms = [dict(r) for r in (await session.execute(text(cc._OPEN_VISIBLE)))
-                   .mappings().all()
-                   if (graph.nodes.get(r["device_id"]) is not None
-                       and graph.nodes[r["device_id"]].tier == "unit"
-                       and cc.root_eligible(r["alarm_type"], r["category"], "unit"))]
+    # Open, visible cooling alarms on units and plant: candidate peers.
+    cause_alarms = [dict(r) for r in (await session.execute(text(cc._OPEN_VISIBLE)))
+                    .mappings().all()
+                    if (graph.nodes.get(r["device_id"]) is not None
+                        and graph.nodes[r["device_id"]].tier in ("unit", "plant")
+                        and cc.root_eligible(r["alarm_type"], r["category"],
+                                             graph.nodes[r["device_id"]].tier,
+                                             r.get("instance") or ""))]
+    unit_alarms = [a for a in cause_alarms if graph.nodes[a["device_id"]].tier == "unit"]
+    # (incident id, its open alarm ids, its lead) - written to the alarms below.
+    stamps: list[tuple[str, list[str], str | None]] = []
 
     findings = [dict(r) for r in (await session.execute(text("""
         SELECT id::text AS id, device_id::text AS device_id, first_seen
@@ -191,16 +263,30 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
                  and abs(p["first_seen"].timestamp() - root["first_seen"].timestamp())
                  <= cc.LEAD_S]
         merged = [r for r in g["roots"].values() if r["device_id"] != rdev]
-        if merged and tier in ("plant", "power"):
-            n = len({r["device_id"] for r in merged}) + 1
+        key = f"device:{rdev}"
+        began = open_since.get(key) or root["first_seen"]
+        taken = set(g["roots"]) | {m["id"] for m in g["members"]} | {p["id"] for p in peers}
+        also = same_event_alarms(
+            graph, rdev=rdev, tier=tier, taken=taken, cause_alarms=cause_alarms,
+            root_devices={r["device_id"] for r in g["roots"].values()},
+            opened_at=began.timestamp())
+        other_plant = ({r["device_id"] for r in merged}
+                       | {a["device_id"] for a in also
+                          if graph.nodes[a["device_id"]].tier == "plant"}) - {rdev}
+        if other_plant and tier in ("plant", "power"):
+            n = len(other_plant) + 1
             title += f" and {n - 1} more plant machine{'s' if n > 2 else ''}"
             summary = (f"{n} plant machines at the site stopped or faulted in sequence: the "
                        "standby units were called and did not hold. Look at what they share "
                        "(chilled-water flow, condenser water, power, controls) first. " + summary)
         peers += [{"id": r["id"], "device_id": r["device_id"]} for r in merged
                   if r["id"] not in {p["id"] for p in peers}]
-        if peers and tier == "unit":
-            n_units = len({p["device_id"] for p in peers}) + 1
+        peers += [{"id": a["id"], "device_id": a["device_id"]} for a in also]
+        # Other machines only: a second condition on the anchor itself (docs/40
+        # C2) is in the incident and is not another unit.
+        other_units = {p["device_id"] for p in peers} - {rdev}
+        if other_units and tier == "unit":
+            n_units = len(other_units) + 1
             title += f" and {n_units - 1} more cooling unit{'s' if n_units > 2 else ''}"
             summary = (f"{n_units} cooling units in the room stopped or faulted within "
                        f"{cc.LEAD_S // 60} min of each other; look for what they share "
@@ -220,7 +306,6 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
             "peer_alarm_ids": [p["id"] for p in peers],
             "by_room": _by_room(graph, g["members"], room_names),
         }
-        key = f"device:{rdev}"
         seen_keys.add(key)
         alarm_ids = list(dict.fromkeys(
             list(g["roots"]) + [p["id"] for p in peers] + [m["id"] for m in g["members"]]))
@@ -245,6 +330,15 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
             if act:
                 actions.append(act)
             common_on.add(rdev)
+        common_id = None
+        if rdev in common_on:
+            common_id = await session.scalar(text("""
+                SELECT id::text FROM alarm
+                 WHERE device_id = CAST(:dev AS uuid) AND alarm_type = 'cascade_incident'
+                   AND state <> 'CLEARED'
+                 ORDER BY first_seen LIMIT 1"""), {"dev": rdev})
+        stamps.append((inc_id, alarm_ids + ([common_id] if common_id else []),
+                       pick_lead(common_id, root, g["members"])))
         if linked:
             await session.execute(text("""
                 UPDATE anomaly_finding SET incident_id = CAST(:inc AS uuid)
@@ -308,13 +402,16 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
                    "blanking, floor tiles, a unit running but under-delivering.")
         evidence = {"v_l5": 1, "kind": "room", "worst": _worst([a["severity"] for a in recent]),
                     "devices": sorted(devs)}
-        _, created = await _upsert(
+        room_inc, created = await _upsert(
             session, key=key, tier="room", root_device=None, root_alarm=None,
             dc=any_node.datacenter_id, room=room_id, title=title, summary=summary,
             alarm_ids=[a["id"] for a in recent], count=len(recent), evidence=evidence,
             opened_at=recent[0]["first_seen"], now=now)
         opened += created
         updated += not created
+        stamps.append((room_inc, [a["id"] for a in recent], pick_lead(None, None, recent)))
+
+    await _stamp(session, stamps)
 
     resolved = (await session.execute(text("""
         UPDATE anomaly_incident
@@ -342,6 +439,44 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
         log.info("incidents refreshed", opened=opened, updated=updated, resolved=len(resolved))
     return {"opened": opened, "updated": updated, "resolved": len(resolved),
             "actions": actions}
+
+
+async def _stamp(session: AsyncSession,
+                 stamps: list[tuple[str, list[str], str | None]]) -> None:
+    """Write each open incident onto the alarms in it (docs/40 section 3).
+
+    `alarm.incident_id` and `incident_lead` are what every counter and filter
+    reads to split "under a cause" from "stands on its own", so they are kept
+    on the row rather than looked up in `member_alarm_ids`: an incident can
+    hold tens of thousands of alarms and the home page asks every thirty
+    seconds.
+
+    Only rows that change are written. Then every OPEN alarm still pointing
+    at an incident it is no longer in is released - a consequence that left
+    the membership, a root whose incident resolved around it, a row that
+    re-raised carrying yesterday's id. A cleared alarm keeps its id: it is in
+    no live count, and it records which event the condition was part of.
+    """
+    current: set[str] = set()
+    for inc_id, ids, lead in stamps:
+        ids = [i for i in dict.fromkeys(ids) if i]
+        current.update(ids)
+        if not ids:
+            continue
+        await session.execute(text("""
+            UPDATE alarm
+               SET incident_id = CAST(:inc AS uuid),
+                   incident_lead = COALESCE(id = CAST(:lead AS uuid), false)
+             WHERE id = ANY(CAST(:ids AS uuid[])) AND state <> 'CLEARED'
+               AND (incident_id IS DISTINCT FROM CAST(:inc AS uuid)
+                    OR incident_lead IS DISTINCT FROM
+                       COALESCE(id = CAST(:lead AS uuid), false))
+        """), {"inc": inc_id, "lead": lead, "ids": ids})
+    await session.execute(text("""
+        UPDATE alarm SET incident_id = NULL, incident_lead = false
+         WHERE state <> 'CLEARED' AND incident_id IS NOT NULL
+           AND NOT (id = ANY(CAST(:ids AS uuid[])))
+    """), {"ids": sorted(current)})
 
 
 #: A cascade, for the common alarm: consequences on this many devices.
