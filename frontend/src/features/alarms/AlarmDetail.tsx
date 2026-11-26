@@ -150,6 +150,15 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
   const { belongs: inIncident } = useDeviceIncident(alarm.device_id, alarm.id);
   const incident = inIncident === true;
   const incidentKnown = inIncident !== undefined;
+  // The other end of a broken link: this alarm's root, or its one
+  // consequence, when that is a link-down on another device.
+  const linkPeer = (() => {
+    if (alarm.alarm_type !== 'link_down' || !ctx.data) return null;
+    const far = (r?: AlarmRelated | null) =>
+      r && r.alarm_type === 'link_down' && r.device_id !== alarm.device_id ? r : null;
+    return far(ctx.data.root)
+      ?? (!ctx.data.root && ctx.data.symptom_count === 1 ? far(ctx.data.symptoms[0]) : null);
+  })();
   const [note, setNote] = useState('');
   const [noting, setNoting] = useState(false);
 
@@ -281,9 +290,40 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
 
           <section className="ad-section">
             <h4>Cause</h4>
+            {/* A broken link is one condition seen from two devices: name
+                both ends, whichever end's alarm is open here. */}
+            {linkPeer && (
+              <>
+                <p className="ad-cause">One link, down at both ends:</p>
+                <ul className="ad-related">
+                  <li>
+                    <StatusChip status={alarm.severity} />
+                    {alarm.device_id
+                      ? <Link to={`/devices/${alarm.device_id}`}>{alarm.device_name}</Link>
+                      : <span>{alarm.device_name ?? 'platform'}</span>}
+                    <span className="muted">
+                      {alarm.instance ? `${alarm.instance} · ` : ''}this alarm
+                    </span>
+                  </li>
+                  <li>
+                    <StatusChip status={linkPeer.severity} />
+                    {linkPeer.device_id
+                      ? <Link to={`/devices/${linkPeer.device_id}`}>{linkPeer.device_name}</Link>
+                      : <span>{linkPeer.device_name ?? 'platform'}</span>}
+                    <span className="muted">
+                      {linkPeer.instance ? `${linkPeer.instance} · ` : ''}
+                      {linkPeer.state === 'CLEARED' ? 'cleared · ' : ''}
+                    </span>
+                    <button type="button" className="link-button" onClick={() => openOther(linkPeer.id)}>
+                      its alarm
+                    </button>
+                  </li>
+                </ul>
+              </>
+            )}
             {/* A consequence names its cause and stops there. How the
                 correlator keeps or folds it is not the operator's concern. */}
-            {ctx.data?.root && (
+            {ctx.data?.root && !linkPeer && (
               <p className="ad-cause">
                 Caused by{' '}
                 <button type="button" className="link-button" onClick={() => openOther(ctx.data!.root!.id)}>
@@ -305,7 +345,7 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
             {!ctx.data?.root && incident && (
               <IncidentTree deviceId={alarm.device_id} alarmId={alarm.id} heading={false} />
             )}
-            {!ctx.data?.root && incidentKnown && !incident && (ctx.data?.symptom_count ?? 0) > 0 && (
+            {!linkPeer && !ctx.data?.root && incidentKnown && !incident && (ctx.data?.symptom_count ?? 0) > 0 && (
               <>
                 <p className="ad-cause">
                   Explains <b>{ctx.data!.symptom_count}</b> other {ctx.data!.symptom_count === 1 ? 'alarm' : 'alarms'}:
