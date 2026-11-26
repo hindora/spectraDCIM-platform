@@ -164,7 +164,7 @@ Empty states, each a sentence:
   follow a cause."
 - UNDER A CAUSE, none: "Nothing here follows a cause."
 
-### 5.4 Grouped by cause (after 5.1–5.3)
+### 5.4 Grouped by cause (built)
 
 On UNDER A CAUSE the table's first level is the cause, not the room:
 
@@ -174,7 +174,19 @@ On UNDER A CAUSE the table's first level is the cause, not the room:
 
 A row opens to the rooms under it, then the conditions, with the one pager.
 An incident row links to `/incidents/:id`. Causes that are not incidents (a
-dead switch with unreachable devices folded under it) are rows too.
+dead switch with unreachable devices folded under it) are rows too, linked to
+the device.
+
+A condition is under its open incident if it has one, else under the alarm
+it is folded beneath (`cause_key_sql`). `GET /estate/alarm-causes` returns
+the causes; `/estate/alarms`, `/estate/alarm-trend` and `/alarms` take
+`cause=` back, so a cause row, its rooms and their conditions are one
+population. A fold whose root row has gone has no key: it is a row named "A
+cause no longer on record" that says its conditions are under ALL.
+
+Phase 3 also fixed a phase-2 defect: `/alarms` rejected `standing=independent`
+and `standing=under_cause`, so a room opened under either half read "Could
+not load this room".
 
 ### 5.5 New while an incident is open (last)
 
@@ -272,7 +284,8 @@ Interface
   words on the strip, outline against fill in the cells.
 - **Notifications and ticketing.** The rules are untouched: they follow
   `is_symptom` and the common alarm, as now. C3 folds humidity alarms that
-  used to stand alone, so those stop notifying where symptoms are excluded.
+  used to stand alone (alerts only), so those stop notifying where symptoms
+  are excluded.
 
 ## 7. What this does not do
 
@@ -280,9 +293,9 @@ Interface
   counted; the counters gain a second number.
 - It does not change the rules for what notifies or tickets. One population
   does move under them: a humidity alarm that follows the heat (C3) is now
-  folded when it is no worse than its cause, and a folded alarm is skipped
-  by any email or ticket rule with `exclude_symptoms` on (the default).
-  That is the same treatment the heat alarms beside it already get.
+  folded when it is an alert, and a folded condition is skipped by any email
+  or ticket rule with `exclude_symptoms` on (the default). A humidity alarm
+  is never folded by this rule and notifies as before.
 - It does not tie power or network consequences to incidents. Those folds
   keep working through `is_symptom`.
 - It does not solve the local-cause thermal alarm (§6).
@@ -295,7 +308,7 @@ re-read against the standard's text and makes no new compliance claim.
 
 | Clause | What it asks | This plan |
 |---|---|---|
-| 10.4 designed suppression | Automatic, by plant state, reversible, never silent | C3 is new designed suppression and follows the existing pattern: it needs heat in the same room from the same root, it ends when the alarm clears, and the alarm stays listed and counted. C1 and C2 suppress nothing: they add visible alarms to an incident. |
+| 10.4 designed suppression | Automatic, by plant state, reversible, never silent; suppress only what asks for the same response as its cause | C3 is new designed suppression in the existing pattern: heat in the same room from the same root, ends when the alarm clears, stays listed and counted. It folds humidity ALERTS only. A humidity ALARM is tied to the incident (counted under the cause) and stays annunciated and notified, because it can ask for a different action: condensation when chilled water returns onto warm, wet air, or static at the dry end. C1 and C2 suppress nothing: they add visible alarms to an incident. |
 | 10.4 / EEMUA flood | Expected consequences under one common alarm | Unchanged. The lead of a cascade is that common alarm. |
 | Suppressed alarms stay accessible | A suppressed alarm can always be listed | UNDER A CAUSE lists every one; ALL is unchanged. |
 | 16 monitoring and assessment | Rates and floods measured over everything annunciated | Not affected, and still not built (docs/36 gap 3). The independent count is an operator's working number, not a performance metric: any KPI must go on counting every annunciated alarm, which is why the total stays on the counter and the trend still counts everything. |

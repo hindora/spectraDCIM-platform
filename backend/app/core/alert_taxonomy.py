@@ -273,6 +273,15 @@ UNDER_CAUSE = "under_cause"
 RELATIONS = (INDEPENDENT, UNDER_CAUSE)
 
 
+def cause_key_sql(alias: str = "a") -> str:
+    """What an under-a-cause condition is under: its open incident, else the
+    alarm it is folded beneath. NULL for what stands on its own, and for a
+    fold whose root row has since gone (ON DELETE SET NULL)."""
+    return (f"(CASE WHEN {alias}.incident_id IS NOT NULL AND NOT {alias}.incident_lead "
+            f"THEN {alias}.incident_id "
+            f"WHEN {alias}.is_symptom THEN {alias}.root_cause_alarm_id END)")
+
+
 def under_cause_sql(alias: str = "a") -> str:
     """The predicate, on an alarm row. One definition for every counter and
     filter: two that disagreed would make a panel total differ from the

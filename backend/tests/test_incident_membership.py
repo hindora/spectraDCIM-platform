@@ -187,11 +187,26 @@ def test_the_root_with_the_most_heat_in_the_room_wins():
     assert _hum(heat=heat, roots={**ROOTS, "r-crah": crah})["id"] == "r-crah"
 
 
-def test_a_humidity_alarm_worse_than_its_cause_stays_on_the_console():
-    """Tied to the incident, so it is under a cause; not folded, so it still
-    says what it has to say."""
-    crah = alarm("r-crah", "crah1", "plant_unit_stopped", "MAJOR", category="cooling")
-    root = _hum(sev="CRITICAL", heat={"hall-a": {"r-crah": 5}}, roots={"r-crah": crah})
+def test_a_humidity_alert_folds_under_the_heats_cause_at_any_severity():
+    """Informational, and asking for nothing but the cooling back."""
+    for sev in ("WARNING", "MAJOR", "CRITICAL"):
+        root = _hum(sev=sev, response_class="alert")
+        assert root is not None and root["suppress"] is True, sev
+
+
+def test_a_humidity_alarm_is_in_the_incident_and_stays_on_the_console():
+    """ISA-18.2: suppress only what asks for the same response as its cause.
+    A dew-point alarm can ask for something else (condensation when the
+    chilled water comes back), so it is tied, counted under the cause, and
+    still annunciated and notified."""
+    for sev in ("WARNING", "CRITICAL"):
+        root = _hum(sev=sev, typ="dew_point_critical", response_class="alarm")
+        assert root is not None and root["id"] == "r-chl", sev
+        assert root["suppress"] is False, sev
+
+
+def test_a_cleared_cause_folds_nothing_new():
+    root = _hum(response_class="alert", roots={"r-chl": {**CHL, "cleared": True}})
     assert root is not None and root["suppress"] is False
 
 

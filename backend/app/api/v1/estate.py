@@ -159,10 +159,27 @@ async def alarm_categories(
     }
 
 
+def _uuids(name: str, values: list[str] | None) -> list[str] | None:
+    """Ids cast to uuid inside a query: a malformed one is the request's
+    fault, said as a 400 rather than surfacing from the database as a 500.
+    Anything that is not a list (a direct call that left the parameter at its
+    Query default) is no filter."""
+    if not isinstance(values, list):
+        return None
+    for v in values:
+        try:
+            UUID(v)
+        except ValueError:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                                f"{name} is not a uuid: {v}") from None
+    return values or None
+
+
 def _facet_params(severity: list[str] | None, detection: list[str] | None,
                   device_type: list[str] | None, response_class: list[str] | None,
                   state: list[str] | None, standing: list[str] | None,
-                  alarm_type: list[str] | None) -> dict[str, list[str] | None]:
+                  alarm_type: list[str] | None,
+                  cause: list[str] | None = None) -> dict[str, list[str] | None]:
     """The panel's chips, checked and shaped for the service.
 
     One place for the drill and the trend: the same chip must mean the same
@@ -197,7 +214,8 @@ def _facet_params(severity: list[str] | None, detection: list[str] | None,
             "response_classes": response_class or None,
             "states": states or None,
             "standings": standing or None,
-            "alarm_types": alarm_type or None}
+            "alarm_types": alarm_type or None,
+            "causes": _uuids("cause", cause)}
 
 
 @router.get("/alarms", summary="What is open in one or more categories, by room")
@@ -233,6 +251,9 @@ async def alarms(
     alarm_type: list[str] | None = Query(None, description=(
         "Only these conditions (alarm_type codes, as the response's "
         "`by_condition` keys them).")),
+    cause: list[str] | None = Query(None, description=(
+        "Only what is under these causes: an open incident's id, or the id "
+        "of the alarm a fold sits beneath (the `key` of /alarm-causes).")),
     since: date | None = Query(None, description=(
         "History only: first day (inclusive) of the window a condition was "
         "raised in. With `until`; at most 366 days apart.")),
@@ -252,13 +273,47 @@ async def alarms(
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             f"unknown category: {', '.join(unknown)}")
     facets = _facet_params(severity, detection, device_type, response_class,
-                           state, standing, alarm_type)
+                           state, standing, alarm_type, cause)
     try:
         return await service.alarms(session, categories=list(dict.fromkeys(category)),
                                     lifecycle=lifecycle, since=since, until=until,
                                     **facets)
     except ValueError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from None
+
+
+@router.get("/alarm-causes", summary="What is open under a cause, by the cause")
+async def alarm_causes(
+    category: list[str] = Query(..., description=(
+        "One or more of: " + ", ".join(CATEGORIES) + ", as for /alarms.")),
+    site: str | None = Query(None, description="Only this site (datacenter id)."),
+    room: str | None = Query(None, description="Only this room."),
+    severity: list[str] | None = Query(None, description="As for /alarms."),
+    detection: list[str] | None = Query(None, description="As for /alarms."),
+    device_type: list[str] | None = Query(None, description="As for /alarms."),
+    response_class: list[str] | None = Query(None, description="As for /alarms."),
+    state: list[str] | None = Query(None, description="As for /alarms."),
+    alarm_type: list[str] | None = Query(None, description="As for /alarms."),
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(current_principal),
+) -> dict:
+    """The panel's UNDER A CAUSE half with the cause as the first level.
+
+    Each cause carries a `key` that /alarms and /alarm-trend take back as
+    `cause=`, so a cause row opens to its rooms and a room to its conditions
+    over exactly the population the cause row counted.
+    """
+    unknown = sorted(set(category) - set(CATEGORIES))
+    if unknown:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"unknown category: {', '.join(unknown)}")
+    _uuids("site", [site] if site else None)
+    _uuids("room", [room] if room else None)
+    facets = _facet_params(severity, detection, device_type, response_class,
+                           state, None, alarm_type)
+    return await service.alarm_causes(
+        session, categories=list(dict.fromkeys(category)),
+        datacenter_id=site, room_id=room, **facets)
 
 
 @router.get("/alarm-trend", summary="Conditions raised per day in a scope")
@@ -283,6 +338,7 @@ async def alarm_trend(
     state: list[str] | None = Query(None, description="As for /alarms."),
     standing: list[str] | None = Query(None, description="As for /alarms."),
     alarm_type: list[str] | None = Query(None, description="As for /alarms."),
+    cause: list[str] | None = Query(None, description="As for /alarms."),
     session: AsyncSession = Depends(get_session),
     _: Principal = Depends(current_principal),
 ) -> dict:
@@ -311,7 +367,7 @@ async def alarm_trend(
             raise HTTPException(status.HTTP_400_BAD_REQUEST,
                                 f"{name} is not a uuid: {value}") from None
     facets = _facet_params(severity, detection, device_type, response_class,
-                           state, standing, alarm_type)
+                           state, standing, alarm_type, cause)
     try:
         return await service.alarm_trend(
             session, categories=list(dict.fromkeys(category)), days=days,

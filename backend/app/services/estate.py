@@ -1645,6 +1645,7 @@ async def alarms(session: AsyncSession, *,
                  states: list[str] | None = None,
                  standings: list[str] | None = None,
                  alarm_types: list[str] | None = None,
+                 causes: list[str] | None = None,
                  since: date | None = None,
                  until: date | None = None) -> dict[str, Any]:
     """The drill-down behind one counter, by room.
@@ -1685,7 +1686,7 @@ async def alarms(session: AsyncSession, *,
     facets = {"severities": severities, "detections": detections,
               "device_types": device_types, "response_classes": response_classes,
               "states": states, "standings": standings, "alarm_types": alarm_types,
-              "since": since_at, "until": until_at}
+              "causes": causes, "since": since_at, "until": until_at}
     rows = await repo.alarms_by_room(session, categories=categories,
                                      lifecycle=lifecycle, **facets)
     unlocated = await repo.unlocated_alarms_by_category(
@@ -1872,6 +1873,43 @@ def _window(since: date | None, until: date | None) -> tuple[datetime | None, da
         raise ValueError(f"a window is at most {MAX_TREND_DAYS} days")
     return (datetime.combine(since, time.min, tzinfo=UTC),
             datetime.combine(until + timedelta(days=1), time.min, tzinfo=UTC))
+
+
+_SEVERITY_BY_RANK = ("CRITICAL", "MAJOR", "MINOR", "WARNING", "INFO")
+
+
+async def alarm_causes(session: AsyncSession, *, categories: list[str],
+                       datacenter_id: str | None = None, room_id: str | None = None,
+                       **facets: list[str] | None) -> dict[str, Any]:
+    """The causes behind what is open under a cause, biggest first.
+
+    Each says what it is in words an operator can act on: an incident by its
+    title, a fold by the machine and the condition it sits beneath. A fold
+    whose root has gone (the row was removed) is still a group, named as
+    such, so the counts add up to the half they came from.
+    """
+    facets.pop("standings", None)
+    facets.pop("causes", None)
+    rows = await repo.alarm_causes(session, categories=categories,
+                                   datacenter_id=datacenter_id, room_id=room_id,
+                                   **facets)
+    out = []
+    for r in rows:
+        out.append({
+            "key": r["key"],
+            "kind": "incident" if r["is_incident"] else ("alarm" if r["key"] else "unknown"),
+            "title": r["incident_title"],
+            "root_device_id": r["root_device_id"],
+            "root_device": r["root_device"],
+            "root_type": r["root_type"],
+            "root_severity": r["root_severity"],
+            "since": r["since"],
+            "n": int(r["n"]), "alarms": int(r["alarms"]),
+            "rooms": int(r["rooms"]), "devices": int(r["devices"]),
+            "worst": _SEVERITY_BY_RANK[min(int(r["worst_rank"]), 4)],
+        })
+    return {"causes": out, "total": sum(c["n"] for c in out),
+            "alarms": sum(c["alarms"] for c in out)}
 
 
 async def alarm_trend(session: AsyncSession, *, categories: list[str],

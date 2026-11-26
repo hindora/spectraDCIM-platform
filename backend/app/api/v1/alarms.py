@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.alarms import correlation, link_correlation, rule_edit
 from app.alarms.service import bump_rules_version
 from app.core import audit
-from app.core.alert_taxonomy import CATEGORIES, DETECTIONS, RESPONSE_CLASSES
+from app.core.alert_taxonomy import CATEGORIES, DETECTIONS, RELATIONS, RESPONSE_CLASSES
 from app.core.config import get_settings
 from app.core.security import Principal, current_principal, require_role
 from app.db.session import get_session
@@ -58,6 +58,9 @@ async def list_alarms(
         description="Where it stands in an incident: " + ", ".join(STANDINGS)
                     + ". A cause has open conditions folded under it; a "
                       "consequence is folded under one. Open population only."),
+    cause: list[str] | None = Query(None,
+        description="Only what is under these causes: an open incident's id, "
+                    "or the id of the alarm a fold sits beneath."),
     room: str | None = Query(None,
         description="Only conditions in this room, resolved through the rack "
                     "or off the device - the same location the roll-up uses."),
@@ -91,19 +94,26 @@ async def list_alarms(
                                  (detection, DETECTIONS, "detection"),
                                  (response_class, RESPONSE_CLASSES,
                                   "response_class"),
-                                 (standing, STANDINGS, "standing")):
+                                 (standing, (*STANDINGS, *RELATIONS), "standing")):
         unknown = sorted(set(value or []) - set(allowed))
         if unknown:
             raise HTTPException(status.HTTP_400_BAD_REQUEST,
                                 f"unknown {what}: {', '.join(unknown)}")
     if since is not None and until is not None and until < since:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "until is before since")
+    cause = cause if isinstance(cause, list) else None
+    for v in cause or []:
+        try:
+            uuid.UUID(v)
+        except ValueError:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                                f"cause is not a uuid: {v}") from None
     states = state or ["ACTIVE", "ACKNOWLEDGED"]
     items = await repo.list_alarms(
         session, states=states, severities=severity, device_id=device_id,
         alarm_type=alarm_type, categories=category, detections=detection,
         response_classes=response_class, device_types=device_type,
-        standings=standing, room_id=room, rack_id=rack,
+        standings=standing, causes=cause or None, room_id=room, rack_id=rack,
         include_symptoms=include_symptoms, limit=limit, offset=offset,
         since=None if since is None else datetime.combine(since, time.min, tzinfo=UTC),
         until=None if until is None

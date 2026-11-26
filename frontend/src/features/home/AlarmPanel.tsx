@@ -27,6 +27,7 @@ import {
   type AlarmCategory,
   type AlarmDetection,
   type AlarmDrill,
+  type AlarmCause,
   type AlarmDrillRow,
   type AlarmRelation,
   type AlarmTaxonomy,
@@ -193,10 +194,12 @@ const SUB_PAGE = 25;
 interface Facets {
   severity: string[]; detection: string[]; device_type: string[];
   response_class: string[]; state: string[]; standing: string[]; alarm_type: string[];
+  /** Set only under a cause row, never by a chip: the lists a cause opens. */
+  cause: string[];
 }
 const NO_FACETS: Facets = {
   severity: [], detection: [], device_type: [],
-  response_class: [], state: [], standing: [], alarm_type: [],
+  response_class: [], state: [], standing: [], alarm_type: [], cause: [],
 };
 const FACET_KEYS = Object.keys(NO_FACETS) as (keyof Facets)[];
 const facetsActive = (f: Facets) => FACET_KEYS.some((k) => f[k].length > 0);
@@ -417,6 +420,216 @@ function RoomConditions({ roomId, categories, span, tab, facets, window, version
         )}
       </div>
     </td>
+  );
+}
+
+/** A cause in words an operator can act on. */
+function causeName(c: AlarmCause): string {
+  if (c.kind === 'incident') return c.title ?? 'Incident';
+  if (c.kind === 'alarm') {
+    return `${c.root_device ?? 'Unknown device'}: ${humanise(c.root_type ?? 'condition')}`;
+  }
+  return 'A cause no longer on record';
+}
+
+/** The rooms under one cause, each opening to its conditions. Asks the same
+ *  drill the panel's rows come from, narrowed to the cause, so the room
+ *  figures add up to the cause row's. */
+function CauseRooms({ cause, categories, scope, alarmsOnly, facets, span, refresh, onOpen }: {
+  cause: AlarmCause; categories: AlarmCategory[]; scope?: PanelScope;
+  alarmsOnly?: boolean; facets: Facets; span: number; refresh: number | false;
+  onOpen: (a: Alarm) => void;
+}) {
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const narrowed: Facets = { ...facets, standing: ['under_cause'], cause: [cause.key ?? ''] };
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['estate-alarms', 'live', ...categories, ...facetKey(narrowed)],
+    queryFn: () => api.estateAlarms(categories, 'open', narrowed),
+    enabled: Boolean(cause.key),
+    refetchInterval: refresh,
+    placeholderData: keepPreviousData,
+  });
+  const rows = (data?.rows ?? [])
+    .filter((r) => !scope ? true
+      : scope.kind === 'site' ? r.site_id === scope.id : r.room_id === scope.id)
+    .filter((r) => !alarmsOnly || r.qty > 0);
+  const toggle = (id: string) => setOpen((s) => {
+    const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n;
+  });
+  const cols = alarmsOnly ? 4 : 5;
+  return (
+    <td className="sub-cell" colSpan={span}>
+      <div className="sub-wrap">
+        {!cause.key && (
+          <p className="muted small">
+            These conditions were folded under an alarm that is no longer on
+            record, so they cannot be listed by it. They are under ALL.
+          </p>
+        )}
+        {isLoading && <p className="muted small">Loading the rooms…</p>}
+        {error && <p className="muted small">Could not load the rooms under this cause.</p>}
+        {rows.length > 0 && (
+          <table className="sub-table cause-rooms">
+            <thead>
+              <tr>
+                <th className="twist-col" aria-label="Expand" />
+                <th>Room</th><th>Site</th><th className="num">Alarms</th>
+                {!alarmsOnly && <th className="num">Alerts</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const isOpen = open.has(r.room_id);
+                return (
+                  <Fragment key={r.room_id}>
+                    <tr className={isOpen ? 'expanded' : ''}>
+                      <td className="twist-col">
+                        <button className={`twist ${isOpen ? 'on' : ''}`}
+                                onClick={() => toggle(r.room_id)} aria-expanded={isOpen}
+                                aria-label={`${isOpen ? 'Hide' : 'Show'} the conditions in `
+                                            + `${r.room_name} under this cause`}>
+                          <span aria-hidden>▸</span>
+                        </button>
+                      </td>
+                      <td>
+                        <button className="name-cell as-link" onClick={() => toggle(r.room_id)}>
+                          <span className="n">{r.room_name}</span>
+                        </button>
+                      </td>
+                      <td className="muted">{r.site_code}</td>
+                      <td className="num"><span className="qty">{r.qty}</span></td>
+                      {!alarmsOnly && (
+                        <td className="num muted">{r.alerts || <span className="dash">—</span>}</td>
+                      )}
+                    </tr>
+                    {isOpen && (
+                      <tr className="sub-row">
+                        <RoomConditions roomId={r.room_id} categories={categories}
+                                        span={cols} tab="live" facets={narrowed}
+                                        version={r.changed_at}
+                                        counts={{ alarms: r.qty, alerts: r.alerts }}
+                                        onOpen={onOpen} />
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </td>
+  );
+}
+
+/** UNDER A CAUSE with the cause as the first level (docs/40 s5.4). During a
+ *  plant failure "under what" is the first question and "which rooms" the
+ *  second, so the rooms move one level down. */
+function CauseTable({ categories, scope, alarmsOnly, facets, search, refresh, onOpen }: {
+  categories: AlarmCategory[]; scope?: PanelScope; alarmsOnly?: boolean;
+  facets: Facets; search: string; refresh: number | false; onOpen: (a: Alarm) => void;
+}) {
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(25);
+  const chips = { ...facets, standing: [], cause: [] };
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['alarm-causes', ...categories, scope?.kind ?? '', scope?.id ?? '',
+               ...facetKey(chips)],
+    queryFn: () => api.alarmCauses(categories, chips, scope
+      ? (scope.kind === 'site' ? { site: scope.id } : { room: scope.id }) : undefined),
+    refetchInterval: refresh,
+    placeholderData: keepPreviousData,
+  });
+  const q = search.trim().toLowerCase();
+  const all = (data?.causes ?? [])
+    .map((c) => ({ ...c, shown: alarmsOnly ? c.alarms : c.n }))
+    .filter((c) => c.shown > 0)
+    .filter((c) => !q || causeName(c).toLowerCase().includes(q));
+  const pageCount = Math.max(1, Math.ceil(all.length / pageSize));
+  const current = Math.min(page, pageCount - 1);
+  const rows = all.slice(current * pageSize, current * pageSize + pageSize);
+  const keyOf = (c: AlarmCause) => c.key ?? 'unknown';
+  const toggle = (k: string) => setOpen((s) => {
+    const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n;
+  });
+  const span = alarmsOnly ? 7 : 8;
+  if (error) return <Notice tone="error">Could not load the causes.</Notice>;
+  if (isLoading) return <p className="muted">Loading…</p>;
+  if (all.length === 0) {
+    return <p className="muted">{q ? `No cause matches “${search}”.` : 'Nothing here follows a cause.'}</p>;
+  }
+  return (
+    <>
+      <div className="estate-scroll">
+        <table className="estate-table cause-table">
+          <thead>
+            <tr>
+              <th className="twist-col" aria-label="Expand" />
+              <th>Cause</th>
+              <th className="num">Rooms</th>
+              <th className="num">{alarmsOnly ? 'Alarms' : 'Under it'}</th>
+              {!alarmsOnly && <th className="num">Alarms</th>}
+              <th className="num">Devices</th>
+              <th className="mid">Worst</th>
+              <th className="mid">Since</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((c) => {
+              const k = keyOf(c);
+              const isOpen = open.has(k);
+              const name = causeName(c);
+              return (
+                <Fragment key={k}>
+                  <tr className={(c.worst === 'CRITICAL' ? 'lead-critical' : 'lead-warn')
+                                 + (isOpen ? ' expanded' : '')}>
+                    <td className="twist-col">
+                      <button className={`twist ${isOpen ? 'on' : ''}`}
+                              onClick={() => toggle(k)} aria-expanded={isOpen}
+                              aria-label={`${isOpen ? 'Hide' : 'Show'} the rooms under ${name}`}>
+                        <span aria-hidden>▸</span>
+                      </button>
+                    </td>
+                    <td>
+                      <button className="name-cell as-link" onClick={() => toggle(k)}>
+                        <span className="n">{name}</span>
+                      </button>
+                      {c.kind === 'incident' && c.key && (
+                        <Link className="cause-link" to={`/incidents/${c.key}`}>Incident</Link>
+                      )}
+                      {c.kind === 'alarm' && c.root_device_id && (
+                        <Link className="cause-link" to={`/devices/${c.root_device_id}`}>Device</Link>
+                      )}
+                    </td>
+                    <td className="num">{c.rooms}</td>
+                    <td className="num"><span className="qty">{c.shown.toLocaleString()}</span></td>
+                    {!alarmsOnly && <td className="num muted">{c.alarms.toLocaleString()}</td>}
+                    <td className="num">{c.devices.toLocaleString()}</td>
+                    <td className="mid"><StatusChip status={c.worst} /></td>
+                    <td className="mid muted">{c.since ? relativeTime(c.since) : '—'}</td>
+                  </tr>
+                  {isOpen && (
+                    <tr className="sub-row">
+                      <CauseRooms cause={c} categories={categories} scope={scope}
+                                  alarmsOnly={alarmsOnly} facets={facets} span={span}
+                                  refresh={refresh} onOpen={onOpen} />
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className="sheet-foot">
+        <Pagination page={current + 1} pageSize={pageSize} shown={rows.length}
+                    total={all.length} hasNext={current < pageCount - 1}
+                    noun="causes"
+                    onPage={(p) => setPage(p - 1)}
+                    onSize={(n) => { setPageSize(n); setPage(0); }} />
+      </div>
+    </>
   );
 }
 
@@ -858,6 +1071,8 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, onC
   };
   const relPressed = (facets.standing.find(
     (x) => x === 'independent' || x === 'under_cause') ?? '') as '' | AlarmRelation;
+  // UNDER A CAUSE on the live tab is grouped by the cause, not the room.
+  const byCause = !history && relPressed === 'under_cause';
   // Whether anybody has it. A fixed vocabulary; the counts are the rows' own.
   const stateRows = rowsFor('state');
   const states = STATES.map((s) => ({
@@ -1162,7 +1377,13 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, onC
             )
           )}
 
-          {sorted.length > 0 && (
+          {byCause && (
+            <CauseTable categories={categories} scope={scope} alarmsOnly={alarmsOnly}
+                        facets={facets} search={search} refresh={refresh}
+                        onOpen={setOpenAlarm} />
+          )}
+
+          {sorted.length > 0 && !byCause && (
             <div className="estate-scroll">
               <table className="estate-table">
                 <thead>
@@ -1288,7 +1509,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, onC
             </div>
           )}
 
-          {sorted.length > 0 && (
+          {sorted.length > 0 && !byCause && (
             <div className="sheet-foot">
               {/* The shared pager; the search's narrowing is said in the noun
                   so "of 3 rooms (of 16)" still tells the reader a filter is

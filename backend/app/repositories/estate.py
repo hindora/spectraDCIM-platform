@@ -27,6 +27,7 @@ from app.core.alert_taxonomy import (
     DETECTIONS,
     RELATIONS,
     UNDER_CAUSE,
+    cause_key_sql,
     under_cause_sql,
 )
 from app.core.psu import psu_label
@@ -2199,7 +2200,8 @@ def _facet_clauses(severities: list[str] | None,
                    response_classes: list[str] | None = None,
                    states: list[str] | None = None,
                    standings: list[str] | None = None,
-                   alarm_types: list[str] | None = None) -> str:
+                   alarm_types: list[str] | None = None,
+                   causes: list[str] | None = None) -> str:
     """The facet filters, as SQL on the alarm row, binding their lists.
 
     Empty or absent means "no filter", never "match nothing": a chip row
@@ -2242,6 +2244,11 @@ def _facet_clauses(severities: list[str] | None,
     if alarm_types:
         sql += " AND a.alarm_type = ANY(:alarm_types)"
         params["alarm_types"] = alarm_types
+    # Under one cause - an open incident, or the alarm a fold sits beneath:
+    # what a cause row on the panel opens to (docs/40 s5.4).
+    if causes:
+        sql += f" AND {cause_key_sql('a')} = ANY(CAST(:causes AS uuid[]))"
+        params["causes"] = causes
     return sql
 
 
@@ -2255,6 +2262,7 @@ async def alarms_by_room(session: AsyncSession, *,
                          states: list[str] | None = None,
                          standings: list[str] | None = None,
                          alarm_types: list[str] | None = None,
+                         causes: list[str] | None = None,
                          since: datetime | None = None,
                          until: datetime | None = None) -> list[dict[str, Any]]:
     """Root alarms of one category, grouped by room - with the alerts beside them.
@@ -2355,7 +2363,8 @@ async def alarms_by_room(session: AsyncSession, *,
             -- a cause elsewhere.
             WHERE {_state_clause(lifecycle)}a.shelved_reason IS NULL
               {_facet_clauses(severities, detections, params, device_types,
-                              response_classes, states, standings, alarm_types)}
+                              response_classes, states, standings, alarm_types,
+                              causes)}
               {_window_clause(since, until, params)}
         )
         SELECT rm.id::text            AS room_id,
@@ -2411,6 +2420,78 @@ async def alarms_by_room(session: AsyncSession, *,
     return [dict(r) for r in rows]
 
 
+async def alarm_causes(session: AsyncSession, *,
+                       categories: list[str],
+                       severities: list[str] | None = None,
+                       detections: list[str] | None = None,
+                       device_types: list[str] | None = None,
+                       response_classes: list[str] | None = None,
+                       states: list[str] | None = None,
+                       alarm_types: list[str] | None = None,
+                       datacenter_id: str | None = None,
+                       room_id: str | None = None) -> list[dict[str, Any]]:
+    """What is open under a cause, grouped by the cause (docs/40 s5.4).
+
+    The panel's UNDER A CAUSE half, with the cause as the first level rather
+    than the room: during a plant failure "which rooms" is the second
+    question, and "under what" is the first. A cause is an open incident, or
+    for a fold that belongs to none (an unreachable switch and the devices
+    behind it) the alarm the fold sits beneath.
+
+    Located conditions only, like the drill's rows, so a cause row's count
+    and the room rows under it add up. Ordered by size, then by the earliest
+    condition. The panel's other chips narrow it the way they narrow rows.
+    """
+    params: dict[str, Any] = {"categories": categories}
+    scope = ""
+    if datacenter_id:
+        scope += " AND dev.datacenter_id = CAST(:dc AS uuid)"
+        params["dc"] = datacenter_id
+    if room_id:
+        scope += " AND dev.room_id = CAST(:room AS uuid)"
+        params["room"] = room_id
+    rank = ("CASE u.severity WHEN 'CRITICAL' THEN 0 WHEN 'MAJOR' THEN 1 "
+            "WHEN 'MINOR' THEN 2 WHEN 'WARNING' THEN 3 ELSE 4 END")
+    rows = (await session.execute(text(f"""
+        WITH {_DEV_CTE},
+        u AS (
+            SELECT {cause_key_sql('a')} AS cause, a.severity::text AS severity,
+                   a.response_class, a.first_seen, a.device_id, dev.room_id
+            FROM alarm a
+            JOIN dev ON dev.device_id = a.device_id
+            WHERE a.state <> 'CLEARED' AND a.shelved_reason IS NULL
+              AND a.category = ANY(:categories)
+              AND dev.room_id IS NOT NULL
+              AND {under_cause_sql('a')}
+              {_facet_clauses(severities, detections, params, device_types,
+                              response_classes, states, None, alarm_types)}
+              {scope}
+        )
+        SELECT u.cause::text                                         AS key,
+               (i.id IS NOT NULL)                                    AS is_incident,
+               i.title                                               AS incident_title,
+               i.state                                               AS incident_state,
+               r.alarm_type                                          AS root_type,
+               r.severity::text                                      AS root_severity,
+               rd.id::text                                           AS root_device_id,
+               rd.name                                               AS root_device,
+               COALESCE(i.opened_at, r.first_seen, min(u.first_seen)) AS since,
+               count(*)                                              AS n,
+               count(*) FILTER (WHERE u.response_class = '{ALARM}')  AS alarms,
+               count(DISTINCT u.room_id)                             AS rooms,
+               count(DISTINCT u.device_id)                           AS devices,
+               min({rank})                                           AS worst_rank
+        FROM u
+        LEFT JOIN anomaly_incident i ON i.id = u.cause
+        LEFT JOIN alarm r            ON r.id = u.cause AND i.id IS NULL
+        LEFT JOIN device rd          ON rd.id = r.device_id
+        GROUP BY u.cause, i.id, i.title, i.state, i.opened_at,
+                 r.alarm_type, r.severity, r.first_seen, rd.id, rd.name
+        ORDER BY count(*) DESC, min(u.first_seen), u.cause
+    """), params)).mappings().all()
+    return [dict(r) for r in rows]
+
+
 TREND_BUCKETS = ("day", "week")
 
 
@@ -2426,7 +2507,8 @@ async def alarm_trend(session: AsyncSession, *,
                       response_classes: list[str] | None = None,
                       states: list[str] | None = None,
                       standings: list[str] | None = None,
-                      alarm_types: list[str] | None = None) -> list[dict[str, Any]]:
+                      alarm_types: list[str] | None = None,
+                      causes: list[str] | None = None) -> list[dict[str, Any]]:
     """Conditions raised per UTC day (or ISO week) since `since`, in a scope.
 
     Every condition, consequences included, narrowed by the same chips as
@@ -2480,7 +2562,8 @@ async def alarm_trend(session: AsyncSession, *,
         JOIN dev ON dev.device_id = a.device_id
         WHERE {" AND ".join(where)}
               {_facet_clauses(severities, detections, params, device_types,
-                              response_classes, states, standings, alarm_types)}
+                              response_classes, states, standings, alarm_types,
+                              causes)}
         GROUP BY 1
         ORDER BY 1
     """), params)).mappings().all()
@@ -2497,6 +2580,7 @@ async def unlocated_alarms_by_category(session: AsyncSession, *,
                                        states: list[str] | None = None,
                                        standings: list[str] | None = None,
                                        alarm_types: list[str] | None = None,
+                                       causes: list[str] | None = None,
                                        since: datetime | None = None,
                                        until: datetime | None = None) -> dict[str, int]:
     """Alarms of a category that resolve to no room.
@@ -2515,7 +2599,8 @@ async def unlocated_alarms_by_category(session: AsyncSession, *,
             LEFT JOIN dev ON dev.device_id = a.device_id
             WHERE {_state_clause(lifecycle)}a.shelved_reason IS NULL
               {_facet_clauses(severities, detections, params, device_types,
-                              response_classes, states, standings, alarm_types)}
+                              response_classes, states, standings, alarm_types,
+                              causes)}
               {_window_clause(since, until, params)}
         )
         SELECT count(*)                                       AS n,

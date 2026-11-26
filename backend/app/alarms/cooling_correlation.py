@@ -412,6 +412,14 @@ def humidity_root(graph: CoolingGraph, alarm: dict[str, Any],
     all-chillers, 2026-11-26: 24 `humidity_low` and 24 `dew_point_high` stood
     on their own beside 804 folded heat alarms, so "what here is NOT the
     incident" read 48 where the answer was none.
+
+    Folded only when it is an ALERT. ISA-18.2 suppresses a condition by
+    design when it asks for the same response as its cause, and an
+    informational humidity drift in a hall that is heating up asks for
+    nothing but the cooling back. A humidity ALARM can ask for something
+    else - condensation when chilled water returns onto warm, wet air; static
+    at the dry end - so it is tied to the incident (under a cause, counted
+    there) and stays on the console and in the notifications. docs/40 s8.
     """
     node = graph.nodes.get(alarm["device_id"])
     if node is None or node.tier != "zone" or not node.room_id:
@@ -432,9 +440,8 @@ def humidity_root(graph: CoolingGraph, alarm: dict[str, Any],
             continue
         if t_alarm < _ts(root["first_seen"]) - LEAD_S:
             continue
-        worse = (SEVERITY_RANK.get(alarm["severity"], 9)
-                 < SEVERITY_RANK.get(root["severity"], 9)) or bool(root.get("cleared"))
-        return {**root, "tier": at, "suppress": not worse, "representative": False,
+        fold = alarm.get("response_class") != "alarm" and not root.get("cleared")
+        return {**root, "tier": at, "suppress": fold, "representative": False,
                 "device_name": graph.nodes[root["device_id"]].name}
     return None
 
@@ -482,6 +489,7 @@ async def load_graph(session: AsyncSession) -> CoolingGraph:
 _OPEN_VISIBLE = """
     SELECT a.id::text AS id, a.device_id::text AS device_id, a.alarm_type,
            a.instance, a.category, a.metric_key, a.severity::text AS severity, a.first_seen,
+           a.response_class,
            (coalesce(a.attributes, '{}'::jsonb) ? 'l5') AS tied
       FROM alarm a
      WHERE a.state <> 'CLEARED' AND NOT a.is_symptom

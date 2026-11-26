@@ -96,3 +96,82 @@ def test_every_query_that_counts_carries_the_column_it_counts():
     for body in bodies:
         assert "AS under_cause" in body, body[:200]
         assert "AS is_symptom" in body
+
+
+# --- phase 3: by cause ------------------------------------------------------------
+
+def test_a_condition_is_under_its_incident_before_the_alarm_it_folds_beneath():
+    from app.core.alert_taxonomy import cause_key_sql
+    sql = cause_key_sql("a")
+    assert sql.index("a.incident_id IS NOT NULL AND NOT a.incident_lead") < sql.index(
+        "a.is_symptom THEN a.root_cause_alarm_id")
+
+
+def test_a_cause_row_opens_to_exactly_what_it_counted():
+    from app.core.alert_taxonomy import cause_key_sql
+    params: dict = {}
+    sql = estate._facet_clauses(None, None, params, causes=["11111111-1111-1111-1111-111111111111"])
+    assert sql == f" AND {cause_key_sql('a')} = ANY(CAST(:causes AS uuid[]))"
+    assert params == {"causes": ["11111111-1111-1111-1111-111111111111"]}
+
+
+def test_the_room_list_under_a_row_takes_the_halves_and_the_cause():
+    """It answered 400 for standing=independent until phase 3: a room opened
+    under INDEPENDENT or UNDER A CAUSE said "Could not load this room"."""
+    import inspect
+
+    from app.api.v1 import alarms as api
+    from app.repositories import alarms as repo
+    src = inspect.getsource(repo.list_alarms)
+    assert "RELATIONS" in src and "cause_key_sql" in src
+    assert "(*STANDINGS, *RELATIONS)" in inspect.getsource(api)
+
+
+class _Rows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def mappings(self):
+        return self
+
+    def all(self):
+        return self._rows
+
+
+class _CauseSession:
+    def __init__(self, rows):
+        self.rows, self.sql = rows, ""
+
+    async def execute(self, stmt, params=None):
+        self.sql = str(stmt)
+        return _Rows(self.rows)
+
+
+def test_causes_are_named_counted_and_add_up():
+    import asyncio
+
+    from app.services import estate as svc
+    rows = [
+        {"key": "inc-1", "is_incident": True,
+         "incident_title": "CHL1-DC1-CP: chiller high pressure",
+         "incident_state": "open", "root_type": None, "root_severity": None,
+         "root_device_id": None, "root_device": None, "since": None,
+         "n": 692, "alarms": 300, "rooms": 4, "devices": 260, "worst_rank": 0},
+        {"key": "a-9", "is_incident": False, "incident_title": None, "incident_state": None,
+         "root_type": "endpoint_unreachable", "root_severity": "MAJOR",
+         "root_device_id": "d-1", "root_device": "OOB2-DC1", "since": None,
+         "n": 21, "alarms": 21, "rooms": 1, "devices": 21, "worst_rank": 1},
+        {"key": None, "is_incident": False, "incident_title": None, "incident_state": None,
+         "root_type": None, "root_severity": None, "root_device_id": None,
+         "root_device": None, "since": None,
+         "n": 2, "alarms": 0, "rooms": 1, "devices": 2, "worst_rank": 3},
+    ]
+    s = _CauseSession(rows)
+    out = asyncio.run(svc.alarm_causes(s, categories=["cooling"], standings=["under_cause"],
+                                       causes=["x"]))
+    assert [c["kind"] for c in out["causes"]] == ["incident", "alarm", "unknown"]
+    assert [c["worst"] for c in out["causes"]] == ["CRITICAL", "MAJOR", "WARNING"]
+    assert out["total"] == 715 and out["alarms"] == 321
+    # Located only, under a cause only, and never narrowed by its own halves.
+    assert "dev.room_id IS NOT NULL" in s.sql and "incident_lead" in s.sql
+    assert ":standings" not in s.sql and ":causes" not in s.sql

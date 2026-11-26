@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.alarms.rule_edit import rules_that_can_fire
 from app.core import alert_taxonomy
+from app.core.alert_taxonomy import RELATIONS, UNDER_CAUSE, cause_key_sql, under_cause_sql
 
 # ------------------------------------------------------------------- rules
 
@@ -562,6 +563,7 @@ async def list_alarms(session: AsyncSession, *, states: list[str] | None = None,
                       response_classes: list[str] | None = None,
                       device_types: list[str] | None = None,
                       standings: list[str] | None = None,
+                      causes: list[str] | None = None,
                       room_id: str | None = None,
                       rack_id: str | None = None,
                       include_symptoms: bool = False,
@@ -610,6 +612,17 @@ async def list_alarms(session: AsyncSession, *, states: list[str] | None = None,
         # and is rightly outside any such narrowing.
         where.append("d.device_type::text = ANY(:device_types)")
         params["device_types"] = device_types
+    # Which side of a cause (docs/40) rides in `standings` beside the fold,
+    # as it does on the drill. Without this the room list under a row read
+    # 'independent' as a fold value and matched nothing.
+    relations = [x for x in (standings or []) if x in RELATIONS]
+    standings = [x for x in (standings or []) if x not in RELATIONS]
+    if relations and set(relations) != set(RELATIONS):
+        where.append(under_cause_sql("a") if UNDER_CAUSE in relations
+                     else f"NOT {under_cause_sql('a')}")
+    if causes:
+        where.append(f"{cause_key_sql('a')} = ANY(CAST(:causes AS uuid[]))")
+        params["causes"] = causes
     if standings:
         # Same expression the drill facets use, so the room list under a
         # row narrows to the same conditions the row counted.

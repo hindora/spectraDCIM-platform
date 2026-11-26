@@ -4144,7 +4144,32 @@ export interface AlarmFacets {
   standing?: string[];
   /** alarm_type codes: the condition itself. */
   alarm_type?: string[];
+  /** Under these causes: an open incident's id, or the alarm a fold sits
+   *  beneath - an AlarmCause's `key`. */
+  cause?: string[];
 }
+
+/** One cause of what is open under a cause (docs/40 s5.4). */
+export interface AlarmCause {
+  /** What `cause=` takes back. Null for a fold whose root row is gone. */
+  key: string | null;
+  kind: 'incident' | 'alarm' | 'unknown';
+  /** The incident's title, for kind `incident`. */
+  title: string | null;
+  /** The machine and condition a fold sits beneath, for kind `alarm`. */
+  root_device_id: string | null;
+  root_device: string | null;
+  root_type: string | null;
+  root_severity: string | null;
+  since: string | null;
+  /** Conditions under it, both classes; and the alarm class alone. */
+  n: number;
+  alarms: number;
+  rooms: number;
+  devices: number;
+  worst: string;
+}
+export interface AlarmCauses { causes: AlarmCause[]; total: number; alarms: number }
 
 /** The chips as query parameters. One place, so another row later is one
  *  line here rather than one per endpoint. Every key is the parameter name. */
@@ -5733,6 +5758,18 @@ export const api = {
       + facetQuery(facets) + windowQuery(window)),
 
   alarmTaxonomy: () => request<AlarmTaxonomy>('/estate/alarm-categories'),
+
+  /** What is open under a cause, grouped by the cause, biggest first. The
+   *  panel's own chips narrow it; its halves and causes do not apply. */
+  alarmCauses: (categories: string[], facets?: AlarmFacets,
+                scope?: { site?: string; room?: string }) => {
+    const { standing: _s, cause: _c, ...rest } = facets ?? {};
+    return request<AlarmCauses>('/estate/alarm-causes?'
+      + categories.map((c) => `category=${encodeURIComponent(c)}`).join('&')
+      + facetQuery(rest)
+      + (scope?.site ? `&site=${encodeURIComponent(scope.site)}` : '')
+      + (scope?.room ? `&room=${encodeURIComponent(scope.room)}` : ''));
+  },
 
   /** Conditions raised per day in a scope, counted in the database. Every
    *  day of the window is present, zero included, oldest first. */
