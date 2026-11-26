@@ -2560,7 +2560,7 @@ async def alarm_board(session: AsyncSession, *,
         WITH {_DEV_CTE},
         base AS (
             SELECT a.id, a.alarm_type, a.severity::text AS severity, a.response_class,
-                   a.first_seen, a.state::text AS state, a.message, a.instance,
+                   a.first_seen, a.last_seen, a.state::text AS state, a.message, a.instance,
                    a.device_id, dev.room_id, dev.datacenter_id,
                    {board_key_sql('a')} AS bkey
             FROM alarm a
@@ -2602,7 +2602,7 @@ async def alarm_board(session: AsyncSession, *,
                    rd.id::text AS device_id, rd.name AS device_name,
                    NULL::text AS room_id, NULL::text AS room_name, NULL::text AS site_code,
                    NULL::text AS state, NULL::text AS message, NULL::text AS instance,
-                   NULL::text AS response_class,
+                   NULL::text AS response_class, NULL::timestamptz AS last_seen,
                    COALESCE(CASE WHEN e.on THEN i.title END,
                             rd.name || ' ' || r.alarm_type, i.title, '') AS label
             FROM grp g
@@ -2625,7 +2625,7 @@ async def alarm_board(session: AsyncSession, *,
                    {_rank('b.severity')}, b.first_seen, false, NULL,
                    b.alarm_type, b.severity, d.id::text, d.name,
                    rm.id::text, rm.name, dc.code,
-                   b.state, b.message, b.instance, b.response_class,
+                   b.state, b.message, b.instance, b.response_class, b.last_seen,
                    d.name || ' ' || b.alarm_type || ' ' || rm.name || ' ' || dc.code
             FROM grp g
             JOIN base b        ON b.id = g.key

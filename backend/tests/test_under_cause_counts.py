@@ -224,7 +224,7 @@ def _board_row(**kw):
            "alarm_type": "ups_output_overload", "severity": "MAJOR", "device_id": "d1",
            "device_name": "UPSA-DC1-UR", "room_id": "r1", "room_name": "UPS Room",
            "site_code": "DC1", "state": "ACTIVE", "message": None, "instance": "",
-           "response_class": "alarm", "label": "", "total": 3}
+           "response_class": "alarm", "label": "", "total": 3, "last_seen": None}
     row.update(kw)
     return row
 

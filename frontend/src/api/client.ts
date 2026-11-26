@@ -4208,6 +4208,8 @@ export interface AlarmBoardItem {
   response_class: ResponseClass | null;
   /** When the incident opened, the cause's alarm began, or the alarm began. */
   since: string | null;
+  /** An alarm row's last report; null on a cause row. */
+  last_seen?: string | null;
   n: number;
   alarms: number;
   rooms: number;

@@ -525,6 +525,62 @@ const boardNew = (i: AlarmBoardItem, after?: string) => i.kind === 'alarm'
   && Boolean(after) && i.state === 'ACTIVE' && Boolean(i.since) && i.since! > after!
   && Date.now() - Date.parse(i.since!) < NEW_MS;
 
+/** An alarm row, opened: the condition itself, in the same table a room's
+ *  conditions are listed in, so every row of the panel opens to the device
+ *  alarm behind it. Click through for the full record, as everywhere else. */
+function AlarmItem({ item, span, onOpen }: {
+  item: AlarmBoardItem; span: number; onOpen: () => void;
+}) {
+  const alert = item.response_class === 'alert';
+  const what = humanise(item.alarm_type ?? 'condition');
+  return (
+    <td className="sub-cell" colSpan={span}>
+      <div className="sub-wrap">
+        <table className="sub-table">
+          <thead>
+            <tr>
+              <th>Class</th><th>Severity</th><th>Condition</th>
+              <th>Device</th><th>Detail</th>
+              <th className="mid">Since</th><th className="mid">Last seen</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr className="row-open" onClick={onOpen} role="button" tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(); }
+                }}
+                aria-label={`${what} on ${item.device_name ?? 'the platform'}`}
+                title="Open the full condition">
+              <td>
+                <span className={`cls-pill ${alert ? 'alert' : 'alarm'}`}>
+                  {alert ? 'ALERT' : 'ALARM'}
+                </span>
+              </td>
+              <td><StatusChip status={item.severity ?? item.worst} /></td>
+              <td>
+                <span className="n">{what}</span>
+                {item.instance && !isUuid(item.instance) && (
+                  <span className="on-instance"> on {item.instance}</span>
+                )}
+              </td>
+              <td>
+                {item.device_id
+                  ? <Link to={`/devices/${item.device_id}`} onClick={(e) => e.stopPropagation()}>
+                      {item.device_name}
+                    </Link>
+                  : <span className="muted">platform</span>}
+              </td>
+              <td className="muted">{item.message || <span className="dash">&mdash;</span>}</td>
+              <td className="mid muted">{item.since ? relativeTime(item.since) : '—'}</td>
+              <td className="mid muted">{item.last_seen ? relativeTime(item.last_seen) : '—'}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </td>
+  );
+}
+
 /** The live panel (docs/40 s5.6): every cause and every alarm that stands
  *  on its own, in one list, worst first. A cause - an incident, or an alarm
  *  with conditions folded beneath it - is one row that opens to its rooms
@@ -591,7 +647,8 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
             {items.map((i) => {
               const k = keyOf(i);
               const isCause = i.kind !== 'alarm';
-              const isOpen = isCause && open.has(k);
+              // Every row opens: a cause to its rooms, an alarm to itself.
+              const isOpen = open.has(k);
               const name = boardName(i);
               const shown = alarmsOnly ? i.alarms : i.n;
               return (
@@ -600,18 +657,17 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                                  + (isOpen ? ' expanded' : '')
                                  + (isCause ? ' is-cause' : ' is-alone')}>
                     <td className="twist-col">
-                      {isCause && (
-                        <button className={`twist ${isOpen ? 'on' : ''}`}
-                                onClick={() => toggle(k)} aria-expanded={isOpen}
-                                aria-label={`${isOpen ? 'Hide' : 'Show'} the rooms under ${name}`}>
-                          <span aria-hidden>▸</span>
-                        </button>
-                      )}
+                      <button className={`twist ${isOpen ? 'on' : ''}`}
+                              onClick={() => toggle(k)} aria-expanded={isOpen}
+                              aria-label={`${isOpen ? 'Hide' : 'Show'} `
+                                          + (isCause ? `the rooms under ${name}` : `the alarm ${name}`)}>
+                        <span aria-hidden>▸</span>
+                      </button>
                     </td>
                     <td>
                       <button className="name-cell as-link"
-                              onClick={() => (isCause ? toggle(k) : openAlarm(i.key))}
-                              title={isCause ? 'Show the rooms under it' : 'Open the full condition'}>
+                              onClick={() => toggle(k)}
+                              title={isCause ? 'Show the rooms under it' : 'Show the alarm'}>
                         {boardNew(i, newAfter) && <span className="new-mark">NEW</span>}
                         <span className="n">{name}</span>
                       </button>
@@ -642,11 +698,16 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                     <td className="mid"><StatusChip status={i.worst} /></td>
                     <td className="mid muted">{i.since ? relativeTime(i.since) : '—'}</td>
                   </tr>
-                  {isOpen && (
+                  {isOpen && isCause && (
                     <tr className="sub-row">
                       <CauseRooms cause={{ key: i.key } as AlarmCause} categories={categories}
                                   scope={scope} alarmsOnly={alarmsOnly} facets={facets}
                                   span={span} refresh={refresh} onOpen={onOpen} />
+                    </tr>
+                  )}
+                  {isOpen && !isCause && (
+                    <tr className="sub-row">
+                      <AlarmItem item={i} span={span} onOpen={() => openAlarm(i.key)} />
                     </tr>
                   )}
                 </Fragment>
