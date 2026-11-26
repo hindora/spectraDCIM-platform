@@ -472,10 +472,26 @@ async def _stamp(session: AsyncSession,
                     OR incident_lead IS DISTINCT FROM
                        COALESCE(id = CAST(:lead AS uuid), false))
         """), {"inc": inc_id, "lead": lead, "ids": ids})
+    # A condition folded beneath an alarm that is in an incident is in that
+    # incident too. all-chillers, 2026-11-26: each chiller's trap duplicate,
+    # folded under its own polled alarm, stood as three separate causes
+    # beside the plant incident that alarm belonged to.
     await session.execute(text("""
         UPDATE alarm SET incident_id = NULL, incident_lead = false
          WHERE state <> 'CLEARED' AND incident_id IS NOT NULL
            AND NOT (id = ANY(CAST(:ids AS uuid[])))
+           AND NOT EXISTS (
+               SELECT 1 FROM alarm r
+                WHERE r.id = alarm.root_cause_alarm_id AND alarm.is_symptom
+                  AND r.state <> 'CLEARED' AND r.id = ANY(CAST(:ids AS uuid[])))
+    """), {"ids": sorted(current)})
+    await session.execute(text("""
+        UPDATE alarm s SET incident_id = r.incident_id, incident_lead = false
+          FROM alarm r
+         WHERE s.is_symptom AND s.root_cause_alarm_id = r.id
+           AND s.state <> 'CLEARED' AND r.state <> 'CLEARED'
+           AND r.id = ANY(CAST(:ids AS uuid[])) AND r.incident_id IS NOT NULL
+           AND (s.incident_id IS DISTINCT FROM r.incident_id OR s.incident_lead)
     """), {"ids": sorted(current)})
 
 

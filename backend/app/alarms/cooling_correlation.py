@@ -369,7 +369,13 @@ def pick_root(graph: CoolingGraph, symptom: dict[str, Any],
         if root_node and at in ("unit", "plant") and root_node.room_id in fire_rooms:
             continue
         t_root = _ts(a["first_seen"])
-        if not (t_sym - LAG_S <= t_root <= t_sym + LEAD_S):
+        # The hour runs from the root's latest consequence, not its start. A
+        # cause that is still producing heat is not "down all morning with
+        # the room holding fine": all-chillers, 2026-11-26, an hour in, every
+        # new hot CPU fell outside the window and read as unrelated, and the
+        # room rule was minutes from calling it "no cooling alarm".
+        t_live = max(t_root, _ts(a["last_tied"])) if a.get("last_tied") else t_root
+        if not (t_sym - LAG_S <= t_live and t_root <= t_sym + LEAD_S):
             continue
         # An open root before a recently cleared one of the same tier.
         key = (-TIER_RANK[at], 1 if a.get("cleared") else 0, t_root, a["id"])
@@ -516,6 +522,25 @@ _RECENT_ROOTS = """
 """
 
 
+_LAST_TIED = """
+    SELECT a.attributes->'l5'->>'root' AS root, max(a.first_seen) AS last_tied
+      FROM alarm a
+     WHERE a.state <> 'CLEARED' AND a.attributes ? 'l5'
+     GROUP BY 1
+"""
+
+
+async def with_last_tied(session: AsyncSession,
+                         candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each candidate root, with when the latest consequence still open under
+    it began (`last_tied`), for the window in `pick_root`."""
+    last = {r["root"]: r["last_tied"]
+            for r in (await session.execute(text(_LAST_TIED))).mappings().all()}
+    for c in candidates:
+        c["last_tied"] = last.get(c["id"])
+    return candidates
+
+
 async def recent_roots(session: AsyncSession, devices: list[str] | None = None,
                        hold: int = RESTORE_HOLD_S) -> list[dict[str, Any]]:
     q = _RECENT_ROOTS + (" AND a.device_id = ANY(CAST(:devs AS uuid[]))" if devices else "")
@@ -615,7 +640,8 @@ async def correlate(session: AsyncSession, *, alarm: dict[str, Any], device_id: 
     rows = (await session.execute(text(_OPEN_VISIBLE + """
        AND a.device_id = ANY(CAST(:devs AS uuid[]))
     """), {"devs": list(anc)})).mappings().all()
-    rows = [dict(r) for r in rows] + await recent_roots(session, list(anc))
+    rows = await with_last_tied(
+        session, [dict(r) for r in rows] + await recent_roots(session, list(anc)))
     sym = {"id": alarm["id"], "device_id": device_id, "alarm_type": alarm_type,
            "category": category, "metric_key": metric_key, "severity": alarm["severity"],
            "first_seen": alarm.get("first_seen") or datetime.now(UTC)}
@@ -642,7 +668,7 @@ async def sweep(session: AsyncSession) -> dict[str, int]:
     now = datetime.now(UTC)
     visible = [dict(r) for r in (await session.execute(text(_OPEN_VISIBLE))).mappings().all()]
     # Candidates for a root: what is open, and what cleared inside the hold.
-    candidates = visible + await recent_roots(session)
+    candidates = await with_last_tied(session, visible + await recent_roots(session))
     fires = await fire_rooms(session)
     reps = await representatives(session)
     tied = set(reps.values())

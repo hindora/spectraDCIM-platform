@@ -229,7 +229,7 @@ def test_each_incident_is_written_onto_its_alarms_and_the_rest_are_released():
     s = _Session()
     asyncio.run(correlator._stamp(s, [("inc-1", ["a", "b", "a", None], "a"),
                                       ("inc-2", ["c"], "c")]))
-    assert len(s.calls) == 3
+    assert len(s.calls) == 4
     sql, p = s.calls[0]
     assert "SET incident_id = CAST(:inc AS uuid)" in sql and "state <> 'CLEARED'" in sql
     assert p == {"inc": "inc-1", "lead": "a", "ids": ["a", "b"]}
@@ -238,6 +238,19 @@ def test_each_incident_is_written_onto_its_alarms_and_the_rest_are_released():
     assert "SET incident_id = NULL, incident_lead = false" in release
     assert "state <> 'CLEARED'" in release
     assert rp == {"ids": ["a", "b", "c"]}
+    follow, fp = s.calls[3]
+    assert "SET incident_id = r.incident_id" in follow and fp == {"ids": ["a", "b", "c"]}
+
+
+def test_a_fold_beneath_an_incident_member_is_in_that_incident():
+    """The trap duplicate of a chiller's polled alarm is folded beneath it;
+    it is the plant incident's, not a cause of its own - and the release must
+    not undo that on every pass."""
+    s = _Session()
+    asyncio.run(correlator._stamp(s, [("inc-1", ["root"], "root")]))
+    release, follow = s.calls[1][0], s.calls[2][0]
+    assert "NOT EXISTS" in release and "alarm.root_cause_alarm_id" in release
+    assert "s.root_cause_alarm_id = r.id" in follow and "s.is_symptom" in follow
 
 
 def test_with_no_incident_open_every_open_alarm_is_released():
@@ -245,7 +258,7 @@ def test_with_no_incident_open_every_open_alarm_is_released():
     that runs when the last incident resolves."""
     s = _Session()
     asyncio.run(correlator._stamp(s, []))
-    assert len(s.calls) == 1
+    assert len(s.calls) == 2
     assert "incident_id = NULL" in s.calls[0][0] and s.calls[0][1] == {"ids": []}
 
 

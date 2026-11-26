@@ -235,3 +235,33 @@ def test_a_cleared_cause_speaks_for_nothing():
     warm = alarm("s", "probe", "ambient_temp_high", "WARNING", T0 + 60)
     got = cc.pick_root(g, warm, [gone])
     assert got["id"] == "c" and got["representative"]       # the first one is seen
+
+
+
+def test_an_ongoing_event_keeps_explaining_new_heat_past_the_hour():
+    """The hour runs from the root's latest open consequence, not its start.
+    all-chillers, 2026-11-26: an hour in, new hot CPUs stood on their own."""
+    g = graph()
+    root = alarm("r", "chiller", "chiller_high_pressure", "CRITICAL", T0, category="cooling")
+    late = {**alarm("s", "srv_air", "cpu_temp_high", "MAJOR", T0 + cc.LAG_S + 300),
+            "metric_key": None}
+    assert cc.pick_root(g, late, [root]) is None
+    live = {**root, "last_tied": T0 + cc.LAG_S - 600}
+    picked = cc.pick_root(g, late, [live])
+    assert picked is not None and picked["id"] == "r"
+
+
+def test_a_cause_with_nothing_recent_under_it_explains_nothing_new():
+    """Still the old rule for a fault the room has been holding against."""
+    g = graph()
+    quiet = {**alarm("r", "chiller", "chiller_high_pressure", "CRITICAL", T0, category="cooling"),
+             "last_tied": T0 + 60}
+    late = alarm("s", "srv_air", "cpu_temp_high", "MAJOR", T0 + 2 * cc.LAG_S)
+    assert cc.pick_root(g, late, [quiet]) is None
+
+
+def test_the_lead_bound_still_runs_from_the_roots_start():
+    g = graph()
+    future = {**alarm("r", "chiller", "chiller_high_pressure", "CRITICAL",
+                      T0 + cc.LEAD_S + 60, category="cooling"), "last_tied": T0}
+    assert cc.pick_root(g, alarm("s", "srv_air", "cpu_temp_high", "MAJOR", T0), [future]) is None

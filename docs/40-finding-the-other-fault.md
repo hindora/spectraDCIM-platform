@@ -249,6 +249,15 @@ Time
   (`state <> 'CLEARED'`), and it records which incident a condition was in.
 - **Two workers.** Stamping happens inside `refresh_incidents`, already under
   the cooling-correlation advisory lock.
+- **An event longer than an hour.** A consequence used to be tied only to a
+  root that began at most `LAG_S` (1 h) before it. An hour into the
+  all-chillers run every new hot CPU fell outside that and read as
+  independent, and the room rule was minutes from opening "devices hot, no
+  cooling alarm". The hour now runs from the root's latest open consequence,
+  so a cause still producing heat keeps explaining it, and a cause the room
+  has been holding against for an hour still explains nothing new.
+- **A fold beneath an incident member** (a chiller's trap duplicate folded
+  under its own polled alarm) is in that incident, not a cause of its own.
 - **Stack off overnight.** On wake everything is stale at once; staleness
   alarms are visibility alarms, never tied by this layer, and count as
   independent. Unchanged by this work.
