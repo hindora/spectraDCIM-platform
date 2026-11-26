@@ -46,6 +46,12 @@ log = get_logger("alarms")
 #: the same sweep on the same timer; only the one holding this does the work.
 RECONCILE_LOCK_KEY = 0x72636E6C
 
+#: pg_advisory key for the staleness sweep: "stle". Same reason, and it was
+#: missing: after a night asleep the whole estate was silent at once, both
+#: workers raised telemetry_stale for the same endpoints in the same second,
+#: and Postgres ended one of the two transactions as a deadlock.
+STALENESS_LOCK_KEY = 0x73746C65
+
 #: Conditions named for a percentage of nameplate that the DEVICE reports as
 #: amps. Only the two PDU load bands: outlet_current_high and breaker_tripped
 #: are genuinely about current and keep it, and everything else reports the
@@ -907,6 +913,15 @@ class AlarmService:
         ABSENCE of data. Nothing arrives to trigger it - that is the whole
         point - so something has to go and look.
         """
+        # One worker sweeps, the other moves on: both would raise the same
+        # alarms for the same endpoints, and each would wait on the other's
+        # uncommitted rows. Transaction-scoped, so it is released when the
+        # worker's sweep transaction ends.
+        got = (await session.execute(text("SELECT pg_try_advisory_xact_lock(:k)"),
+                                     {"k": STALENESS_LOCK_KEY})).scalar()
+        if not got:
+            return []
+
         await self.ensure_rules(session)
         rule = next((r for r in self._rules
                      if r.alarm_type == staleness.ALARM_TYPE), None)
