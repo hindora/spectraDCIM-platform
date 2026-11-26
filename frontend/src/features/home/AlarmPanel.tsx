@@ -674,7 +674,10 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                       {i.kind === 'incident' && i.key && (
                         <Link className="cause-link" to={`/incidents/${i.key}`}>Incident</Link>
                       )}
-                      {(i.kind === 'fold' || i.kind === 'alarm') && i.device_id && (
+                      {/* A cause row says what it is: a device, until it becomes
+                          an incident. A single alarm needs no second link - it
+                          opens to its condition, which carries the device. */}
+                      {i.kind === 'fold' && i.device_id && (
                         <Link className="cause-link" to={`/devices/${i.device_id}`}>Device</Link>
                       )}
                     </td>
