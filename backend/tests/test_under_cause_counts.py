@@ -309,6 +309,7 @@ def test_an_incident_is_shown_as_one_only_once_it_is_a_cascade():
     # Once a cascade, always named one: the common alarm may have cleared.
     lateral = s.sql[s.sql.index("LEFT JOIN LATERAL"):s.sql.index(") e ON")]
     assert "x.state" not in lateral
+    assert "x.attributes->>'incident_id' = i.id::text" in lateral
     assert "COALESCE(e.on, false) AS is_incident" in s.sql
     assert "CASE WHEN e.on THEN i.title END AS title" in s.sql
     # Before then the row is named by the incident's root alarm.

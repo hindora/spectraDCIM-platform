@@ -2588,11 +2588,13 @@ async def alarm_board(session: AsyncSession, *,
             FROM grp g
             LEFT JOIN anomaly_incident i ON i.id = g.key
             -- Named an incident once it has been a cascade: its common alarm
-            -- raised, open or since cleared (a cleared row keeps its
-            -- incident_id). Before that the row is its root alarm.
+            -- raised, open or since cleared. Read from the id the common
+            -- alarm is raised with, not from `incident_id`: the stamp lets go
+            -- of that the pass before the common alarm clears.
             LEFT JOIN LATERAL (
                 SELECT true AS on FROM alarm x
-                 WHERE x.incident_id = i.id AND x.alarm_type = 'cascade_incident'
+                 WHERE x.alarm_type = 'cascade_incident'
+                   AND x.attributes->>'incident_id' = i.id::text
                  LIMIT 1) e ON i.id IS NOT NULL
             LEFT JOIN alarm r            ON r.id = CASE WHEN i.id IS NULL THEN g.key
                                                         ELSE i.root_alarm_id END
