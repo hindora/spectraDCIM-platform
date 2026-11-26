@@ -561,7 +561,7 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
   const openAlarm = (id: string | null) => {
     if (id) void api.alarm(id).then(onOpen).catch(() => undefined);
   };
-  const span = alarmsOnly ? 9 : 10;
+  const span = alarmsOnly ? 8 : 9;
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
@@ -583,7 +583,6 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
               <th>Device</th>
               <th className="num">{alarmsOnly ? 'Alarms' : 'Conditions'}</th>
               {!alarmsOnly && <th className="num">Alarms</th>}
-              <th className="num">Devices</th>
               <th className="mid">Worst</th>
               <th className="mid">Since</th>
               <th className="mid">Last seen</th>
@@ -639,7 +638,6 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                         a column that had broken. */}
                     <td className="num"><span className="qty">{shown.toLocaleString()}</span></td>
                     {!alarmsOnly && <td className="num muted">{i.alarms.toLocaleString()}</td>}
-                    <td className="num">{isCause ? i.devices.toLocaleString() : 1}</td>
                     <td className="mid"><StatusChip status={i.worst} /></td>
                     <td className="mid muted">{i.since ? relativeTime(i.since) : '—'}</td>
                     <td className="mid muted">{i.last_seen ? relativeTime(i.last_seen) : '—'}</td>
