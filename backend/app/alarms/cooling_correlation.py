@@ -636,6 +636,105 @@ async def mark(session: AsyncSession, *, alarm_id: str, root: dict[str, Any],
 
 async def correlate(session: AsyncSession, *, alarm: dict[str, Any], device_id: str,
                     alarm_type: str) -> dict[str, Any] | None:
+    """On the raise path: everything the once-a-minute sweep would decide for
+    this alarm, decided now.
+
+    The sweep ties a humidity alarm to the heat in its room, and puts a later
+    cooling condition on a machine already in an incident into that incident.
+    Done only there, each of those alarms stood on the panel as a condition of
+    its own for up to a minute before folding in (all-chillers scenario,
+    2026-11-26: a chiller's HighCHWSupply for 66 s, twelve dew-point alarms
+    for 32 s each). Heat first, as before; then humidity; then the incident a
+    cooling condition belongs to.
+    """
+    root = await _correlate_heat(session, alarm=alarm, device_id=device_id,
+                                 alarm_type=alarm_type)
+    if root is not None:
+        return root
+    metric_key = alarm.get("metric_key")
+    if is_humidity(alarm_type, metric_key):
+        return await _correlate_humidity(session, alarm=alarm, device_id=device_id,
+                                         alarm_type=alarm_type)
+    if _is_cooling_condition(alarm_type, alarm.get("category")):
+        await join_open_incident(session, alarm_id=alarm["id"], device_id=device_id)
+    return None
+
+
+async def _correlate_humidity(session: AsyncSession, *, alarm: dict[str, Any],
+                              device_id: str, alarm_type: str) -> dict[str, Any] | None:
+    """`humidity_root` for one alarm, with its own room's heat read now."""
+    graph = await graph_knowing(session, [device_id])
+    node = graph.nodes.get(device_id)
+    if node is None or node.tier != "zone" or not node.room_id:
+        return None
+    heat = (await session.execute(text("""
+        SELECT a.attributes->'l5'->>'root' AS root, count(*) AS n
+          FROM alarm a JOIN device d ON d.id = a.device_id
+         WHERE a.state <> 'CLEARED' AND a.attributes ? 'l5'
+           AND d.room_id = CAST(:room AS uuid)
+           AND (a.alarm_type = ANY(:types) OR a.metric_key = ANY(:metrics))
+         GROUP BY 1
+    """), {"room": node.room_id, "types": sorted(THERMAL_SYMPTOMS),
+          "metrics": sorted(THERMAL_METRICS)})).mappings().all()
+    if not heat:
+        return None
+    room_heat = {node.room_id: {r["root"]: int(r["n"]) for r in heat if r["root"]}}
+    roots = {r["id"]: dict(r) for r in (await session.execute(text("""
+        SELECT id::text AS id, device_id::text AS device_id, alarm_type, instance,
+               category, metric_key, severity::text AS severity, first_seen,
+               (state = 'CLEARED') AS cleared
+          FROM alarm WHERE id = ANY(CAST(:ids AS uuid[]))
+    """), {"ids": sorted(room_heat[node.room_id])})).mappings().all()}
+    sym = {"id": alarm["id"], "device_id": device_id, "alarm_type": alarm_type,
+           "metric_key": alarm.get("metric_key"), "severity": alarm["severity"],
+           "response_class": alarm.get("response_class"),
+           "first_seen": alarm.get("first_seen") or datetime.now(UTC)}
+    root = humidity_root(graph, sym, room_heat, roots)
+    if root is None:
+        return None
+    await mark(session, alarm_id=alarm["id"], root=root)
+    return {**root, "layer": "cooling"}
+
+
+async def join_open_incident(session: AsyncSession, *, alarm_id: str,
+                             device_id: str) -> str | None:
+    """Put a cooling condition into the open incident its machine is part of.
+
+    The same machine already has an alarm in an open incident (a chiller's
+    HighCHWSupply after its HighPressure), or the machine is plant at a site
+    whose plant incident is open (a standby chiller called and tripping).
+    The sweep would add it a minute later (analytics/correlator.py,
+    `same_event_alarms`); this is that decision, made when the alarm arrives.
+    """
+    graph = await graph_knowing(session, [device_id])
+    node = graph.nodes.get(device_id)
+    if node is None or node.tier not in ("plant", "unit"):
+        return None
+    inc = await session.scalar(text("""
+        SELECT a.incident_id::text
+          FROM alarm a JOIN anomaly_incident i ON i.id = a.incident_id AND i.state = 'open'
+         WHERE a.device_id = CAST(:dev AS uuid) AND a.state <> 'CLEARED'
+           AND a.id <> CAST(:id AS uuid)
+         LIMIT 1
+    """), {"dev": device_id, "id": alarm_id})
+    if inc is None and node.tier == "plant" and node.datacenter_id:
+        inc = await session.scalar(text("""
+            SELECT id::text FROM anomaly_incident
+             WHERE state = 'open' AND tier = 'plant'
+               AND datacenter_id = CAST(:dc AS uuid)
+             ORDER BY opened_at LIMIT 1
+        """), {"dc": node.datacenter_id})
+    if inc is None:
+        return None
+    await session.execute(text("""
+        UPDATE alarm SET incident_id = CAST(:inc AS uuid), incident_lead = false
+         WHERE id = CAST(:id AS uuid) AND incident_id IS NULL
+    """), {"inc": inc, "id": alarm_id})
+    return inc
+
+
+async def _correlate_heat(session: AsyncSession, *, alarm: dict[str, Any], device_id: str,
+                          alarm_type: str) -> dict[str, Any] | None:
     """On the raise path: is this new alarm the consequence of a cooling root?
 
     Cheap for everything that is not a cooling or thermal alarm: the type is

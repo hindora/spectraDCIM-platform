@@ -309,3 +309,101 @@ def test_a_device_the_cached_graph_does_not_know_rebuilds_it_once():
         assert calls == {"reset": 1, "load": 3}
     finally:
         cc.load_graph, cc.reset_graph = orig_load, orig_reset
+
+
+# --- the raise path decides what the sweep would ---------------------------------
+
+def _route(alarm_type, category=None, metric_key=None, heat=None):
+    calls = []
+
+    async def heat_fn(session, **kw):
+        calls.append("heat")
+        return heat
+
+    async def hum_fn(session, **kw):
+        calls.append("humidity")
+        return {"id": "r"}
+
+    async def join_fn(session, **kw):
+        calls.append("join")
+        return "inc"
+
+    saved = (cc._correlate_heat, cc._correlate_humidity, cc.join_open_incident)
+    cc._correlate_heat, cc._correlate_humidity, cc.join_open_incident = heat_fn, hum_fn, join_fn
+    try:
+        asyncio.run(cc.correlate(None, alarm={"id": "a", "category": category,
+                                              "metric_key": metric_key, "severity": "WARNING"},
+                                 device_id="d", alarm_type=alarm_type))
+    finally:
+        cc._correlate_heat, cc._correlate_humidity, cc.join_open_incident = saved
+    return calls
+
+
+def test_a_dew_point_alarm_is_tied_when_it_is_raised_not_a_minute_later():
+    """Twelve dew-point alarms stood alone for 32 s each in the scenario."""
+    assert _route("dew_point_high") == ["heat", "humidity"]
+
+
+def test_a_second_condition_on_a_plant_machine_joins_its_incident_at_once():
+    """A chiller's HighCHWSupply stood alone for 66 s beside its incident."""
+    assert _route("equipment_alarm", category="cooling") == ["heat", "join"]
+
+
+def test_heat_still_comes_first_and_settles_it():
+    assert _route("inlet_temp_high", heat={"id": "r"}) == ["heat"]
+
+
+def test_a_maintenance_condition_joins_nothing():
+    assert _route("crah_filter_dirty", category="cooling") == ["heat"]
+
+
+class _JoinSession:
+    def __init__(self, same_device, site):
+        self.answers = [same_device, site]
+        self.sql: list[str] = []
+
+    async def scalar(self, stmt, params=None):
+        self.sql.append(str(stmt))
+        return self.answers.pop(0)
+
+    async def execute(self, stmt, params=None):
+        self.sql.append(str(stmt))
+
+
+def _join(tier, same_device, site):
+    class N:
+        pass
+
+    node = N()
+    node.tier, node.datacenter_id = tier, "dc1"
+
+    class G:
+        def __init__(self):
+            self.nodes = {"d": node}
+
+    async def gk(session, ids):
+        return G()
+
+    saved = cc.graph_knowing
+    cc.graph_knowing = gk
+    s = _JoinSession(same_device, site)
+    try:
+        inc = asyncio.run(cc.join_open_incident(s, alarm_id="a", device_id="d"))
+    finally:
+        cc.graph_knowing = saved
+    return inc, s.sql
+
+
+def test_the_machines_own_incident_is_joined_first():
+    inc, sql = _join("plant", "inc-machine", "inc-site")
+    assert inc == "inc-machine" and "SET incident_id" in sql[-1]
+
+
+def test_a_plant_machine_joins_its_sites_plant_incident():
+    inc, sql = _join("plant", None, "inc-site")
+    assert inc == "inc-site" and "tier = 'plant'" in sql[1]
+
+
+def test_a_unit_does_not_join_a_site_incident_by_being_on_the_site():
+    inc, sql = _join("unit", None, "inc-site")
+    assert inc is None and len(sql) == 1
