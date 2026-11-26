@@ -618,7 +618,7 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                       {i.kind === 'incident' && i.key && (
                         <Link className="cause-link" to={`/incidents/${i.key}`}>Incident</Link>
                       )}
-                      {i.kind === 'fold' && i.device_id && (
+                      {(i.kind === 'fold' || i.kind === 'alarm') && i.device_id && (
                         <Link className="cause-link" to={`/devices/${i.device_id}`}>Device</Link>
                       )}
                     </td>
