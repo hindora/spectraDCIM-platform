@@ -683,17 +683,11 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                         ? `${i.rooms} room${i.rooms === 1 ? '' : 's'}`
                         : `${i.room_name ?? '—'} · ${i.site_code ?? ''}`}
                     </td>
-                    <td className="num">
-                      {isCause
-                        ? <span className="qty">{shown.toLocaleString()}</span>
-                        : <span className="dash">—</span>}
-                    </td>
-                    {!alarmsOnly && (
-                      <td className="num muted">
-                        {isCause ? i.alarms.toLocaleString()
-                          : i.response_class === 'alert' ? 'alert' : 'alarm'}
-                      </td>
-                    )}
+                    {/* The same figures on every row: a single condition is one,
+                        and one alarm or none. A word in a number column read as
+                        a column that had broken. */}
+                    <td className="num"><span className="qty">{shown.toLocaleString()}</span></td>
+                    {!alarmsOnly && <td className="num muted">{i.alarms.toLocaleString()}</td>}
                     <td className="num">{isCause ? i.devices.toLocaleString() : 1}</td>
                     <td className="mid"><StatusChip status={i.worst} /></td>
                     <td className="mid muted">{i.since ? relativeTime(i.since) : '—'}</td>
