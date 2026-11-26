@@ -82,3 +82,17 @@ def test_a_quiet_estate_reads_as_it_always_did():
                                  "alerts_cooling": 12, "alarms_cooling": 3})
     assert out["under_cause"] == 0 and out["by_category_under_cause"]["cooling"] == 0
     assert out["by_category"]["cooling"] == 12 and out["by_category_alarms"]["cooling"] == 3
+
+
+def test_every_query_that_counts_carries_the_column_it_counts():
+    """The estate total builds its own `alarm_cat` rather than using the
+    shared one. It was missed, and the home page answered 500 with "column
+    under_cause does not exist" until it was put right (2026-11-26)."""
+    import inspect
+
+    src = inspect.getsource(sites)
+    bodies = [part.split("FROM alarm a", 1)[0] for part in src.split("alarm_cat AS (")[1:]]
+    assert len(bodies) >= 2
+    for body in bodies:
+        assert "AS under_cause" in body, body[:200]
+        assert "AS is_symptom" in body

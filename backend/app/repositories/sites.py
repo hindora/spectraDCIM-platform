@@ -323,7 +323,8 @@ async def fleet_alert_totals(session: AsyncSession) -> dict[str, Any]:
                    a.category       AS category,
                    a.detection      AS detection,
                    a.response_class AS response_class,
-                   a.is_symptom     AS is_symptom
+                   a.is_symptom     AS is_symptom,
+                   {under_cause_sql('a')} AS under_cause
             FROM alarm a
             JOIN dev ON dev.device_id = a.device_id
             WHERE a.state <> 'CLEARED'
