@@ -116,13 +116,15 @@ the face of the counter, in the line that already exists under the name.
     ┌───────────────────┐         ┌───────────────────────┐
     │ 12  ❄             │         │ 2  ❄                  │
     │ Cooling & Environ │         │ Cooling & Environment │
-    │ 3 alarms          │         │ 2 alarms  +880 under a cause
+    │ 3 alarms          │         │ 2 alarms              │
+    │                   │         │ +880 under a cause    │
     └───────────────────┘         └───────────────────────┘
 
 - Number: independent conditions in the group. Tone and `zero` follow it.
-- Line under the name: `N alarms` counts the independent alarms. When
-  anything is under a cause, `+N under a cause` follows it in faint ink. The
-  line is always rendered, so the baseline does not move.
+- Under the name: `N alarms` counts the independent alarms. Under that, when
+  anything is under a cause, `+N under a cause` in faint ink. Its own line:
+  a counter is 158px wide and the two do not fit on one. Both lines are
+  always rendered, so the baseline does not move.
 - Nothing independent but something under a cause: the number is `0` in the
   domain's ink, not the faint zero, and the line reads `+310 under a cause`.
   A domain in the middle of an incident must not look quiet.

@@ -19,6 +19,7 @@ from app.core.alert_taxonomy import (
     DESCRIPTIONS,
     DETECTION_DESCRIPTIONS,
     DETECTIONS,
+    RELATIONS,
     RESPONSE_CLASSES,
     RESPONSE_DESCRIPTIONS,
     STRIP_GROUPS,
@@ -186,7 +187,7 @@ def _facet_params(severity: list[str] | None, detection: list[str] | None,
     if bad:
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             f"unknown state: {', '.join(bad)}")
-    bad = sorted(set(standing or []) - set(service.repo.STANDINGS))
+    bad = sorted(set(standing or []) - set(service.repo.STANDINGS) - set(RELATIONS))
     if bad:
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             f"unknown standing: {', '.join(bad)}")
@@ -225,7 +226,10 @@ async def alarms(
         "ACKNOWLEDGED, CLEARED (history only).")),
     standing: list[str] | None = Query(None, description=(
         "Where it stands in an incident: " + ", ".join(service.repo.STANDINGS)
-        + ". Live population only - a cleared consequence drops its mark.")),
+        + ". Or which side of a cause it is on: " + ", ".join(RELATIONS)
+        + " (under_cause is folded, or in an open incident without being the "
+          "alarm it is answered through). Live population only - a cleared "
+          "consequence drops its mark.")),
     alarm_type: list[str] | None = Query(None, description=(
         "Only these conditions (alarm_type codes, as the response's "
         "`by_condition` keys them).")),

@@ -21,7 +21,14 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.alert_taxonomy import ALARM, ALERT, DETECTIONS
+from app.core.alert_taxonomy import (
+    ALARM,
+    ALERT,
+    DETECTIONS,
+    RELATIONS,
+    UNDER_CAUSE,
+    under_cause_sql,
+)
 from app.core.psu import psu_label
 
 # Device -> (datacenter, room). Same resolution as the home page: a device may
@@ -2220,9 +2227,18 @@ def _facet_clauses(severities: list[str] | None,
     if states:
         sql += " AND a.state::text = ANY(:states)"
         params["states"] = [x.upper() for x in states]
+    # Two vocabularies ride in `standings`. The fold (cause / consequence /
+    # alone) is one row of chips; which side of a cause a condition is on
+    # (docs/40) is another, and the two combine as AND like any two rows.
+    relations = [x for x in (standings or []) if x in RELATIONS]
+    standings = [x for x in (standings or []) if x not in RELATIONS]
     if standings:
         sql += f" AND ({_STANDING}) = ANY(:standings)"
         params["standings"] = standings
+    # Both pressed is neither: the two halves are the whole.
+    if relations and set(relations) != set(RELATIONS):
+        sql += (f" AND {under_cause_sql('a')}" if UNDER_CAUSE in relations
+                else f" AND NOT {under_cause_sql('a')}")
     if alarm_types:
         sql += " AND a.alarm_type = ANY(:alarm_types)"
         params["alarm_types"] = alarm_types
@@ -2318,6 +2334,7 @@ async def alarms_by_room(session: AsyncSession, *,
                    a.device_id, a.detection AS detection,
                    a.category AS category, a.response_class AS response_class,
                    a.is_symptom AS is_symptom,
+                   {under_cause_sql('a')} AS under_cause,
                    a.state::text AS state,
                    a.alarm_type AS alarm_type,
                    -- When the room's list last changed shape: a raise, a
@@ -2362,6 +2379,12 @@ async def alarms_by_room(session: AsyncSession, *,
                -- at this version need not fetch it again.
                max(cat.changed)                                    AS changed_at,
                count(*) FILTER (WHERE is_symptom)                  AS folded,
+               -- Under a cause (docs/40), both classes and the alarm class:
+               -- what the panel's ALL / INDEPENDENT / UNDER A CAUSE strip
+               -- counts, from the rows it narrows.
+               count(*) FILTER (WHERE under_cause)                 AS under_cause,
+               count(*) FILTER (WHERE under_cause
+                                AND response_class = '{ALARM}')    AS under_cause_alarms,
                {sev_cols},
                {facet_cols},
                {standing_cols},

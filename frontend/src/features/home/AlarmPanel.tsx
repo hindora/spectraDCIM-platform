@@ -28,6 +28,7 @@ import {
   type AlarmDetection,
   type AlarmDrill,
   type AlarmDrillRow,
+  type AlarmRelation,
   type AlarmTaxonomy,
   type TrendWindow,
 } from '../../api/client';
@@ -214,13 +215,17 @@ const CUSTOM = 'CUSTOM';
 type Preset = typeof WINDOWS[number]['label'] | typeof CUSTOM;
 const shortDay = (iso: string) => iso.slice(5);
 
-/** The three fixed vocabularies, in the words the chips wear. */
-const STANDINGS = [
-  { key: 'cause', label: 'Cause',
-    tip: 'Has other conditions folded under it: answer this one first' },
-  { key: 'consequence', label: 'Consequence',
-    tip: 'Folded under a cause elsewhere: answered by answering that' },
-  { key: 'alone', label: 'Stands alone', tip: 'Neither a cause nor a consequence' },
+/** Which side of a cause a condition is on: the strip over the live rows.
+ *  Kept in the `standing` facet, whose other values (cause, consequence,
+ *  alone) no control here presses any more - the API still takes them. */
+const RELATIONS: { key: '' | AlarmRelation; label: string; tip: string }[] = [
+  { key: '', label: 'ALL', tip: 'Every open condition' },
+  { key: 'independent', label: 'INDEPENDENT',
+    tip: 'Stands on its own: a cause, a condition nothing explains, or the one '
+       + 'alarm an incident is answered through. What to look at first.' },
+  { key: 'under_cause', label: 'UNDER A CAUSE',
+    tip: 'Folded under a cause, or part of an open incident: answered by '
+       + 'answering that cause' },
 ];
 const STATES = [
   { key: 'active', label: 'Unacknowledged', tip: 'Nobody has acknowledged it yet' },
@@ -555,11 +560,14 @@ function toCsv(rows: AlarmDrillRow[], withAlerts: boolean) {
 
 export interface PanelScope { kind: 'site' | 'room'; id: string; label: string }
 
-export function AlarmPanel({ categories, title, scope, alarmsOnly, onClose }: {
+export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, onClose }: {
   categories: AlarmCategory[]; title: string; scope?: PanelScope;
   /** Opened from ALARMS or an ALM cell: the panel is about what must be
    *  answered, so the informational rows and the alert column are not in it. */
   alarmsOnly?: boolean;
+  /** The half of a split counter that was clicked. The live tab opens on
+   *  it, so the panel totals to the number that opened it. */
+  relation?: AlarmRelation;
   onClose: () => void;
 }) {
   const [search, setSearch] = useState('');
@@ -582,7 +590,8 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, onClose }: {
   // The pressed chips. Reset with the tab, like every other expansion:
   // a filter chosen against the open population is not one the history
   // was asked for.
-  const [facets, setFacets] = useState<Facets>(NO_FACETS);
+  const [facets, setFacets] = useState<Facets>(
+    () => (relation ? { ...NO_FACETS, standing: [relation] } : NO_FACETS));
   // Which filter menu is open, if any. One at a time.
   const [openFacet, setOpenFacet] = useState<keyof Facets | null>(null);
   // The condition somebody clicked. The panel already lists the estate's
@@ -838,14 +847,18 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, onClose }: {
   }));
   const classTip = (key: string) =>
     taxonomy?.response_classes.find((c) => c.key === key)?.description;
-  // Where it stands in an incident, and whether anybody has it. Fixed
-  // vocabularies; the counts are the rows' own.
+  // Which side of a cause, counted from "everything but this strip" like
+  // every other row, and over the classes this panel lists.
   const standRows = rowsFor('standing');
-  const standings = STANDINGS.map((s) => ({
-    ...s,
-    n: standRows.reduce((n, r) =>
-      n + (r.by_standing?.[s.key as keyof AlarmDrillRow['by_standing']] ?? 0), 0),
-  }));
+  const relAll = standRows.reduce((n, r) => n + r.qty + (alarmsOnly ? 0 : r.alerts), 0);
+  const relUnder = Math.min(relAll, standRows.reduce((n, r) =>
+    n + ((alarmsOnly ? r.under_cause_alarms : r.under_cause) ?? 0), 0));
+  const relCount: Record<string, number> = {
+    '': relAll, independent: relAll - relUnder, under_cause: relUnder,
+  };
+  const relPressed = (facets.standing.find(
+    (x) => x === 'independent' || x === 'under_cause') ?? '') as '' | AlarmRelation;
+  // Whether anybody has it. A fixed vocabulary; the counts are the rows' own.
   const stateRows = rowsFor('state');
   const states = STATES.map((s) => ({
     ...s,
@@ -1046,6 +1059,27 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, onClose }: {
 
           <>
 
+          {whole && !history && (
+            /* Which side of a cause. A strip, not a menu: it is the first
+               question during an incident - what here is NOT that incident -
+               and it has to be one glance and one press away. Live only: a
+               cleared condition has dropped its mark. */
+            <div className="seg facet-seg relation-seg" role="group"
+                 aria-label="Independent or under a cause">
+              {RELATIONS.map((o) => (
+                <button key={o.key || 'all'} type="button" title={o.tip}
+                        className={o.key === relPressed ? 'active' : ''}
+                        aria-pressed={o.key === relPressed}
+                        onClick={() => {
+                          setFacets((f) => ({ ...f, standing: o.key ? [o.key] : [] }));
+                          setPage(0);
+                        }}>
+                  {o.label}<b>{relCount[o.key].toLocaleString()}</b>
+                </button>
+              ))}
+            </div>
+          )}
+
           {whole && (
             /* One line: a menu per axis with what is pressed written on its
                button, Clear all once anything is, and the search at the
@@ -1081,7 +1115,6 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, onClose }: {
               {menu('severity', 'Severity', severity, (k) => `Only ${k} conditions`, true)}
               {!alarmsOnly && menu('response_class', 'Class', classes, classTip)}
               {menu('state', 'Handled', states, fixedTip(STATES))}
-              {!history && menu('standing', 'Standing', standings, fixedTip(STANDINGS))}
               {menu('detection', 'Found by', detections, detectionTip)}
               {menu('device_type', 'Device', kinds, kindTip)}
               {menu('alarm_type', 'Condition', conditions, conditionTip)}
@@ -1108,6 +1141,16 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, onClose }: {
               // be listed here as the empty state; they now have a tab of
               // their own, and a live panel that showed history when quiet
               // was two tabs saying one thing.
+              !history && relPressed && relAll > 0 ? (
+                // The strip emptied the table, not the estate: say which half
+                // is empty and how big the other one is.
+                <p className="muted">
+                  {relPressed === 'independent'
+                    ? `Nothing here stands on its own. All ${relAll.toLocaleString()} open `
+                      + `condition${relAll === 1 ? ' follows' : 's follow'} a cause.`
+                    : 'Nothing here follows a cause.'}
+                </p>
+              ) : (
               <p className="muted">
                 {history
                   ? `Nothing has been raised in ${title.toLowerCase()}`
@@ -1115,6 +1158,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, onClose }: {
                 {scope ? ` in ${scope.label}` : ''}{history ? ` ${said}` : ''}.
                 {!history && ' Cleared conditions are under History.'}
               </p>
+              )
             )
           )}
 

@@ -1147,3 +1147,27 @@ button.ind:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px
                margin: -4px 0 14px; font-size: 11px; }
 .scope-strip .chip { padding: 2px 9px; border-radius: 10px;
                      border: 1px solid var(--border); color: var(--text-muted); }
+
+/* Which side of a cause (docs/40). Under a counter: what follows a cause,
+   in the same small quiet line as "N alarms" and always rendered, so the
+   strip keeps one baseline. It is also the way into that half. */
+.alert-counter .under {
+  font: inherit; font-size: 10px; letter-spacing: .04em; line-height: 1.2;
+  color: var(--text-faint); white-space: nowrap;
+  background: none; border: none; padding: 0; margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.alert-counter button.under { cursor: pointer; }
+.alert-counter button.under:hover { color: var(--text); text-decoration: underline; }
+.alert-counter button.under:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px;
+}
+
+/* A cell where nothing stands on its own: outlined, not filled, the count
+   in faint ink. The hue is the domain's, as ever; the outline is what says
+   "all of this is answered elsewhere". */
+.ind.on.under { background: transparent; }
+.ind.on.under span { color: var(--text-faint); }
+
+/* The strip over the live rows of the alarm panel. */
+.relation-seg { align-self: flex-start; margin: 2px 0 10px; }

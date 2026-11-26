@@ -1759,6 +1759,9 @@ async def alarms(session: AsyncSession, *,
             "alerts": int(r.get("alerts") or 0),
             # Of qty + alerts, what is folded under a cause.
             "folded": int(r.get("folded") or 0),
+            # Of qty + alerts, and of qty, what is under a cause (docs/40).
+            "under_cause": int(r.get("under_cause") or 0),
+            "under_cause_alarms": int(r.get("under_cause_alarms") or 0),
             # The room's version: when its list of conditions last changed
             # (raised, cleared or acknowledged). The panel keys a room's
             # fetched list on it, so re-opening an unchanged room costs no
@@ -1810,6 +1813,10 @@ async def alarms(session: AsyncSession, *,
         # without the reader adding a column by eye.
         "alarms": located_alarms,
         "folded": sum(int(r.get("folded") or 0) for r in rows),
+        # Of `total` and of `alarms`, what is under a cause. The rest stands
+        # on its own; the panel's strip prints both halves.
+        "under_cause": sum(int(r.get("under_cause") or 0) for r in rows),
+        "under_cause_alarms": sum(int(r.get("under_cause_alarms") or 0) for r in rows),
         # Reported so the panel can name what it is NOT counting and point at
         # the badge that is. Split by class for the same reason the rows are.
         "unlocated": unlocated["total"],

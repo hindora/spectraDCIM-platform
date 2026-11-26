@@ -262,6 +262,24 @@ ALERT = "alert"
 
 RESPONSE_CLASSES = (ALARM, ALERT)
 
+#: Which side of a cause an open condition is on (docs/40 section 3).
+#: UNDER_CAUSE: folded under a root, or in an open incident without being the
+#: alarm that incident is answered through. INDEPENDENT: everything else -
+#: what an operator must look at for itself. An incident of any size is one
+#: independent condition (its lead), so a fault that has nothing to do with
+#: it is the next one, not the 1,269th.
+INDEPENDENT = "independent"
+UNDER_CAUSE = "under_cause"
+RELATIONS = (INDEPENDENT, UNDER_CAUSE)
+
+
+def under_cause_sql(alias: str = "a") -> str:
+    """The predicate, on an alarm row. One definition for every counter and
+    filter: two that disagreed would make a panel total differ from the
+    number that opened it."""
+    return (f"({alias}.is_symptom OR ({alias}.incident_id IS NOT NULL "
+            f"AND NOT {alias}.incident_lead))")
+
 RESPONSE_DESCRIPTIONS: dict[str, dict[str, str]] = {
     ALARM: {
         "label": "Alarms",

@@ -2996,8 +2996,22 @@ export interface AlarmCounts {
    *  of it is answered by answering something else. */
   by_category_folded?: Record<AlarmCategory, number>;
   folded?: number;
+  /** Of `by_category`, what is UNDER A CAUSE: folded, or in an open incident
+   *  without being the alarm that incident is answered through. The rest
+   *  stands on its own - an incident of any size is one of those (its
+   *  lead), so a fault that has nothing to do with it is the next one. */
+  by_category_under_cause?: Record<AlarmCategory, number>;
+  /** The same split of `by_category_alarms`. */
+  by_category_alarms_under_cause?: Record<AlarmCategory, number>;
+  /** Of `open_total`, and of `total`, what is under a cause. */
+  under_cause?: number;
+  under_cause_alarms?: number;
   by_detection: Record<AlarmDetection, number>;
 }
+
+/** Which side of a cause a condition is on. A value of the drill's
+ *  `standing` filter, beside cause / consequence / alone. */
+export type AlarmRelation = 'independent' | 'under_cause';
 
 /** The taxonomy itself, served by the classifier that fills the counters.
  *  Fetched rather than transcribed: a legend written next to the classifier
@@ -4074,6 +4088,9 @@ export interface AlarmDrillRow {
   alerts: number;
   /** Of qty + alerts, what is folded under a cause. */
   folded?: number;
+  /** Of qty + alerts, and of qty, what is under a cause. */
+  under_cause?: number;
+  under_cause_alarms?: number;
   /** Distinct devices behind `qty` - the alarms only. */
   devices: number;
   /** The same count over both classes, for a panel that lists both. One
@@ -4122,7 +4139,8 @@ export interface AlarmFacets {
   response_class?: string[];
   /** ACTIVE (unacknowledged) | ACKNOWLEDGED | CLEARED */
   state?: string[];
-  /** cause | consequence | alone - the live fold, open population only. */
+  /** cause | consequence | alone - the live fold, open population only.
+   *  Also independent | under_cause, which side of a cause it is on. */
   standing?: string[];
   /** alarm_type codes: the condition itself. */
   alarm_type?: string[];
@@ -4188,6 +4206,9 @@ export interface AlarmDrill {
   alarms: number;
   /** Of `total`, what is folded under a cause. */
   folded?: number;
+  /** Of `total`, and of `alarms`, what is under a cause. */
+  under_cause?: number;
+  under_cause_alarms?: number;
   /** Platform conditions in this category, which belong to no room and are in
    *  NEITHER number above. Reported so the panel can name what it is not
    *  counting and point at the monitoring badge that is. */

@@ -36,7 +36,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.alert_taxonomy import ALARM, CATEGORIES, DETECTIONS
+from app.core.alert_taxonomy import ALARM, CATEGORIES, DETECTIONS, under_cause_sql
 
 # Device -> (datacenter, room). A device may be racked, or sit in a room with no
 # rack (facility gear, floor-standing plant), so both paths are resolved and
@@ -62,7 +62,7 @@ _DEV_CTE = """
 #
 # Both classes ride in this CTE. The aggregates below decide which of them each
 # column counts, so the split lives in one place rather than in five.
-_ALARM_CTE = """
+_ALARM_CTE = f"""
     alarm_cat AS (
         SELECT dev.datacenter_id,
                dev.room_id,
@@ -70,7 +70,8 @@ _ALARM_CTE = """
                a.category       AS category,
                a.detection      AS detection,
                a.response_class AS response_class,
-               a.is_symptom     AS is_symptom
+               a.is_symptom     AS is_symptom,
+               {under_cause_sql('a')} AS under_cause
         FROM alarm a
         JOIN dev ON dev.device_id = a.device_id
         WHERE a.state <> 'CLEARED'
@@ -116,8 +117,24 @@ _CATEGORY_FOLDED_COLUMNS = ",\n".join(
     for c in CATEGORIES
 )
 
+# The part of each domain that is under a cause (docs/40): folded, or in an
+# open incident without being its lead. Wider than `folded_*` - a consequence
+# kept visible, a sibling machine, an incident's root once a common alarm
+# speaks for it - and the one the counters split on. Both classes, and the
+# alarm class alone, so "N alarms" can be said of what stands on its own.
+_CATEGORY_UNDER_COLUMNS = ",\n".join(
+    f"count(*) FILTER (WHERE category = '{c}' AND under_cause) AS under_{c}"
+    for c in CATEGORIES
+)
+_CATEGORY_UNDER_ALARM_COLUMNS = ",\n".join(
+    f"count(*) FILTER (WHERE category = '{c}' AND under_cause "
+    f"AND response_class = '{ALARM}') AS under_alarms_{c}"
+    for c in CATEGORIES
+)
+
 _ALL_CATEGORY_COLUMNS = ",\n".join(
     (_CATEGORY_COLUMNS, _CATEGORY_ALARM_COLUMNS, _CATEGORY_FOLDED_COLUMNS,
+     _CATEGORY_UNDER_COLUMNS, _CATEGORY_UNDER_ALARM_COLUMNS,
      _DETECTION_COLUMNS))
 
 # `alerts_total` is the ALARM count, whatever its name says - it drives the
@@ -128,6 +145,9 @@ _SEVERITY_COLUMNS = f"""
     count(*) FILTER (WHERE response_class = '{ALARM}')          AS alerts_total,
     count(*)                                                    AS open_total,
     count(*) FILTER (WHERE is_symptom)                          AS folded_total,
+    count(*) FILTER (WHERE under_cause)                         AS under_total,
+    count(*) FILTER (WHERE under_cause
+                     AND response_class = '{ALARM}')            AS under_alarms_total,
     count(*) FILTER (WHERE response_class = '{ALARM}'
                      AND severity = 'CRITICAL')                 AS crit,
     count(*) FILTER (WHERE response_class = '{ALARM}'
@@ -145,6 +165,8 @@ _AGG_COALESCE = ",\n               ".join(
     for name in ([f"alerts_{c}" for c in CATEGORIES]
                  + [f"alarms_{c}" for c in CATEGORIES]
                  + [f"folded_{c}" for c in CATEGORIES]
+                 + [f"under_{c}" for c in CATEGORIES]
+                 + [f"under_alarms_{c}" for c in CATEGORIES]
                  + [f"detected_{d}" for d in DETECTIONS])
 )
 
@@ -198,6 +220,8 @@ async def site_rollups(session: AsyncSession) -> list[dict[str, Any]]:
                COALESCE(agg.alerts_total, 0)      AS alerts_total,
                COALESCE(agg.open_total, 0)        AS open_total,
                COALESCE(agg.folded_total, 0)      AS folded_total,
+               COALESCE(agg.under_total, 0)       AS under_total,
+               COALESCE(agg.under_alarms_total, 0) AS under_alarms_total,
                COALESCE(agg.crit, 0)              AS crit,
                COALESCE(agg.major, 0)             AS major,
                COALESCE(agg.minor, 0)             AS minor,
@@ -256,6 +280,8 @@ async def room_rollups(session: AsyncSession,
                COALESCE(agg.alerts_total, 0)      AS alerts_total,
                COALESCE(agg.open_total, 0)        AS open_total,
                COALESCE(agg.folded_total, 0)      AS folded_total,
+               COALESCE(agg.under_total, 0)       AS under_total,
+               COALESCE(agg.under_alarms_total, 0) AS under_alarms_total,
                COALESCE(agg.crit, 0)              AS crit,
                COALESCE(agg.major, 0)             AS major,
                COALESCE(agg.minor, 0)             AS minor,

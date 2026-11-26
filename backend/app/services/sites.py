@@ -88,6 +88,19 @@ def _alarms(row: dict[str, Any]) -> dict[str, Any]:
             c: int(row.get(f"folded_{c}") or 0) for c in CATEGORIES
         },
         "folded": int(row.get("folded_total") or 0),
+        # Of the same, what is under a cause (docs/40): folded, or in an open
+        # incident without being its lead. `by_category[c]` minus this is
+        # what stands on its own in the domain; the `_alarms` pair is the
+        # same split of the alarm class, for the ALARMS counter and for
+        # "N alarms" under a domain counter.
+        "by_category_under_cause": {
+            c: int(row.get(f"under_{c}") or 0) for c in CATEGORIES
+        },
+        "by_category_alarms_under_cause": {
+            c: int(row.get(f"under_alarms_{c}") or 0) for c in CATEGORIES
+        },
+        "under_cause": int(row.get("under_total") or 0),
+        "under_cause_alarms": int(row.get("under_alarms_total") or 0),
     }
 
 
