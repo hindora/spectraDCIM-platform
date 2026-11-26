@@ -38,6 +38,42 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.alert_taxonomy import ALARM, CATEGORIES, DETECTIONS, under_cause_sql
 
+#: How long a condition reads as NEW beside an open incident (docs/40 s5.5).
+NEW_WINDOW_S = 15 * 60
+#: How old it must be first: one correlation sweep (60 s) and slack. A
+#: consequence the sweep has not yet tied is not "something else".
+NEW_SETTLE_S = 75
+
+# Per site, while an incident is open there: alarms that began after it did,
+# in the last NEW_WINDOW_S, that nobody has acknowledged and that are in no
+# incident and under no cause. "Did something else just break?" Alarms only,
+# the class that asks for a response; an incident's own lead is excluded by
+# `incident_id IS NULL`, so a second incident at the site is said by its own
+# row on the rail rather than here.
+_NEW_OUTSIDE_CTE = f"""
+    inc AS (
+        SELECT datacenter_id, min(opened_at) AS opened
+          FROM anomaly_incident
+         WHERE state = 'open' AND datacenter_id IS NOT NULL
+         GROUP BY datacenter_id
+    ),
+    newo AS (
+        SELECT dev.datacenter_id,
+               count(*)          AS n,
+               max(a.first_seen) AS newest
+          FROM alarm a
+          JOIN dev ON dev.device_id = a.device_id
+          JOIN inc ON inc.datacenter_id = dev.datacenter_id
+         WHERE a.state = 'ACTIVE' AND a.shelved_reason IS NULL
+           AND a.response_class = '{ALARM}'
+           AND a.incident_id IS NULL AND NOT {under_cause_sql('a')}
+           AND a.first_seen > inc.opened
+           AND a.first_seen > now() - make_interval(secs => {NEW_WINDOW_S})
+           AND a.first_seen < now() - make_interval(secs => {NEW_SETTLE_S})
+         GROUP BY dev.datacenter_id
+    )
+"""
+
 # Device -> (datacenter, room). A device may be racked, or sit in a room with no
 # rack (facility gear, floor-standing plant), so both paths are resolved and
 # coalesced. Decommissioned devices are excluded everywhere.
@@ -201,7 +237,8 @@ async def site_rollups(session: AsyncSession) -> list[dict[str, Any]]:
         rooms AS (
             SELECT datacenter_id, count(*) AS room_count
             FROM room GROUP BY datacenter_id
-        )
+        ),
+        {_NEW_OUTSIDE_CTE}
         SELECT dc.id::text          AS id,
                dc.code              AS code,
                dc.name              AS name,
@@ -217,6 +254,9 @@ async def site_rollups(session: AsyncSession) -> list[dict[str, Any]]:
                COALESCE(devices.online_count, 0)  AS online_count,
                COALESCE(devices.offline_count, 0) AS offline_count,
                COALESCE(devices.passive_count, 0) AS passive_count,
+               COALESCE(newo.n, 0)                AS new_outside,
+               newo.newest                        AS new_outside_newest,
+               inc.opened                         AS incident_since,
                COALESCE(agg.alerts_total, 0)      AS alerts_total,
                COALESCE(agg.open_total, 0)        AS open_total,
                COALESCE(agg.folded_total, 0)      AS folded_total,
@@ -230,6 +270,8 @@ async def site_rollups(session: AsyncSession) -> list[dict[str, Any]]:
         LEFT JOIN agg     ON agg.datacenter_id = dc.id
         LEFT JOIN devices ON devices.datacenter_id = dc.id
         LEFT JOIN rooms   ON rooms.datacenter_id = dc.id
+        LEFT JOIN inc     ON inc.datacenter_id = dc.id
+        LEFT JOIN newo    ON newo.datacenter_id = dc.id
         ORDER BY dc.code
     """))).mappings().all()
     return [dict(r) for r in rows]

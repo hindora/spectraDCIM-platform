@@ -146,6 +146,8 @@ interface Selection {
   /** Which half was clicked, when the number splits in two. The panel
    *  opens on that half, so it totals to the figure that opened it. */
   relation?: AlarmRelation;
+  /** Mark as NEW what began after this instant (the rail's NEW line). */
+  newAfter?: string;
 }
 
 /** Counts within a selection. Categories are mutually exclusive, so summing
@@ -639,7 +641,13 @@ export function Home() {
           </div>
         </section>
 
-        <aside className="home-rail"><IncidentRail /></aside>
+        <aside className="home-rail">
+          <IncidentRail sites={sites} onNewOutside={(s) => setDrill({
+            key: 'all', label: 'Alarms', categories: [...COLUMN_ORDER], alarmsOnly: true,
+            relation: 'independent', newAfter: s.incident_since ?? undefined,
+            scope: { kind: 'site', id: s.id, label: s.code },
+          })} />
+        </aside>
       </div>
 
       {drawerSite && (
@@ -656,7 +664,7 @@ export function Home() {
         <AlarmPanel key={`${drill.key}:${drill.scope?.id ?? ''}:${drill.relation ?? ''}`}
                     categories={drill.categories} title={drill.label}
                     scope={drill.scope} alarmsOnly={drill.alarmsOnly}
-                    relation={drill.relation}
+                    relation={drill.relation} newAfter={drill.newAfter}
                     onClose={() => setDrill(null)} />
       )}
       {linkedAlarmId && linkedAlarm.data && (

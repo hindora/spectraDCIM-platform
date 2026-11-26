@@ -2,7 +2,7 @@
 
 Status: **plan.** Written 2026-11-26 against platform `2d3c862`, during a live
 all-chillers run (forced `Alarm_HighPressure` on six chillers, both sites).
-§10 is the order of work; phases 1 and 2 are built.
+§10 is the order of work; all four phases are built.
 
 ## 1. The problem
 
@@ -188,15 +188,24 @@ Phase 3 also fixed a phase-2 defect: `/alarms` rejected `standing=independent`
 and `standing=under_cause`, so a room opened under either half read "Could
 not load this room".
 
-### 5.5 New while an incident is open (last)
+### 5.5 New while an incident is open (built)
 
-An independent condition is **new during an incident** when it began after an
-open incident at the same site did, and less than 15 minutes ago. The home
-incident rail gets one line per site, "1 new condition outside the incident",
-that opens the panel on INDEPENDENT sorted newest first; those rows carry a
-`NEW` mark. The line leaves when the condition is acknowledged, clears, or
-ages past 15 minutes. An incident gaining a plant machine (C1) bumps the
-incident's own activity, not this line.
+Per site, while an incident is open there, an alarm is **new outside the
+incident** when it is of class alarm, nobody has acknowledged it, it is in no
+incident and under no cause, it began after the earliest open incident at
+the site did, it is less than 15 minutes old, and it is more than 75 s old.
+The last condition is one correlation sweep and slack: a consequence the
+sweep has not tied yet is not "something else", and without it every event
+would flash a NEW line in its first minute.
+
+The rail gets one line after each site's incidents, "N alarms outside the
+incident", that opens the Alarms panel on INDEPENDENT for that site. Those
+conditions carry a NEW mark. The line leaves when each is acknowledged,
+clears, or turns 15 minutes old. Alerts never raise it. A second incident at
+the same site is not counted here: it has its own row on the rail.
+
+Not built from the earlier draft: sorting the panel newest first. The panel
+is ordered by room; the NEW mark is what finds the row.
 
 ## 6. Edge cases
 

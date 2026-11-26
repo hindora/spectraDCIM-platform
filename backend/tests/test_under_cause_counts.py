@@ -175,3 +175,30 @@ def test_causes_are_named_counted_and_add_up():
     # Located only, under a cause only, and never narrowed by its own halves.
     assert "dev.room_id IS NOT NULL" in s.sql and "incident_lead" in s.sql
     assert ":standings" not in s.sql and ":causes" not in s.sql
+
+
+# --- phase 4: new while an incident is open --------------------------------------
+
+def test_new_outside_is_an_unanswered_alarm_nothing_explains_since_the_incident():
+    sql = sites._NEW_OUTSIDE_CTE
+    assert "a.state = 'ACTIVE'" in sql                       # acknowledged: gone
+    assert "a.response_class = 'alarm'" in sql               # alerts never flag
+    assert "a.incident_id IS NULL" in sql                    # not the incident's lead
+    assert f"NOT {under_cause_sql('a')}" in sql              # nothing explains it
+    assert "a.first_seen > inc.opened" in sql                # began after the incident
+    assert "state = 'open'" in sql                           # only while one is open
+
+
+def test_new_outside_waits_out_one_sweep_and_lasts_a_quarter_hour():
+    """A consequence the sweep has not tied yet is not something else."""
+    assert sites.NEW_SETTLE_S > 60
+    assert sites.NEW_WINDOW_S == 15 * 60
+    sql = sites._NEW_OUTSIDE_CTE
+    assert f"secs => {sites.NEW_SETTLE_S}" in sql and f"secs => {sites.NEW_WINDOW_S}" in sql
+
+
+def test_the_site_row_carries_it_and_a_quiet_site_reads_zero():
+    import inspect
+    src = inspect.getsource(sites.site_rollups)
+    assert "_NEW_OUTSIDE_CTE" in src and "COALESCE(newo.n, 0)" in src
+    assert "LEFT JOIN inc" in src and "LEFT JOIN newo" in src

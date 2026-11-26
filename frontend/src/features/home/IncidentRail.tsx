@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
-import { api, type AnomalyIncident } from '../../api/client';
+import { api, type AnomalyIncident, type SiteRow } from '../../api/client';
 import { CategoryGlyph } from '../../components/CategoryGlyph';
 import { relativeTime } from '../../lib/format';
 
@@ -109,7 +109,33 @@ function IncidentSkeleton() {
  *  the row that reaches them. Under the open ones it holds what was resolved
  *  in the last seven days, a handful at a time, so a handover can read the
  *  week without the history. */
-export function IncidentRail() {
+/** Under a site's incidents: alarms nothing explains that began since. The
+ *  line exists for one question - did something ELSE just break - and is
+ *  gone once each is acknowledged, cleared, or 15 minutes old. */
+function NewOutside({ site, onOpen }: { site: SiteRow; onOpen: (s: SiteRow) => void }) {
+  const n = site.new_outside ?? 0;
+  if (n === 0) return null;
+  return (
+    <li className="inc-new">
+      <button type="button" onClick={() => onOpen(site)}
+              title="Alarms that began after this site's incident and are not part of it">
+        <span className="inc-new-mark" aria-hidden>NEW</span>
+        <span className="inc-new-text">
+          {n} alarm{n === 1 ? '' : 's'} outside the incident
+        </span>
+        {site.new_outside_newest && (
+          <span className="inc-new-when">{relativeTime(site.new_outside_newest)}</span>
+        )}
+      </button>
+    </li>
+  );
+}
+
+export function IncidentRail({ sites = [], onNewOutside }: {
+  /** The site rows the home page already holds, for the NEW line. */
+  sites?: SiteRow[];
+  onNewOutside?: (s: SiteRow) => void;
+}) {
   const navigate = useNavigate();
   const open = useQuery({
     queryKey: ['anomaly-incidents', 'open'],
@@ -162,10 +188,18 @@ export function IncidentRail() {
       )}
       {openItems.length > 0 && (
         <ul className="inc-list">
-          {openItems.map((i) => (
-            <IncidentRow key={i.id} i={i} onOpen={() => openOne(i)}
-                         onRoom={(room) => navigate(`/?room=${room}`)} />
-          ))}
+          {openItems.map((i, k) => {
+            // After the last incident of each site, once.
+            const lastOfSite = openItems[k + 1]?.datacenter_id !== i.datacenter_id;
+            const site = lastOfSite ? sites.find((s) => s.id === i.datacenter_id) : undefined;
+            return (
+              <Fragment key={i.id}>
+                <IncidentRow i={i} onOpen={() => openOne(i)}
+                             onRoom={(room) => navigate(`/?room=${room}`)} />
+                {site && onNewOutside && <NewOutside site={site} onOpen={onNewOutside} />}
+              </Fragment>
+            );
+          })}
         </ul>
       )}
       {!loading && recent.length > 0 && (

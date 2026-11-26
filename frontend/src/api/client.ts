@@ -3092,6 +3092,12 @@ export interface SiteRow {
    *  the EV2 clamped onto them. `device_count - passive_count` is the
    *  monitored population the online count is a share of. */
   passive_count?: number;
+  /** When the earliest incident open at this site began; null when none is. */
+  incident_since?: string | null;
+  /** Alarms that began after that, in the last 15 minutes, unacknowledged,
+   *  in no incident and under no cause: something else that broke. */
+  new_outside?: number;
+  new_outside_newest?: string | null;
   alarms: AlarmCounts;
   rooms: SiteRoom[];
 }

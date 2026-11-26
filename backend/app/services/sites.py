@@ -269,6 +269,12 @@ async def overview(session: AsyncSession) -> dict[str, Any]:
             # Devices with no endpoint to poll (passive panels); the rest are
             # the monitored population the online count is a share of.
             "passive_count": int(s.get("passive_count") or 0),
+            # While an incident is open here: alarms that began after it,
+            # in the last 15 minutes, nobody has acknowledged and nothing
+            # explains (docs/40 s5.5). The rail says it under the incident.
+            "incident_since": s.get("incident_since"),
+            "new_outside": int(s.get("new_outside") or 0),
+            "new_outside_newest": s.get("new_outside_newest"),
             "alarms": _alarms(s),
             "rooms": by_site.get(s["id"], []),
         } for s in sites],

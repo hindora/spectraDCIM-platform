@@ -278,9 +278,20 @@ function subListQuery(q: SubList, p: number, s: number) {
   };
 }
 
-function RoomConditions({ roomId, categories, span, tab, facets, window, version, counts, onOpen }: {
+/** How long a condition reads as NEW beside an open incident (docs/40 s5.5;
+ *  the server's NEW_WINDOW_S). */
+const NEW_MS = 15 * 60 * 1000;
+const isNew = (a: Alarm, after?: string) => Boolean(after)
+  && a.state === 'ACTIVE' && a.first_seen > after!
+  && Date.now() - Date.parse(a.first_seen) < NEW_MS;
+
+function RoomConditions({ roomId, categories, span, tab, facets, window, version, counts,
+                          newAfter, onOpen }: {
   roomId: string; categories: AlarmCategory[]; span: number; tab: Tab;
   facets: Facets; window?: TrendWindow;
+  /** Mark as NEW what began after this, while it is unacknowledged and
+   *  under 15 minutes old. */
+  newAfter?: string;
   /** The row's `changed_at` (see subListQuery). */
   version: string | null;
   /** The row's own figures, which this list is a page of. */
@@ -372,6 +383,7 @@ function RoomConditions({ roomId, categories, span, tab, facets, window, version
                       </td>
                       <td><StatusChip status={a.severity} /></td>
                       <td>
+                        {isNew(a, newAfter) && <span className="new-mark">NEW</span>}
                         <span className="n">{humanise(a.alarm_type)}</span>
                         {a.instance && !isUuid(a.instance) && (
                           <span className="on-instance"> on {a.instance}</span>
@@ -773,7 +785,8 @@ function toCsv(rows: AlarmDrillRow[], withAlerts: boolean) {
 
 export interface PanelScope { kind: 'site' | 'room'; id: string; label: string }
 
-export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, onClose }: {
+export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, newAfter,
+                             onClose }: {
   categories: AlarmCategory[]; title: string; scope?: PanelScope;
   /** Opened from ALARMS or an ALM cell: the panel is about what must be
    *  answered, so the informational rows and the alert column are not in it. */
@@ -781,6 +794,8 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, onC
   /** The half of a split counter that was clicked. The live tab opens on
    *  it, so the panel totals to the number that opened it. */
   relation?: AlarmRelation;
+  /** Opened from the rail's NEW line: mark what began after this. */
+  newAfter?: string;
   onClose: () => void;
 }) {
   const [search, setSearch] = useState('');
@@ -1498,6 +1513,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, onC
                                             span={span} tab={tab} facets={facets}
                                             window={win} version={r.changed_at}
                                             counts={{ alarms: r.qty, alerts: r.alerts }}
+                                            newAfter={newAfter}
                                             onOpen={setOpenAlarm} />
                           </tr>
                         )}
