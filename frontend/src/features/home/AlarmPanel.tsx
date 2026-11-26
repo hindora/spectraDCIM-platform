@@ -598,7 +598,10 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
             {items.map((i) => {
               const k = keyOf(i);
               // A broken link is one condition with two ends: flat, like an alarm.
-              const isCause = i.kind !== 'alarm' && i.kind !== 'link';
+              // An incident has its own page, which says everything: its row
+              // links there and does not open.
+              const isIncident = i.kind === 'incident' && Boolean(i.key);
+              const isCause = i.kind !== 'alarm' && i.kind !== 'link' && !isIncident;
               // A cause opens to its rooms. A single alarm has nothing under
               // it: its device and last report are on the row, and its name
               // opens the full condition.
@@ -620,18 +623,28 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                       )}
                     </td>
                     <td>
-                      <button className="name-cell as-link"
-                              onClick={() => (isCause ? toggle(k) : openAlarm(i.key))}
-                              title={isCause ? 'Show the rooms under it' : 'Open the full condition'}>
-                        {boardNew(i, newAfter) && <span className="new-mark">NEW</span>}
-                        <span className="n">{name}</span>
-                      </button>
-                      {i.kind === 'incident' && i.key && (
-                        <Link className="cause-link" to={`/incidents/${i.key}`}>Incident</Link>
+                      {isIncident ? (
+                        <>
+                          <Link className="name-cell as-link" to={`/incidents/${i.key}`}
+                                title={`${name} - open the incident`}>
+                            <span className="n">{name}</span>
+                          </Link>
+                          <span className="cause-sub">
+                            Incident · {i.devices.toLocaleString()} device{i.devices === 1 ? '' : 's'} affected
+                          </span>
+                        </>
+                      ) : (
+                        <button className="name-cell as-link"
+                                onClick={() => (isCause ? toggle(k) : openAlarm(i.key))}
+                                title={isCause ? `${name} - show the rooms under it`
+                                  : `${name} - open the full condition`}>
+                          {boardNew(i, newAfter) && <span className="new-mark">NEW</span>}
+                          <span className="n">{name}</span>
+                        </button>
                       )}
                     </td>
                     <td className="muted">
-                      {isCause
+                      {isCause || isIncident
                         ? `${i.rooms} room${i.rooms === 1 ? '' : 's'}`
                         : i.kind === 'link' && i.rooms > 1 ? `${i.rooms} rooms`
                         : `${i.room_name ?? '—'} · ${i.site_code ?? ''}`}

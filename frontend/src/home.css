@@ -1178,6 +1178,16 @@ button.ind:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px
 }
 .cause-table .cause-link:hover { color: var(--accent); }
 .cause-rooms { margin: 2px 0 4px; }
+/* The board's name is one line and never runs the table wide: a long one
+   ends in an ellipsis and the whole of it is in the tooltip. */
+.board-table .name-cell .n {
+  max-width: 80ch; overflow: hidden; text-overflow: ellipsis;
+}
+/* What an incident row is, under its name: it has no expander to say so. */
+.board-table .cause-sub {
+  display: block; margin-top: 2px; font-size: 0.72rem; letter-spacing: .03em;
+  color: var(--text-faint); white-space: nowrap;
+}
 
 /* Under a site's incidents: alarms nothing explains that began since
    (docs/40 s5.5). The one line on the rail that is not the incident, so it
