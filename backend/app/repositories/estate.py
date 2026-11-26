@@ -2582,7 +2582,14 @@ async def alarm_board(session: AsyncSession, *,
                    count(DISTINCT room_id) AS rooms, count(DISTINCT device_id) AS devices,
                    min({_rank('severity')}) AS worst_rank, min(first_seen) AS first_seen,
                    -- Said by something other than its one alarm: a cause.
-                   bool_or(bkey <> id) AS is_cause
+                   bool_or(bkey <> id) AS is_cause,
+                   -- One broken link, said by both of its ends: two link-down
+                   -- alarms on two devices, one folded under the other.
+                   (count(*) = 2 AND count(DISTINCT device_id) = 2
+                    AND bool_and(alarm_type = 'link_down')
+                    AND bool_or(bkey = id)) AS is_link,
+                   (array_agg(id) FILTER (WHERE bkey <> id))[1] AS other_id,
+                   max(last_seen) AS last_seen
             FROM base
             GROUP BY bkey
         ),
@@ -2600,11 +2607,16 @@ async def alarm_board(session: AsyncSession, *,
                    CASE WHEN e.on THEN i.title END AS title,
                    r.alarm_type AS alarm_type, r.severity::text AS severity,
                    rd.id::text AS device_id, rd.name AS device_name,
-                   NULL::text AS room_id, NULL::text AS room_name, NULL::text AS site_code,
-                   NULL::text AS state, NULL::text AS message, NULL::text AS instance,
-                   NULL::text AS response_class, NULL::timestamptz AS last_seen,
+                   lrm.id::text AS room_id, lrm.name AS room_name, ldc.code AS site_code,
+                   NULL::text AS state, NULL::text AS message,
+                   CASE WHEN pa.id IS NOT NULL THEN r.instance END AS instance,
+                   NULL::text AS response_class,
+                   CASE WHEN pa.id IS NOT NULL THEN g.last_seen END AS last_seen,
+                   pd.id::text AS peer_device_id, pd.name AS peer_device_name,
+                   pa.instance AS peer_instance,
                    COALESCE(CASE WHEN e.on THEN i.title END,
-                            rd.name || ' ' || r.alarm_type, i.title, '') AS label
+                            rd.name || ' ' || r.alarm_type || COALESCE(' ' || pd.name, ''),
+                            i.title, '') AS label
             FROM grp g
             LEFT JOIN anomaly_incident i ON i.id = g.key
             -- Named an incident once it has been a cascade: its common alarm
@@ -2619,6 +2631,12 @@ async def alarm_board(session: AsyncSession, *,
             LEFT JOIN alarm r            ON r.id = CASE WHEN i.id IS NULL THEN g.key
                                                         ELSE i.root_alarm_id END
             LEFT JOIN device rd          ON rd.id = r.device_id
+            -- The far end of a broken link, and the near end's room.
+            LEFT JOIN alarm pa           ON pa.id = g.other_id AND g.is_link AND i.id IS NULL
+            LEFT JOIN device pd          ON pd.id = pa.device_id
+            LEFT JOIN dev ldev           ON ldev.device_id = rd.id AND pa.id IS NOT NULL
+            LEFT JOIN room lrm           ON lrm.id = ldev.room_id
+            LEFT JOIN datacenter ldc     ON ldc.id = ldev.datacenter_id
             WHERE g.is_cause
             UNION ALL
             SELECT 'alarm', b.id, 1, (b.response_class = '{ALARM}')::int, 1, 1,
@@ -2626,6 +2644,7 @@ async def alarm_board(session: AsyncSession, *,
                    b.alarm_type, b.severity, d.id::text, d.name,
                    rm.id::text, rm.name, dc.code,
                    b.state, b.message, b.instance, b.response_class, b.last_seen,
+                   NULL::text, NULL::text, NULL::text,
                    d.name || ' ' || b.alarm_type || ' ' || rm.name || ' ' || dc.code
             FROM grp g
             JOIN base b        ON b.id = g.key

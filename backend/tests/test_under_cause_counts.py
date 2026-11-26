@@ -356,3 +356,18 @@ def test_counters_panels_and_lists_leave_restatements_out():
         src = inspect.getsource(getattr(estate, fn))
         assert marker in src or "restatement_sql" in src, fn
     assert "restatement_sql" in inspect.getsource(arepo.list_alarms)
+
+
+def test_a_broken_link_is_one_flat_row_naming_both_ends():
+    """One link, two link-down alarms: not a cause with a consequence."""
+    import inspect
+
+    from app.repositories import estate as repo_estate
+    from app.services import estate as svc
+    sql = inspect.getsource(repo_estate.alarm_board)
+    assert "bool_and(alarm_type = 'link_down')" in sql
+    assert "count(DISTINCT device_id) = 2" in sql
+    assert "pd.name AS peer_device_name" in sql
+    src = inspect.getsource(svc.alarm_board)
+    assert '"link" if r.get("peer_device_id")' in src
+    assert '"peer_instance": r.get("peer_instance")' in src

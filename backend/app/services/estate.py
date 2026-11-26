@@ -1932,12 +1932,19 @@ async def alarm_board(session: AsyncSession, *, categories: list[str],
         cause = r["row_kind"] == "cause"
         key = str(r["key"]) if r["key"] is not None else None
         items.append({
-            "kind": ("incident" if r["is_incident"] else "fold" if key else "unknown")
+            # A broken link is one condition with two ends, not a cause with
+            # one consequence: `link` rows name both devices and do not open.
+            "kind": ("incident" if r["is_incident"]
+                     else "link" if r.get("peer_device_id")
+                     else "fold" if key else "unknown")
                     if cause else "alarm",
             "key": key,
             "title": r["title"],
             "alarm_type": r["alarm_type"], "severity": r["severity"],
             "device_id": r["device_id"], "device_name": r["device_name"],
+            "peer_device_id": r.get("peer_device_id"),
+            "peer_device_name": r.get("peer_device_name"),
+            "peer_instance": r.get("peer_instance"),
             "room_id": r["room_id"], "room_name": r["room_name"],
             "site_code": r["site_code"], "state": r["state"],
             "message": r["message"], "instance": r["instance"],

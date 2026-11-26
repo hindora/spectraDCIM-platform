@@ -4189,7 +4189,7 @@ export interface AlarmCauses { causes: AlarmCause[]; total: number; alarms: numb
 /** One row of the live panel: a cause with what is under it, or one alarm
  *  that stands on its own (docs/40 s5.6). */
 export interface AlarmBoardItem {
-  kind: 'incident' | 'fold' | 'unknown' | 'alarm';
+  kind: 'incident' | 'fold' | 'link' | 'unknown' | 'alarm';
   /** A cause's key (what `cause=` takes), or the alarm's id. */
   key: string | null;
   /** The incident's title. */
@@ -4208,8 +4208,12 @@ export interface AlarmBoardItem {
   response_class: ResponseClass | null;
   /** When the incident opened, the cause's alarm began, or the alarm began. */
   since: string | null;
-  /** An alarm row's last report; null on a cause row. */
+  /** An alarm or link row's last report; null on a cause row. */
   last_seen?: string | null;
+  /** Kind `link`: the far end of the broken link. */
+  peer_device_id?: string | null;
+  peer_device_name?: string | null;
+  peer_instance?: string | null;
   n: number;
   alarms: number;
   rooms: number;

@@ -519,6 +519,13 @@ function CauseRooms({ cause, categories, scope, alarmsOnly, facets, span, refres
 function boardName(i: AlarmBoardItem): string {
   if (i.kind === 'incident') return i.title ?? 'Incident';
   if (i.kind === 'unknown') return 'A cause no longer on record';
+  // A broken link names both of its ends: device and port, each side.
+  if (i.kind === 'link') {
+    const end = (d?: string | null, p?: string | null) =>
+      `${d ?? 'Unknown device'}${p ? ` ${p}` : ''}`;
+    return `Link down: ${end(i.device_name, i.instance)} ↔ `
+      + end(i.peer_device_name, i.peer_instance);
+  }
   return `${i.device_name ?? 'Unknown device'}: ${humanise(i.alarm_type ?? 'condition')}`;
 }
 const boardNew = (i: AlarmBoardItem, after?: string) => i.kind === 'alarm'
@@ -591,7 +598,8 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
           <tbody>
             {items.map((i) => {
               const k = keyOf(i);
-              const isCause = i.kind !== 'alarm';
+              // A broken link is one condition with two ends: flat, like an alarm.
+              const isCause = i.kind !== 'alarm' && i.kind !== 'link';
               // A cause opens to its rooms. A single alarm has nothing under
               // it: its device and last report are on the row, and its name
               // opens the full condition.
@@ -626,11 +634,20 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                     <td className="muted">
                       {isCause
                         ? `${i.rooms} room${i.rooms === 1 ? '' : 's'}`
+                        : i.kind === 'link' && i.rooms > 1 ? `${i.rooms} rooms`
                         : `${i.room_name ?? '—'} · ${i.site_code ?? ''}`}
                     </td>
                     <td>
                       {i.kind !== 'incident' && i.device_id
-                        ? <Link to={`/devices/${i.device_id}`}>{i.device_name}</Link>
+                        ? <>
+                            <Link to={`/devices/${i.device_id}`}>{i.device_name}</Link>
+                            {i.kind === 'link' && i.peer_device_id && (
+                              <>
+                                <span className="muted"> ↔ </span>
+                                <Link to={`/devices/${i.peer_device_id}`}>{i.peer_device_name}</Link>
+                              </>
+                            )}
+                          </>
                         : <span className="dash">—</span>}
                     </td>
                     {/* The same figures on every row: a single condition is one,
