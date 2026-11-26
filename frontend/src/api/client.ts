@@ -4177,6 +4177,36 @@ export interface AlarmCause {
 }
 export interface AlarmCauses { causes: AlarmCause[]; total: number; alarms: number }
 
+/** One row of the live panel: a cause with what is under it, or one alarm
+ *  that stands on its own (docs/40 s5.6). */
+export interface AlarmBoardItem {
+  kind: 'incident' | 'fold' | 'unknown' | 'alarm';
+  /** A cause's key (what `cause=` takes), or the alarm's id. */
+  key: string | null;
+  /** The incident's title. */
+  title: string | null;
+  /** The alarm's condition, or the condition a fold sits beneath. */
+  alarm_type: string | null;
+  severity: string | null;
+  device_id: string | null;
+  device_name: string | null;
+  room_id: string | null;
+  room_name: string | null;
+  site_code: string | null;
+  state: string | null;
+  message: string | null;
+  instance: string | null;
+  response_class: ResponseClass | null;
+  /** When the incident opened, the cause's alarm began, or the alarm began. */
+  since: string | null;
+  n: number;
+  alarms: number;
+  rooms: number;
+  devices: number;
+  worst: string;
+}
+export interface AlarmBoard { items: AlarmBoardItem[]; total: number; limit: number; offset: number }
+
 /** The chips as query parameters. One place, so another row later is one
  *  line here rather than one per endpoint. Every key is the parameter name. */
 function facetQuery(f?: AlarmFacets): string {
@@ -5764,6 +5794,19 @@ export const api = {
       + facetQuery(facets) + windowQuery(window)),
 
   alarmTaxonomy: () => request<AlarmTaxonomy>('/estate/alarm-categories'),
+
+  /** The live panel, one page: causes and independent alarms, worst first. */
+  alarmBoard: (categories: string[], facets: AlarmFacets | undefined,
+               scope: { site?: string; room?: string } | undefined,
+               q: string, limit: number, offset: number) => {
+    const { standing: _s, cause: _c, ...rest } = facets ?? {};
+    return request<AlarmBoard>(`/estate/alarm-board?limit=${limit}&offset=${offset}&`
+      + categories.map((x) => `category=${encodeURIComponent(x)}`).join('&')
+      + facetQuery(rest)
+      + (scope?.site ? `&site=${encodeURIComponent(scope.site)}` : '')
+      + (scope?.room ? `&room=${encodeURIComponent(scope.room)}` : '')
+      + (q ? `&q=${encodeURIComponent(q)}` : ''));
+  },
 
   /** What is open under a cause, grouped by the cause, biggest first. The
    *  panel's own chips narrow it; its halves and causes do not apply. */

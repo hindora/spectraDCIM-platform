@@ -316,6 +316,49 @@ async def alarm_causes(
         datacenter_id=site, room_id=room, **facets)
 
 
+@router.get("/alarm-board", summary="The live panel: causes and independent alarms")
+async def alarm_board(
+    category: list[str] = Query(..., description=(
+        "One or more of: " + ", ".join(CATEGORIES) + ", as for /alarms.")),
+    site: str | None = Query(None, description="Only this site (datacenter id)."),
+    room: str | None = Query(None, description="Only this room."),
+    q: str | None = Query(None, max_length=120, description=(
+        "Only rows whose incident title, device, condition, room or site "
+        "contains this.")),
+    severity: list[str] | None = Query(None, description="As for /alarms."),
+    detection: list[str] | None = Query(None, description="As for /alarms."),
+    device_type: list[str] | None = Query(None, description="As for /alarms."),
+    response_class: list[str] | None = Query(None, description="As for /alarms."),
+    state: list[str] | None = Query(None, description="As for /alarms."),
+    alarm_type: list[str] | None = Query(None, description="As for /alarms."),
+    limit: int = Query(25, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(current_principal),
+) -> dict:
+    """Every cause and every alarm that stands on its own, worst first.
+
+    A cause row's `key` is what /alarms and /estate/alarms take back as
+    `cause=`, so it opens to the rooms and conditions it counted. Paged in
+    the database over a total order.
+    """
+    unknown = sorted(set(category) - set(CATEGORIES))
+    if unknown:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"unknown category: {', '.join(unknown)}")
+    _uuids("site", [site] if isinstance(site, str) else None)
+    _uuids("room", [room] if isinstance(room, str) else None)
+    facets = _facet_params(severity, detection, device_type, response_class,
+                           state, None, alarm_type)
+    return await service.alarm_board(
+        session, categories=list(dict.fromkeys(category)),
+        datacenter_id=site if isinstance(site, str) else None,
+        room_id=room if isinstance(room, str) else None,
+        search=(q.strip() or None) if isinstance(q, str) else None,
+        limit=limit if isinstance(limit, int) else 25,
+        offset=offset if isinstance(offset, int) else 0, **facets)
+
+
 @router.get("/alarm-trend", summary="Conditions raised per day in a scope")
 async def alarm_trend(
     category: list[str] = Query(..., description=(

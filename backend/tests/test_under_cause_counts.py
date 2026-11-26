@@ -202,3 +202,58 @@ def test_the_site_row_carries_it_and_a_quiet_site_reads_zero():
     src = inspect.getsource(sites.site_rollups)
     assert "_NEW_OUTSIDE_CTE" in src and "COALESCE(newo.n, 0)" in src
     assert "LEFT JOIN inc" in src and "LEFT JOIN newo" in src
+
+
+# --- the live board: causes and independent alarms in one list --------------------
+
+class _BoardSession:
+    def __init__(self, rows):
+        self.rows, self.sql, self.params = rows, "", {}
+
+    async def execute(self, stmt, params=None):
+        self.sql, self.params = str(stmt), params or {}
+        return _Rows(self.rows)
+
+
+def _board_row(**kw):
+    row = {"row_kind": "alarm", "key": "a1", "n": 1, "alarms": 1, "rooms": 1, "devices": 1,
+           "worst_rank": 1, "since": None, "is_incident": False, "title": None,
+           "alarm_type": "ups_output_overload", "severity": "MAJOR", "device_id": "d1",
+           "device_name": "UPSA-DC1-UR", "room_id": "r1", "room_name": "UPS Room",
+           "site_code": "DC1", "state": "ACTIVE", "message": None, "instance": "",
+           "response_class": "alarm", "label": "", "total": 3}
+    row.update(kw)
+    return row
+
+
+def test_the_board_lists_causes_and_alarms_worst_first_and_pages_in_the_database():
+    import asyncio
+
+    from app.services import estate as svc
+    rows = [_board_row(row_kind="cause", key="inc-1", is_incident=True, n=499, alarms=263,
+                       rooms=4, devices=256, worst_rank=0, title="CHL1-DC1-CP: chiller"),
+            _board_row(row_kind="cause", key=None, n=2, alarms=0, worst_rank=3),
+            _board_row()]
+    s = _BoardSession(rows)
+    out = asyncio.run(svc.alarm_board(s, categories=["power"], search="ups",
+                                      limit=25, offset=50, standings=["x"], causes=["y"]))
+    assert [i["kind"] for i in out["items"]] == ["incident", "unknown", "alarm"]
+    assert out["items"][0]["worst"] == "CRITICAL" and out["items"][2]["room_name"] == "UPS Room"
+    assert out["total"] == 3 and out["offset"] == 50
+    assert s.params["limit"] == 25 and s.params["offset"] == 50 and s.params["q"] == "%ups%"
+    assert "ORDER BY worst_rank, (row_kind <> 'cause')" in s.sql
+    assert "count(*) OVER () AS total" in s.sql and "LIMIT :limit OFFSET :offset" in s.sql
+    assert ":standings" not in s.sql and ":causes" not in s.sql
+
+
+def test_a_cause_is_said_once():
+    """An incident's lead and an alarm with folds beneath it are left out as
+    rows of their own - but only when their cause row is in this list."""
+    import asyncio
+
+    from app.services import estate as svc
+    s = _BoardSession([])
+    out = asyncio.run(svc.alarm_board(s, categories=["cooling"]))
+    assert out == {"items": [], "total": 0, "limit": 25, "offset": 0}
+    assert "WHERE c.key = b.id OR c.key = b.incident_id" in s.sql
+    assert "WHERE NOT b.uc" in s.sql and "dev.room_id IS NOT NULL" in s.sql

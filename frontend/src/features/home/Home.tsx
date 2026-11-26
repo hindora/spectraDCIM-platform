@@ -36,7 +36,6 @@ import {
   api,
   type AlarmCategory,
   type AlarmCounts,
-  type AlarmRelation,
   type AlarmTaxonomy,
   type SiteRoom,
   type SiteRow,
@@ -143,9 +142,6 @@ interface Selection {
   /** Opened from ALARMS or an ALM cell, so the panel is about what must be
    *  answered rather than about a domain. */
   alarmsOnly?: boolean;
-  /** Which half was clicked, when the number splits in two. The panel
-   *  opens on that half, so it totals to the figure that opened it. */
-  relation?: AlarmRelation;
   /** Mark as NEW what began after this instant (the rail's NEW line). */
   newAfter?: string;
 }
@@ -171,10 +167,6 @@ const split = (all: number, under: number): Split => {
   const u = Math.max(0, Math.min(all, under));
   return { all, under: u, own: all - u };
 };
-/** The half a click on a split number asks the panel for. Nothing under a
- *  cause is not a split: the panel opens on everything, as it always did. */
-const relationOf = (s: Split): AlarmRelation | undefined =>
-  s.under === 0 ? undefined : s.own > 0 ? 'independent' : 'under_cause';
 const underWords = (n: number) => `+${n.toLocaleString()} under a cause`;
 
 function Indicator({ category, count, alarms, label, scope, onOpen }: {
@@ -206,7 +198,6 @@ function Indicator({ category, count, alarms, label, scope, onOpen }: {
       <button className={`ind ${meta.tone} ${on ? 'on' : ''} ${underOnly ? 'under' : ''} ${alarms.own > 0 ? 'has-alarm' : ''}`}
               onClick={() => onOpen({
                 key: category, label, categories: [category], scope,
-                relation: relationOf(count),
               })}>
         <CategoryGlyph kind={meta.glyph} />
         {on && <span>{underOnly ? `+${count.under}` : count.own}</span>}
@@ -256,7 +247,7 @@ function IndicatorCells({ alarms, labels, scope, onOpen }: {
         <button className={`ind alarms ${sev ? `on sev-${sev}` : ''} ${underOnly ? 'under' : ''}`}
                 onClick={() => onOpen({
                   key: 'all', label: 'Alarms', categories: [...COLUMN_ORDER],
-                  scope, alarmsOnly: true, relation: relationOf(alm),
+                  scope, alarmsOnly: true,
                 })}>
           <CategoryGlyph kind="alarms" />
           {n > 0 && <span>{underOnly ? `+${alm.under}` : alm.own}</span>}
@@ -429,10 +420,9 @@ export function Home() {
             : sumOf(data.totals.by_category_alarms, c.categories)
               - sumOf(data.totals.by_category_alarms_under_cause, c.categories);
           const empty = n === 0;
-          const open = (relation?: AlarmRelation) => setDrill(total
-            ? { key: 'all', label: 'Alarms', categories: [...COLUMN_ORDER],
-                alarmsOnly: true, relation }
-            : { key: c.key, label: c.label, categories: c.categories, relation });
+          const open = () => setDrill(total
+            ? { key: 'all', label: 'Alarms', categories: [...COLUMN_ORDER], alarmsOnly: true }
+            : { key: c.key, label: c.label, categories: c.categories });
           return (
             <div key={total ? '__total' : c.key}
                  className={`alert-counter cat-${total ? 'alarms' : c.tone} ${empty ? 'zero' : ''}`}
@@ -453,7 +443,7 @@ export function Home() {
               {/* Clickable at zero on purpose: the panel carries the CLEARED
                   history, and a quiet counter is exactly when somebody asks
                   what happened overnight. */}
-              <button className="face" onClick={() => open(relationOf(s))}>
+              <button className="face" onClick={() => open()}>
                 <span className="row">
                   <span className="n">{s.own}</span>
                   <CategoryGlyph kind={total ? 'alarms' : c.glyph} size={24} />
@@ -479,7 +469,7 @@ export function Home() {
                   baseline whether or not an incident is open. */}
               {s.under > 0
                 ? <button type="button" className="under"
-                          onClick={() => open('under_cause')}>{underWords(s.under)}</button>
+                          onClick={() => open()}>{underWords(s.under)}</button>
                 : <span className="under" aria-hidden> </span>}
             </div>
           );
@@ -644,7 +634,7 @@ export function Home() {
         <aside className="home-rail">
           <IncidentRail sites={sites} onNewOutside={(s) => setDrill({
             key: 'all', label: 'Alarms', categories: [...COLUMN_ORDER], alarmsOnly: true,
-            relation: 'independent', newAfter: s.incident_since ?? undefined,
+            newAfter: s.incident_since ?? undefined,
             scope: { kind: 'site', id: s.id, label: s.code },
           })} />
         </aside>
@@ -661,10 +651,10 @@ export function Home() {
 
       {legendOpen && <AlarmLegend onClose={() => setLegendOpen(false)} />}
       {drill && (
-        <AlarmPanel key={`${drill.key}:${drill.scope?.id ?? ''}:${drill.relation ?? ''}`}
+        <AlarmPanel key={`${drill.key}:${drill.scope?.id ?? ''}:${drill.newAfter ?? ''}`}
                     categories={drill.categories} title={drill.label}
                     scope={drill.scope} alarmsOnly={drill.alarmsOnly}
-                    relation={drill.relation} newAfter={drill.newAfter}
+                    newAfter={drill.newAfter}
                     onClose={() => setDrill(null)} />
       )}
       {linkedAlarmId && linkedAlarm.data && (

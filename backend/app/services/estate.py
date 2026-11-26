@@ -1912,6 +1912,45 @@ async def alarm_causes(session: AsyncSession, *, categories: list[str],
             "alarms": sum(c["alarms"] for c in out)}
 
 
+async def alarm_board(session: AsyncSession, *, categories: list[str],
+                      datacenter_id: str | None = None, room_id: str | None = None,
+                      search: str | None = None, limit: int = 25, offset: int = 0,
+                      **facets: list[str] | None) -> dict[str, Any]:
+    """One page of the live panel: causes and independent alarms, worst first.
+
+    A cause row says what it is (`incident`, a `fold` beneath an alarm, or
+    `unknown` when that alarm's row has gone) and how much is under it; an
+    alarm row is the condition itself, with its room and site.
+    """
+    facets.pop("standings", None)
+    facets.pop("causes", None)
+    rows = await repo.alarm_board(session, categories=categories,
+                                  datacenter_id=datacenter_id, room_id=room_id,
+                                  search=search, limit=limit, offset=offset, **facets)
+    items = []
+    for r in rows:
+        cause = r["row_kind"] == "cause"
+        key = str(r["key"]) if r["key"] is not None else None
+        items.append({
+            "kind": ("incident" if r["is_incident"] else "fold" if key else "unknown")
+                    if cause else "alarm",
+            "key": key,
+            "title": r["title"],
+            "alarm_type": r["alarm_type"], "severity": r["severity"],
+            "device_id": r["device_id"], "device_name": r["device_name"],
+            "room_id": r["room_id"], "room_name": r["room_name"],
+            "site_code": r["site_code"], "state": r["state"],
+            "message": r["message"], "instance": r["instance"],
+            "response_class": r["response_class"],
+            "since": r["since"],
+            "n": int(r["n"]), "alarms": int(r["alarms"]),
+            "rooms": int(r["rooms"]), "devices": int(r["devices"]),
+            "worst": _SEVERITY_BY_RANK[min(int(r["worst_rank"]), 4)],
+        })
+    return {"items": items, "total": int(rows[0]["total"]) if rows else 0,
+            "limit": limit, "offset": offset}
+
+
 async def alarm_trend(session: AsyncSession, *, categories: list[str],
                       days: int = 30, bucket: str = "day",
                       since: date | None = None, until: date | None = None,

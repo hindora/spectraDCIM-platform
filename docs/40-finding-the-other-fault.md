@@ -143,7 +143,13 @@ count in faint ink. Outline against fill is the second channel; the hue does
 not change. Tooltip as above. A click opens the panel on whichever number
 the cell printed.
 
-### 5.3 The panel
+### 5.3 The panel (superseded by 5.6)
+
+Built in phase 2 and removed the same day at the operator's request: three
+halves to choose between was one choice too many. Kept here as the record of
+what was tried. The `standing=independent|under_cause` filter it used stays
+in the API.
+
 
 A segmented strip on the Live tab, above the filter bar, replacing the
 Standing menu:
@@ -206,6 +212,28 @@ the same site is not counted here: it has its own row on the rail.
 
 Not built from the earlier draft: sorting the panel newest first. The panel
 is ordered by room; the NEW mark is what finds the row.
+
+### 5.6 The live board (built; replaces 5.3 and the live room table)
+
+Operator's call, 2026-11-26: the panel needs no ALL / INDEPENDENT / UNDER A
+CAUSE choice. The Live tab of every alarm panel is one list, worst first:
+
+    ▸ CHL1-DC1-CP: chiller high pressure and 2 more …   4 rooms   499   CRITICAL   2h
+    ▸ CHL3-DC2-CP: chiller high pressure and 2 more …   4 rooms   392   CRITICAL   2h
+      NEW UPSA-DC1-UR: UPS output overload             UPS Room · DC1     CRITICAL   2m
+
+- A cause (an incident, or an alarm with conditions folded beneath it) is
+  one row that opens to its rooms and then to their conditions.
+- An alarm under no cause is a row of its own and opens to its detail.
+- An incident's lead and a fold's root are not listed again: the cause row
+  says them. Only when that cause row is in the same list - a power
+  incident's lead stays on a cooling panel whose list has no row for it.
+- Order: severity, then causes before single alarms, then size, then newest.
+- `GET /estate/alarm-board` returns it, paged in the database over a total
+  order, with `q` searching titles, devices, conditions, rooms and sites.
+  The panel's chips narrow it as they narrow everything else.
+- History keeps the room table: a cleared condition has no live cause.
+- Live CSV download went with the room table; History still has it.
 
 ## 6. Edge cases
 

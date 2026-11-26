@@ -2492,6 +2492,114 @@ async def alarm_causes(session: AsyncSession, *,
     return [dict(r) for r in rows]
 
 
+def _rank(expr: str) -> str:
+    return (f"(CASE {expr} WHEN 'CRITICAL' THEN 0 WHEN 'MAJOR' THEN 1 "
+            f"WHEN 'MINOR' THEN 2 WHEN 'WARNING' THEN 3 ELSE 4 END)")
+
+
+async def alarm_board(session: AsyncSession, *,
+                      categories: list[str],
+                      severities: list[str] | None = None,
+                      detections: list[str] | None = None,
+                      device_types: list[str] | None = None,
+                      response_classes: list[str] | None = None,
+                      states: list[str] | None = None,
+                      alarm_types: list[str] | None = None,
+                      datacenter_id: str | None = None,
+                      room_id: str | None = None,
+                      search: str | None = None,
+                      limit: int = 25, offset: int = 0) -> list[dict[str, Any]]:
+    """The live alarm panel, one page: every cause and every alarm that
+    stands on its own, in one list, worst first (docs/40 s5.6).
+
+    A CAUSE row is everything open under one cause - an open incident, or
+    the alarm a fold sits beneath - counted, and opened to its rooms
+    elsewhere. An ALARM row is one condition under no cause. Two kinds of
+    alarm are not rows of their own because a cause row already says them:
+    an incident's lead, and an alarm with conditions folded beneath it. Each
+    is left out only when its cause row is in THIS list - a power incident's
+    lead stays on a cooling panel's list when none of its consequences are
+    cooling, or the incident would be on no list at all.
+
+    Located conditions only, like the panel's other rows. One query, paged
+    in the database over a total order, so a page is stable between fetches
+    at any estate size; `total` rides on every row.
+    """
+    params: dict[str, Any] = {"categories": categories, "limit": limit, "offset": offset}
+    scope = ""
+    if datacenter_id:
+        scope += " AND dev.datacenter_id = CAST(:dc AS uuid)"
+        params["dc"] = datacenter_id
+    if room_id:
+        scope += " AND dev.room_id = CAST(:room AS uuid)"
+        params["room"] = room_id
+    where_q = ""
+    if search:
+        where_q = "WHERE label ILIKE :q"
+        params["q"] = f"%{search}%"
+    rows = (await session.execute(text(f"""
+        WITH {_DEV_CTE},
+        base AS (
+            SELECT a.id, a.alarm_type, a.severity::text AS severity, a.response_class,
+                   a.first_seen, a.state::text AS state, a.message, a.instance,
+                   a.device_id, a.incident_id, dev.room_id, dev.datacenter_id,
+                   {cause_key_sql('a')} AS cause, {under_cause_sql('a')} AS uc
+            FROM alarm a
+            JOIN dev ON dev.device_id = a.device_id
+            WHERE a.state <> 'CLEARED' AND a.shelved_reason IS NULL
+              AND a.category = ANY(:categories)
+              AND dev.room_id IS NOT NULL
+              {_facet_clauses(severities, detections, params, device_types,
+                              response_classes, states, None, alarm_types)}
+              {scope}
+        ),
+        causes AS (
+            SELECT cause AS key, count(*) AS n,
+                   count(*) FILTER (WHERE response_class = '{ALARM}') AS alarms,
+                   count(DISTINCT room_id) AS rooms, count(DISTINCT device_id) AS devices,
+                   min({_rank('severity')}) AS worst_rank, min(first_seen) AS first_seen
+            FROM base WHERE uc
+            GROUP BY cause
+        ),
+        board AS (
+            SELECT 'cause'::text AS row_kind, c.key, c.n, c.alarms, c.rooms, c.devices,
+                   LEAST(c.worst_rank, {_rank('r.severity::text')}) AS worst_rank,
+                   COALESCE(i.opened_at, r.first_seen, c.first_seen) AS since,
+                   (i.id IS NOT NULL) AS is_incident, i.title AS title,
+                   r.alarm_type AS alarm_type, r.severity::text AS severity,
+                   rd.id::text AS device_id, rd.name AS device_name,
+                   NULL::text AS room_id, NULL::text AS room_name, NULL::text AS site_code,
+                   NULL::text AS state, NULL::text AS message, NULL::text AS instance,
+                   NULL::text AS response_class,
+                   COALESCE(i.title, rd.name || ' ' || r.alarm_type, '') AS label
+            FROM causes c
+            LEFT JOIN anomaly_incident i ON i.id = c.key
+            LEFT JOIN alarm r            ON r.id = c.key AND i.id IS NULL
+            LEFT JOIN device rd          ON rd.id = r.device_id
+            UNION ALL
+            SELECT 'alarm', b.id, 1, (b.response_class = '{ALARM}')::int, 1, 1,
+                   {_rank('b.severity')}, b.first_seen, false, NULL,
+                   b.alarm_type, b.severity, d.id::text, d.name,
+                   rm.id::text, rm.name, dc.code,
+                   b.state, b.message, b.instance, b.response_class,
+                   d.name || ' ' || b.alarm_type || ' ' || rm.name || ' ' || dc.code
+            FROM base b
+            JOIN device d      ON d.id = b.device_id
+            JOIN room rm       ON rm.id = b.room_id
+            JOIN datacenter dc ON dc.id = b.datacenter_id
+            WHERE NOT b.uc
+              AND NOT EXISTS (SELECT 1 FROM causes c
+                               WHERE c.key = b.id OR c.key = b.incident_id)
+        )
+        SELECT *, count(*) OVER () AS total
+        FROM board
+        {where_q}
+        ORDER BY worst_rank, (row_kind <> 'cause'), n DESC, since DESC, key
+        LIMIT :limit OFFSET :offset
+    """), params)).mappings().all()
+    return [dict(r) for r in rows]
+
+
 TREND_BUCKETS = ("day", "week")
 
 

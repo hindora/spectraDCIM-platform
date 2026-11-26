@@ -27,9 +27,9 @@ import {
   type AlarmCategory,
   type AlarmDetection,
   type AlarmDrill,
+  type AlarmBoardItem,
   type AlarmCause,
   type AlarmDrillRow,
-  type AlarmRelation,
   type AlarmTaxonomy,
   type TrendWindow,
 } from '../../api/client';
@@ -218,18 +218,6 @@ const CUSTOM = 'CUSTOM';
 type Preset = typeof WINDOWS[number]['label'] | typeof CUSTOM;
 const shortDay = (iso: string) => iso.slice(5);
 
-/** Which side of a cause a condition is on: the strip over the live rows.
- *  Kept in the `standing` facet, whose other values (cause, consequence,
- *  alone) no control here presses any more - the API still takes them. */
-const RELATIONS: { key: '' | AlarmRelation; label: string; tip: string }[] = [
-  { key: '', label: 'ALL', tip: 'Every open condition' },
-  { key: 'independent', label: 'INDEPENDENT',
-    tip: 'Stands on its own: a cause, a condition nothing explains, or the one '
-       + 'alarm an incident is answered through. What to look at first.' },
-  { key: 'under_cause', label: 'UNDER A CAUSE',
-    tip: 'Folded under a cause, or part of an open incident: answered by '
-       + 'answering that cause' },
-];
 const STATES = [
   { key: 'active', label: 'Unacknowledged', tip: 'Nobody has acknowledged it yet' },
   { key: 'acknowledged', label: 'Acknowledged', tip: 'Somebody has it' },
@@ -435,15 +423,6 @@ function RoomConditions({ roomId, categories, span, tab, facets, window, version
   );
 }
 
-/** A cause in words an operator can act on. */
-function causeName(c: AlarmCause): string {
-  if (c.kind === 'incident') return c.title ?? 'Incident';
-  if (c.kind === 'alarm') {
-    return `${c.root_device ?? 'Unknown device'}: ${humanise(c.root_type ?? 'condition')}`;
-  }
-  return 'A cause no longer on record';
-}
-
 /** The rooms under one cause, each opening to its conditions. Asks the same
  *  drill the panel's rows come from, narrowed to the cause, so the room
  *  figures add up to the cause row's. */
@@ -534,53 +513,72 @@ function CauseRooms({ cause, categories, scope, alarmsOnly, facets, span, refres
   );
 }
 
-/** UNDER A CAUSE with the cause as the first level (docs/40 s5.4). During a
- *  plant failure "under what" is the first question and "which rooms" the
- *  second, so the rooms move one level down. */
-function CauseTable({ categories, scope, alarmsOnly, facets, search, refresh, onOpen }: {
+/** A board row's name, in words an operator can act on. */
+function boardName(i: AlarmBoardItem): string {
+  if (i.kind === 'incident') return i.title ?? 'Incident';
+  if (i.kind === 'unknown') return 'A cause no longer on record';
+  return `${i.device_name ?? 'Unknown device'}: ${humanise(i.alarm_type ?? 'condition')}`;
+}
+const boardNew = (i: AlarmBoardItem, after?: string) => i.kind === 'alarm'
+  && Boolean(after) && i.state === 'ACTIVE' && Boolean(i.since) && i.since! > after!
+  && Date.now() - Date.parse(i.since!) < NEW_MS;
+
+/** The live panel (docs/40 s5.6): every cause and every alarm that stands
+ *  on its own, in one list, worst first. A cause - an incident, or an alarm
+ *  with conditions folded beneath it - is one row that opens to its rooms
+ *  and then its conditions; an independent alarm is a row of its own and
+ *  opens to its detail. So a plant failure is two rows, and the UPS that
+ *  failed for its own reasons during it is the third, not the 1,269th. */
+function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, newAfter, onOpen }: {
   categories: AlarmCategory[]; scope?: PanelScope; alarmsOnly?: boolean;
-  facets: Facets; search: string; refresh: number | false; onOpen: (a: Alarm) => void;
+  facets: Facets; search: string; refresh: number | false; newAfter?: string;
+  onOpen: (a: Alarm) => void;
 }) {
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(25);
-  const chips = { ...facets, standing: [], cause: [] };
+  const q = search.trim();
+  // An alarms-only panel lists the alarm class; everything else reads the
+  // panel's own chips.
+  const chips: Facets = { ...facets, standing: [], cause: [],
+    ...(alarmsOnly ? { response_class: ['alarm'] } : {}) };
+  useEffect(() => { setPage(0); }, [q, facetKey(chips).join('|')]);
   const { data, isLoading, error } = useQuery({
-    queryKey: ['alarm-causes', ...categories, scope?.kind ?? '', scope?.id ?? '',
-               ...facetKey(chips)],
-    queryFn: () => api.alarmCauses(categories, chips, scope
-      ? (scope.kind === 'site' ? { site: scope.id } : { room: scope.id }) : undefined),
+    queryKey: ['alarm-board', ...categories, scope?.kind ?? '', scope?.id ?? '',
+               ...facetKey(chips), q, page, pageSize],
+    queryFn: () => api.alarmBoard(categories, chips, scope
+      ? (scope.kind === 'site' ? { site: scope.id } : { room: scope.id }) : undefined,
+      q, pageSize, page * pageSize),
     refetchInterval: refresh,
     placeholderData: keepPreviousData,
   });
-  const q = search.trim().toLowerCase();
-  const all = (data?.causes ?? [])
-    .map((c) => ({ ...c, shown: alarmsOnly ? c.alarms : c.n }))
-    .filter((c) => c.shown > 0)
-    .filter((c) => !q || causeName(c).toLowerCase().includes(q));
-  const pageCount = Math.max(1, Math.ceil(all.length / pageSize));
-  const current = Math.min(page, pageCount - 1);
-  const rows = all.slice(current * pageSize, current * pageSize + pageSize);
-  const keyOf = (c: AlarmCause) => c.key ?? 'unknown';
+  const keyOf = (i: AlarmBoardItem) => `${i.kind}:${i.key ?? 'none'}`;
   const toggle = (k: string) => setOpen((s) => {
     const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n;
   });
+  const openAlarm = (id: string | null) => {
+    if (id) void api.alarm(id).then(onOpen).catch(() => undefined);
+  };
   const span = alarmsOnly ? 7 : 8;
-  if (error) return <Notice tone="error">Could not load the causes.</Notice>;
+  const items = data?.items ?? [];
+  const total = data?.total ?? 0;
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  if (error) return <Notice tone="error">Could not load the open conditions.</Notice>;
   if (isLoading) return <p className="muted">Loading…</p>;
-  if (all.length === 0) {
-    return <p className="muted">{q ? `No cause matches “${search}”.` : 'Nothing here follows a cause.'}</p>;
+  if (total === 0) {
+    return <p className="muted">{q ? `Nothing matches “${search}”.`
+      : 'Nothing open here. Cleared conditions are under History.'}</p>;
   }
   return (
     <>
       <div className="estate-scroll">
-        <table className="estate-table cause-table">
+        <table className="estate-table board-table">
           <thead>
             <tr>
               <th className="twist-col" aria-label="Expand" />
-              <th>Cause</th>
-              <th className="num">Rooms</th>
-              <th className="num">{alarmsOnly ? 'Alarms' : 'Under it'}</th>
+              <th>Cause or condition</th>
+              <th>Where</th>
+              <th className="num">{alarmsOnly ? 'Alarms' : 'Conditions'}</th>
               {!alarmsOnly && <th className="num">Alarms</th>}
               <th className="num">Devices</th>
               <th className="mid">Worst</th>
@@ -588,44 +586,65 @@ function CauseTable({ categories, scope, alarmsOnly, facets, search, refresh, on
             </tr>
           </thead>
           <tbody>
-            {rows.map((c) => {
-              const k = keyOf(c);
-              const isOpen = open.has(k);
-              const name = causeName(c);
+            {items.map((i) => {
+              const k = keyOf(i);
+              const isCause = i.kind !== 'alarm';
+              const isOpen = isCause && open.has(k);
+              const name = boardName(i);
+              const shown = alarmsOnly ? i.alarms : i.n;
               return (
                 <Fragment key={k}>
-                  <tr className={(c.worst === 'CRITICAL' ? 'lead-critical' : 'lead-warn')
-                                 + (isOpen ? ' expanded' : '')}>
+                  <tr className={(i.worst === 'CRITICAL' ? 'lead-critical' : 'lead-warn')
+                                 + (isOpen ? ' expanded' : '')
+                                 + (isCause ? ' is-cause' : ' is-alone')}>
                     <td className="twist-col">
-                      <button className={`twist ${isOpen ? 'on' : ''}`}
-                              onClick={() => toggle(k)} aria-expanded={isOpen}
-                              aria-label={`${isOpen ? 'Hide' : 'Show'} the rooms under ${name}`}>
-                        <span aria-hidden>▸</span>
-                      </button>
+                      {isCause && (
+                        <button className={`twist ${isOpen ? 'on' : ''}`}
+                                onClick={() => toggle(k)} aria-expanded={isOpen}
+                                aria-label={`${isOpen ? 'Hide' : 'Show'} the rooms under ${name}`}>
+                          <span aria-hidden>▸</span>
+                        </button>
+                      )}
                     </td>
                     <td>
-                      <button className="name-cell as-link" onClick={() => toggle(k)}>
+                      <button className="name-cell as-link"
+                              onClick={() => (isCause ? toggle(k) : openAlarm(i.key))}
+                              title={isCause ? 'Show the rooms under it' : 'Open the full condition'}>
+                        {boardNew(i, newAfter) && <span className="new-mark">NEW</span>}
                         <span className="n">{name}</span>
                       </button>
-                      {c.kind === 'incident' && c.key && (
-                        <Link className="cause-link" to={`/incidents/${c.key}`}>Incident</Link>
+                      {i.kind === 'incident' && i.key && (
+                        <Link className="cause-link" to={`/incidents/${i.key}`}>Incident</Link>
                       )}
-                      {c.kind === 'alarm' && c.root_device_id && (
-                        <Link className="cause-link" to={`/devices/${c.root_device_id}`}>Device</Link>
+                      {i.kind === 'fold' && i.device_id && (
+                        <Link className="cause-link" to={`/devices/${i.device_id}`}>Device</Link>
                       )}
                     </td>
-                    <td className="num">{c.rooms}</td>
-                    <td className="num"><span className="qty">{c.shown.toLocaleString()}</span></td>
-                    {!alarmsOnly && <td className="num muted">{c.alarms.toLocaleString()}</td>}
-                    <td className="num">{c.devices.toLocaleString()}</td>
-                    <td className="mid"><StatusChip status={c.worst} /></td>
-                    <td className="mid muted">{c.since ? relativeTime(c.since) : '—'}</td>
+                    <td className="muted">
+                      {isCause
+                        ? `${i.rooms} room${i.rooms === 1 ? '' : 's'}`
+                        : `${i.room_name ?? '—'} · ${i.site_code ?? ''}`}
+                    </td>
+                    <td className="num">
+                      {isCause
+                        ? <span className="qty">{shown.toLocaleString()}</span>
+                        : <span className="dash">—</span>}
+                    </td>
+                    {!alarmsOnly && (
+                      <td className="num muted">
+                        {isCause ? i.alarms.toLocaleString()
+                          : i.response_class === 'alert' ? 'alert' : 'alarm'}
+                      </td>
+                    )}
+                    <td className="num">{isCause ? i.devices.toLocaleString() : 1}</td>
+                    <td className="mid"><StatusChip status={i.worst} /></td>
+                    <td className="mid muted">{i.since ? relativeTime(i.since) : '—'}</td>
                   </tr>
                   {isOpen && (
                     <tr className="sub-row">
-                      <CauseRooms cause={c} categories={categories} scope={scope}
-                                  alarmsOnly={alarmsOnly} facets={facets} span={span}
-                                  refresh={refresh} onOpen={onOpen} />
+                      <CauseRooms cause={{ key: i.key } as AlarmCause} categories={categories}
+                                  scope={scope} alarmsOnly={alarmsOnly} facets={facets}
+                                  span={span} refresh={refresh} onOpen={onOpen} />
                     </tr>
                   )}
                 </Fragment>
@@ -635,10 +654,10 @@ function CauseTable({ categories, scope, alarmsOnly, facets, search, refresh, on
         </table>
       </div>
       <div className="sheet-foot">
-        <Pagination page={current + 1} pageSize={pageSize} shown={rows.length}
-                    total={all.length} hasNext={current < pageCount - 1}
-                    noun="causes"
-                    onPage={(p) => setPage(p - 1)}
+        <Pagination page={page + 1} pageSize={pageSize} shown={items.length}
+                    total={total} hasNext={page < pageCount - 1}
+                    noun={total === 1 ? 'row' : 'rows'}
+                    onPage={(n) => setPage(n - 1)}
                     onSize={(n) => { setPageSize(n); setPage(0); }} />
       </div>
     </>
@@ -785,15 +804,11 @@ function toCsv(rows: AlarmDrillRow[], withAlerts: boolean) {
 
 export interface PanelScope { kind: 'site' | 'room'; id: string; label: string }
 
-export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, newAfter,
-                             onClose }: {
+export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onClose }: {
   categories: AlarmCategory[]; title: string; scope?: PanelScope;
   /** Opened from ALARMS or an ALM cell: the panel is about what must be
    *  answered, so the informational rows and the alert column are not in it. */
   alarmsOnly?: boolean;
-  /** The half of a split counter that was clicked. The live tab opens on
-   *  it, so the panel totals to the number that opened it. */
-  relation?: AlarmRelation;
   /** Opened from the rail's NEW line: mark what began after this. */
   newAfter?: string;
   onClose: () => void;
@@ -818,8 +833,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, new
   // The pressed chips. Reset with the tab, like every other expansion:
   // a filter chosen against the open population is not one the history
   // was asked for.
-  const [facets, setFacets] = useState<Facets>(
-    () => (relation ? { ...NO_FACETS, standing: [relation] } : NO_FACETS));
+  const [facets, setFacets] = useState<Facets>(NO_FACETS);
   // Which filter menu is open, if any. One at a time.
   const [openFacet, setOpenFacet] = useState<keyof Facets | null>(null);
   // The condition somebody clicked. The panel already lists the estate's
@@ -1075,19 +1089,8 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, new
   }));
   const classTip = (key: string) =>
     taxonomy?.response_classes.find((c) => c.key === key)?.description;
-  // Which side of a cause, counted from "everything but this strip" like
-  // every other row, and over the classes this panel lists.
-  const standRows = rowsFor('standing');
-  const relAll = standRows.reduce((n, r) => n + r.qty + (alarmsOnly ? 0 : r.alerts), 0);
-  const relUnder = Math.min(relAll, standRows.reduce((n, r) =>
-    n + ((alarmsOnly ? r.under_cause_alarms : r.under_cause) ?? 0), 0));
-  const relCount: Record<string, number> = {
-    '': relAll, independent: relAll - relUnder, under_cause: relUnder,
-  };
-  const relPressed = (facets.standing.find(
-    (x) => x === 'independent' || x === 'under_cause') ?? '') as '' | AlarmRelation;
-  // UNDER A CAUSE on the live tab is grouped by the cause, not the room.
-  const byCause = !history && relPressed === 'under_cause';
+  // The live tab is the board: causes and independent alarms in one list.
+  const board = !history;
   // Whether anybody has it. A fixed vocabulary; the counts are the rows' own.
   const stateRows = rowsFor('state');
   const states = STATES.map((s) => ({
@@ -1289,27 +1292,6 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, new
 
           <>
 
-          {whole && !history && (
-            /* Which side of a cause. A strip, not a menu: it is the first
-               question during an incident - what here is NOT that incident -
-               and it has to be one glance and one press away. Live only: a
-               cleared condition has dropped its mark. */
-            <div className="seg facet-seg relation-seg" role="group"
-                 aria-label="Independent or under a cause">
-              {RELATIONS.map((o) => (
-                <button key={o.key || 'all'} type="button" title={o.tip}
-                        className={o.key === relPressed ? 'active' : ''}
-                        aria-pressed={o.key === relPressed}
-                        onClick={() => {
-                          setFacets((f) => ({ ...f, standing: o.key ? [o.key] : [] }));
-                          setPage(0);
-                        }}>
-                  {o.label}<b>{relCount[o.key].toLocaleString()}</b>
-                </button>
-              ))}
-            </div>
-          )}
-
           {whole && (
             /* One line: a menu per axis with what is pressed written on its
                button, Clear all once anything is, and the search at the
@@ -1357,13 +1339,13 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, new
               <label className="search">
                 <span className="glass" aria-hidden />
                 <input value={search} placeholder="SEARCH"
-                       aria-label="Search rooms and sites"
+                       aria-label={history ? 'Search rooms and sites' : 'Search causes, devices and rooms'}
                        onChange={(e) => { setSearch(e.target.value); setPage(0); }} />
               </label>
             </div>
           )}
 
-          {data && sorted.length === 0 && (
+          {data && history && sorted.length === 0 && (
             q ? (
               <p className="muted">No room matches “{search}”.</p>
             ) : (
@@ -1371,16 +1353,6 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, new
               // be listed here as the empty state; they now have a tab of
               // their own, and a live panel that showed history when quiet
               // was two tabs saying one thing.
-              !history && relPressed && relAll > 0 ? (
-                // The strip emptied the table, not the estate: say which half
-                // is empty and how big the other one is.
-                <p className="muted">
-                  {relPressed === 'independent'
-                    ? `Nothing here stands on its own. All ${relAll.toLocaleString()} open `
-                      + `condition${relAll === 1 ? ' follows' : 's follow'} a cause.`
-                    : 'Nothing here follows a cause.'}
-                </p>
-              ) : (
               <p className="muted">
                 {history
                   ? `Nothing has been raised in ${title.toLowerCase()}`
@@ -1388,17 +1360,16 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, new
                 {scope ? ` in ${scope.label}` : ''}{history ? ` ${said}` : ''}.
                 {!history && ' Cleared conditions are under History.'}
               </p>
-              )
             )
           )}
 
-          {byCause && (
-            <CauseTable categories={categories} scope={scope} alarmsOnly={alarmsOnly}
+          {board && whole && (
+            <BoardTable categories={categories} scope={scope} alarmsOnly={alarmsOnly}
                         facets={facets} search={search} refresh={refresh}
-                        onOpen={setOpenAlarm} />
+                        newAfter={newAfter} onOpen={setOpenAlarm} />
           )}
 
-          {sorted.length > 0 && !byCause && (
+          {sorted.length > 0 && !board && (
             <div className="estate-scroll">
               <table className="estate-table">
                 <thead>
@@ -1525,7 +1496,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, relation, new
             </div>
           )}
 
-          {sorted.length > 0 && !byCause && (
+          {sorted.length > 0 && !board && (
             <div className="sheet-foot">
               {/* The shared pager; the search's narrowing is said in the noun
                   so "of 3 rooms (of 16)" still tells the reader a filter is
