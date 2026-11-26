@@ -320,3 +320,13 @@ def test_an_incident_is_shown_as_one_only_once_it_is_a_cascade():
         categories=["cooling"]))
     assert out["items"][0]["kind"] == "fold"
     assert out["items"][0]["device_name"] == "CHL1-DC1-CP"
+
+
+
+def test_a_cleared_root_does_not_set_how_bad_its_row_reads():
+    import asyncio
+
+    from app.services import estate as svc
+    s = _BoardSession([])
+    asyncio.run(svc.alarm_board(s, categories=["it_equipment"]))
+    assert "CASE WHEN r.state <> 'CLEARED'" in s.sql

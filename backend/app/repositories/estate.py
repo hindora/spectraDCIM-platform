@@ -2573,7 +2573,12 @@ async def alarm_board(session: AsyncSession, *,
         ),
         board AS (
             SELECT 'cause'::text AS row_kind, g.key, g.n, g.alarms, g.rooms, g.devices,
-                   LEAST(g.worst_rank, {_rank('r.severity::text')}) AS worst_rank,
+                   -- The root's severity counts only while it is open: a
+                   -- chiller that cleared an hour ago does not make the last
+                   -- WARNING under its incident read CRITICAL.
+                   LEAST(g.worst_rank, CASE WHEN r.state <> 'CLEARED'
+                                            THEN {_rank('r.severity::text')} ELSE 9 END)
+                       AS worst_rank,
                    COALESCE(CASE WHEN e.on THEN i.opened_at END, r.first_seen,
                             i.opened_at, g.first_seen) AS since,
                    COALESCE(e.on, false) AS is_incident,
