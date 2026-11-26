@@ -758,7 +758,8 @@ async def missing_devices(session: AsyncSession) -> list[dict[str, Any]]:
     rows = (await session.execute(text(f"""
         WITH addr AS (
             -- Every address a device answers a SWEEPABLE protocol on.
-            SELECT e.device_id, e.address, e.protocol::text AS protocol
+            SELECT e.device_id, e.address, e.protocol::text AS protocol,
+                   e.created_at
               FROM device_endpoint e
              WHERE e.enabled AND e.admin_state = 'enabled'
                AND e.protocol::text = ANY(:protocols) AND e.address IS NOT NULL
@@ -770,6 +771,12 @@ async def missing_devices(session: AsyncSession) -> list[dict[str, Any]]:
                    s.cidr AS subnet
               FROM addr a
               JOIN discovery_run r ON r.status = 'done'
+                   -- Only a run that began after this endpoint was on record
+                   -- can have missed it. A sweep from October cannot have
+                   -- heard a CRAH added today, and judging it by one flagged
+                   -- every new device "missing" until the next sweep
+                   -- (network-room CRAHs, 2026-11-26).
+                   AND COALESCE(r.claimed_at, r.started_at) >= a.created_at
               JOIN LATERAL jsonb_array_elements_text(r.scope -> 'subnets') AS s(cidr)
                    ON {_probed("a.address", "s.cidr")}
              -- An excluded address was never asked, so silence there is not a

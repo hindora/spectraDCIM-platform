@@ -324,3 +324,11 @@ def test_replaced_is_hardware_and_unacknowledged():
     assert "ch.acknowledged_at IS NULL" in body
     assert "sorted(HARDWARE_FIELDS)" in body
     assert svc.HARDWARE_FIELDS is repo.HARDWARE_FIELDS, "one definition"
+
+
+def test_a_device_added_after_the_sweep_is_not_missing_from_it():
+    """A sweep from October cannot have heard a CRAH added today. Judged by it,
+    every new device read 'missing' until the next sweep (2026-11-26)."""
+    body = _body(REPO, "missing_devices")
+    assert "e.created_at" in body
+    assert "COALESCE(r.claimed_at, r.started_at) >= a.created_at" in body

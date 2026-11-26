@@ -148,6 +148,7 @@ def pick_lead(common_alarm_id: str | None, root: dict[str, Any] | None,
 async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None = None,
                             now: datetime | None = None) -> dict[str, int]:
     now = now or datetime.now(UTC)
+    given = graph is not None
     graph = graph or await cc.load_graph(session)
 
     members = [dict(r) for r in (await session.execute(text("""
@@ -163,6 +164,11 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
                severity::text AS severity, state::text AS state, first_seen
           FROM alarm WHERE id = ANY(CAST(:ids AS uuid[]))
     """), {"ids": root_ids})).mappings().all()}
+    # A device imported since the graph was cached would title its incident
+    # with its id and place its members nowhere.
+    if not given:
+        graph = await cc.graph_knowing(
+            session, [m["device_id"] for m in members] + [r["device_id"] for r in roots.values()])
 
     # One incident per root DEVICE: a CRAH that raised both "stopped" and
     # "high temp" is one machine with one story.

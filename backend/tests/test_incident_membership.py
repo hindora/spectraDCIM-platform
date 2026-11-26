@@ -284,3 +284,28 @@ def test_a_consequence_of_a_just_cleared_root_still_joins_its_open_incident():
     sql = s.calls[0][0]
     assert "i.state = 'open'" in sql
     assert "r.state <> 'CLEARED'" not in sql
+
+
+
+def test_a_device_the_cached_graph_does_not_know_rebuilds_it_once():
+    """An import adds devices; the five-minute cache must not hide them."""
+    calls = {"reset": 0, "load": 0}
+    known = {"a": object()}
+
+    class G:
+        nodes = known
+
+    async def load(session):
+        calls["load"] += 1
+        return G()
+
+    orig_load, orig_reset = cc.load_graph, cc.reset_graph
+    cc.load_graph = load
+    cc.reset_graph = lambda: calls.__setitem__("reset", calls["reset"] + 1)
+    try:
+        asyncio.run(cc.graph_knowing(None, ["a"]))
+        assert calls == {"reset": 0, "load": 1}
+        asyncio.run(cc.graph_knowing(None, ["a", "new-crah"]))
+        assert calls == {"reset": 1, "load": 3}
+    finally:
+        cc.load_graph, cc.reset_graph = orig_load, orig_reset

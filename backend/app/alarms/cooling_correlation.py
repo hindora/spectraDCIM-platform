@@ -463,6 +463,22 @@ def reset_graph() -> None:
     _GRAPH = None
 
 
+async def graph_knowing(session: AsyncSession, device_ids) -> CoolingGraph:
+    """The graph, rebuilt now if it does not know one of these devices.
+
+    The cache is five minutes old at worst, and an import adds devices: until
+    the next rebuild a new CRAH's alarms correlated with nothing and its
+    incident was titled with its id (network-room CRAHs, 2026-11-26). An
+    unknown id is the signal that the cache is behind; one rebuild answers it,
+    and an id still unknown after that is a device the graph excludes.
+    """
+    graph = await load_graph(session)
+    if any(d and d not in graph.nodes for d in device_ids):
+        reset_graph()
+        graph = await load_graph(session)
+    return graph
+
+
 async def load_graph(session: AsyncSession) -> CoolingGraph:
     """The cooling graph, rebuilt at most every five minutes per process.
 
@@ -629,7 +645,7 @@ async def correlate(session: AsyncSession, *, alarm: dict[str, Any], device_id: 
     metric_key = alarm.get("metric_key")
     if not might_take_part(alarm_type, alarm.get("category"), metric_key):
         return None
-    graph = await load_graph(session)
+    graph = await graph_knowing(session, [device_id])
     node = graph.nodes.get(device_id)
     if node is None or node.tier is None:
         return None
