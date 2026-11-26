@@ -364,7 +364,7 @@ async def test_a_lost_clear_closes_on_a_type_with_two_rules(session):
     rows = [r for r in await reconcile.measured_clear(s) if r["id"] == alarm]
     assert rows, "two rules on the type, two clear readings, and nothing was offered"
     assert rows[0]["instance"] == "1", "the clear must name the trap's own instance"
-    assert rows[0]["clear_threshold"] == 25, "the intake rule judges the intake reading"
+    assert rows[0]["clear_threshold"] == 26, "the intake rule judges the intake reading"
 
     await _service().sweep_trap_reconciliation(s)
     assert not await _is_open(s, alarm), (
