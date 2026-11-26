@@ -4669,7 +4669,10 @@ export interface AnomalyIncidentAlarm {
   role: 'root' | 'peer' | 'folded' | 'member'; tier: string | null;
 }
 export interface AnomalyIncidentDetail extends AnomalyIncident {
+  /** Every alarm the incident ever held, open or cleared, up to a cap. */
   alarms: AnomalyIncidentAlarm[];
+  /** How many there are, cap or not. */
+  alarm_total?: number;
   findings: { id: string; detector_id: string; device_id: string; device_name: string;
               state: string; summary: string; first_seen: string; last_seen: string }[];
 }

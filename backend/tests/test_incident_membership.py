@@ -407,3 +407,13 @@ def test_a_plant_machine_joins_its_sites_plant_incident():
 def test_a_unit_does_not_join_a_site_incident_by_being_on_the_site():
     inc, sql = _join("unit", None, "inc-site")
     assert inc is None and len(sql) == 1
+
+
+def test_an_incident_page_lists_everything_it_ever_held():
+    """A resolved incident listed the last four of its 610 alarms: the
+    membership array holds only what is open."""
+    import inspect
+    src = inspect.getsource(correlator.get_incident)
+    assert "a.incident_id = CAST(:inc AS uuid)" in src
+    assert "restatement_sql" in src and "alarm_total" in src
+    assert "by_room" in src   # reach over the whole life, not the last pass

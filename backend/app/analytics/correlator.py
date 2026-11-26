@@ -30,6 +30,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.alarms import cooling_correlation as cc
+from app.core.alert_taxonomy import restatement_sql
 from app.core.logging import get_logger
 from app.integrations.config import SEVERITY_RANK
 
@@ -701,6 +702,10 @@ async def list_incidents(session: AsyncSession, *, states: list[str], device_id:
     return [dict(r) for r in rows]
 
 
+#: Most alarms one incident page lists; `alarm_total` says how many there are.
+INCIDENT_ALARM_CAP = 5000
+
+
 async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any] | None:
     row = (await session.execute(text(f"""
         SELECT {_INCIDENT_COLS}, i.member_alarm_ids
@@ -714,16 +719,34 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
         return None
     out = dict(row)
     ids = out.pop("member_alarm_ids") or []
-    alarms = (await session.execute(text("""
+    # Everything the incident ever held, not only what is open now. The
+    # membership array is rewritten each pass to the open alarms, so by the
+    # time an incident resolved it named the last four and the page showed
+    # four of 610 (all-chillers, 2026-11-26). An alarm keeps its incident_id
+    # after it clears (migration 0134), and that is the record read here;
+    # the array still covers incidents from before the column existed.
+    # Restatements (a trap beside its polled point) are one condition.
+    alarms = (await session.execute(text(f"""
         SELECT a.id::text AS id, a.device_id::text AS device_id, d.name AS device_name,
                d.device_type::text AS device_type, a.alarm_type, a.instance,
                a.severity::text AS severity, a.state::text AS state, a.message,
                a.first_seen, a.cleared_at, a.is_symptom,
-               a.root_cause_alarm_id::text AS root_cause_alarm_id
+               a.root_cause_alarm_id::text AS root_cause_alarm_id,
+               COALESCE(rr.room_id, d.room_id)::text AS room_id
           FROM alarm a JOIN device d ON d.id = a.device_id
-         WHERE a.id = ANY(CAST(:ids AS uuid[]))
+          LEFT JOIN rack rk ON rk.id = d.rack_id
+          LEFT JOIN rack_row rr ON rr.id = rk.row_id
+         WHERE (a.id = ANY(CAST(:ids AS uuid[])) OR a.incident_id = CAST(:inc AS uuid))
+           AND NOT {restatement_sql('a')}
          ORDER BY a.first_seen
-    """), {"ids": [str(i) for i in ids]})).mappings().all()
+         LIMIT :cap
+    """), {"ids": [str(i) for i in ids], "inc": incident_id,
+           "cap": INCIDENT_ALARM_CAP})).mappings().all()
+    out["alarm_total"] = await session.scalar(text(f"""
+        SELECT count(*) FROM alarm a
+         WHERE (a.id = ANY(CAST(:ids AS uuid[])) OR a.incident_id = CAST(:inc AS uuid))
+           AND NOT {restatement_sql('a')}
+    """), {"ids": [str(i) for i in ids], "inc": incident_id})
     out["alarms"] = []
     for a in alarms:
         a = dict(a)
@@ -733,6 +756,26 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
                      else "folded" if a["is_symptom"] else "member")
         a["tier"] = cc.device_tier(a["device_type"])
         out["alarms"].append(a)
+    # Reach over the incident's whole life, from the same rows: the stored
+    # one is the last pass's, and a resolved incident's last pass is one room.
+    names = {r["id"]: r["name"] for r in (await session.execute(text(
+        "SELECT id::text AS id, name FROM room"))).mappings().all()}
+    reach: dict[str, dict[str, Any]] = {}
+    for a in out["alarms"]:
+        if a["role"] in ("root", "peer"):
+            continue
+        rid = a.get("room_id") or ""
+        r = reach.setdefault(rid, {"room_id": rid or None, "room_name": names.get(rid),
+                                   "alarms": 0, "devices": set(), "severities": []})
+        r["alarms"] += 1
+        r["devices"].add(a["device_id"])
+        r["severities"].append(a["severity"])
+    if reach:
+        out["evidence"] = {**(out.get("evidence") or {}), "by_room": sorted(
+            ({"room_id": r["room_id"], "room_name": r["room_name"], "alarms": r["alarms"],
+              "devices": len(r["devices"]), "worst": _worst(r["severities"])}
+             for r in reach.values()),
+            key=lambda r: (SEVERITY_RANK.get(r["worst"], 9), -r["alarms"]))}
     out["findings"] = [dict(f) for f in (await session.execute(text("""
         SELECT f.id::text AS id, f.detector_id, f.device_id::text AS device_id,
                d.name AS device_name, f.state, f.summary, f.first_seen, f.last_seen

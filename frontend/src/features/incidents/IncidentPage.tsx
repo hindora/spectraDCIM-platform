@@ -226,7 +226,7 @@ export function IncidentPage() {
           <button key={t.id} type="button" role="tab" id={`ip-tab-${t.id}`}
                   aria-selected={tab === t.id} aria-controls="ip-panel" onClick={() => goTab(t.id)}>
             {t.label}
-            {t.id === 'alarms' && <span className={`n${open && worst ? ` sev-${sevWord(worst)}` : ''}`}>{inc.alarms.length}</span>}
+            {t.id === 'alarms' && <span className={`n${open && worst ? ` sev-${sevWord(worst)}` : ''}`}>{(inc.alarm_total ?? inc.alarms.length).toLocaleString()}</span>}
             {t.id === 'findings' && inc.findings.length > 0 && <span className="n">{inc.findings.length}</span>}
           </button>
         ))}
@@ -304,7 +304,7 @@ function Band({ inc, open, devices, rooms, folded, peers }: {
         <span>{open ? 'open for' : 'lasted'}</span>
       </div>
       <div className="dv-tile no-glyph">
-        <b>{inc.alarms.length}</b>
+        <b>{(inc.alarm_total ?? inc.alarms.length).toLocaleString()}</b>
         <span>{folded > 0 ? `alarms · ${folded} folded` : 'alarms'}</span>
       </div>
       <div className="dv-tile no-glyph"><b>{devices}</b><span>devices</span></div>
