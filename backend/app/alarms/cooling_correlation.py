@@ -589,13 +589,20 @@ async def mark(session: AsyncSession, *, alarm_id: str, root: dict[str, Any],
     The root's incident comes with it. The correlator stamps membership once
     a minute (analytics/correlator.py); without this a consequence that stays
     visible reads as standing on its own until the next pass.
+
+    Whether the ROOT is open or not: a cause cleared inside the hold still
+    explains new heat, and its incident is still open. Asking for an open
+    root left every alarm raised in the minute after the chillers cleared
+    folded beneath the cleared chiller alarm and in no incident, and the
+    panel listed them as a cause of their own (all-chillers, 2026-11-26).
     """
     await session.execute(text("""
         UPDATE alarm
            SET is_symptom = is_symptom OR CAST(:sup AS boolean),
                incident_id = COALESCE(
                    (SELECT r.incident_id FROM alarm r
-                     WHERE r.id = CAST(:root AS uuid) AND r.state <> 'CLEARED'),
+                      JOIN anomaly_incident i ON i.id = r.incident_id AND i.state = 'open'
+                     WHERE r.id = CAST(:root AS uuid)),
                    incident_id),
                root_cause_alarm_id = CASE WHEN CAST(:sup AS boolean)
                                           THEN CAST(:root AS uuid)

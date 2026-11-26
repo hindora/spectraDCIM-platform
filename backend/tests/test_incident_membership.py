@@ -274,3 +274,13 @@ def test_a_consequence_takes_its_roots_incident_when_it_is_tied():
     s = _Session()
     asyncio.run(cc.mark(s, alarm_id="x", root={"id": "r", "tier": "plant", "suppress": True}))
     assert "SELECT r.incident_id FROM alarm r" in s.calls[0][0]
+
+
+
+def test_a_consequence_of_a_just_cleared_root_still_joins_its_open_incident():
+    """The root's state does not matter; the incident's does."""
+    s = _Session()
+    asyncio.run(cc.mark(s, alarm_id="x", root={"id": "r", "tier": "plant", "suppress": True}))
+    sql = s.calls[0][0]
+    assert "i.state = 'open'" in sql
+    assert "r.state <> 'CLEARED'" not in sql
