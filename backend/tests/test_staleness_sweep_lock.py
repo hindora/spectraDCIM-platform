@@ -77,3 +77,29 @@ def test_the_two_sweeps_do_not_share_a_key():
     lock answer for the second."""
     assert service.STALENESS_LOCK_KEY != service.RECONCILE_LOCK_KEY
     assert int.from_bytes(b"stle", "big") == service.STALENESS_LOCK_KEY
+
+
+def test_band_repair_runs_on_one_worker_and_finds_only_same_instant_pairs():
+    """A PDU's load-high and load-critical, raised in the same second on two
+    workers, stood as two rows: neither could fold the other."""
+    import inspect
+    src = inspect.getsource(service.AlarmService.sweep_band_races)
+    assert "BAND_REPAIR_LOCK_KEY" in src and "pg_try_advisory_xact_lock" in src
+    assert "abs(extract(epoch FROM b.first_seen - a.first_seen)) < 5" in src
+    assert "collapse_bands" in src and "collapse_unqualified" in src
+    assert service.BAND_REPAIR_LOCK_KEY not in (service.RECONCILE_LOCK_KEY,
+                                                service.STALENESS_LOCK_KEY)
+
+
+def test_the_repair_skips_when_another_worker_holds_it():
+    svc = service.AlarmService.__new__(service.AlarmService)
+    session = _Session(got=False)
+    assert asyncio.run(svc.sweep_band_races(session)) == 0
+    assert len(session.statements) == 1
+
+
+def test_the_worker_runs_the_repair_on_the_sweep():
+    import inspect
+
+    from app.ingest import worker
+    assert "sweep_band_races" in inspect.getsource(worker.IngestWorker._maybe_sweep_staleness)

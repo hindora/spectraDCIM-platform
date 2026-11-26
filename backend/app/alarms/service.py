@@ -52,6 +52,9 @@ RECONCILE_LOCK_KEY = 0x72636E6C
 #: and Postgres ended one of the two transactions as a deadlock.
 STALENESS_LOCK_KEY = 0x73746C65
 
+#: pg_advisory key for the band-race repair: "bndr".
+BAND_REPAIR_LOCK_KEY = 0x626E6472
+
 #: Conditions named for a percentage of nameplate that the DEVICE reports as
 #: amps. Only the two PDU load bands: outlet_current_high and breaker_tripped
 #: are genuinely about current and keep it, and everything else reports the
@@ -716,6 +719,61 @@ class AlarmService:
         return AlarmAction("alarm_cleared", cleared[0])
 
 
+
+    async def sweep_band_races(self, session: AsyncSession) -> int:
+        """Fold what two workers raised in the same instant and could not fold.
+
+        The raise path folds a lower band under a higher one, and a part-less
+        trap alarm under the one naming the part - but only against what it
+        can see. Raised in the same second on two workers, each misses the
+        other's uncommitted row and both stand: a PDU's load-high and
+        load-critical were two rows (mixed-device test, 2026-11-26). Re-run
+        both folds for alarms with a same-device sibling raised within five
+        seconds, which is the race's signature and nothing else's. One worker
+        at a time; the other finds the lock taken.
+        """
+        got = (await session.execute(text("SELECT pg_try_advisory_xact_lock(:k)"),
+                                     {"k": BAND_REPAIR_LOCK_KEY})).scalar()
+        if not got:
+            return 0
+        rows = (await session.execute(text("""
+            SELECT a.id::text AS id, a.device_id::text AS device_id, a.alarm_type,
+                   a.instance, a.severity::text AS severity
+              FROM alarm a
+             WHERE a.state <> 'CLEARED' AND NOT a.is_symptom AND a.shelved_reason IS NULL
+               AND a.first_seen > now() - interval '15 minutes'
+               AND EXISTS (
+                     SELECT 1 FROM alarm b
+                      WHERE b.device_id = a.device_id AND b.id <> a.id
+                        AND b.state <> 'CLEARED' AND NOT b.is_symptom
+                        AND abs(extract(epoch FROM b.first_seen - a.first_seen)) < 5)
+             ORDER BY a.first_seen, a.id
+        """))).mappings().all()
+        folded = 0
+        touched: set[str] = set()
+        for r in rows:
+            still = await session.scalar(text(
+                "SELECT NOT is_symptom FROM alarm WHERE id = CAST(:id AS uuid)"), {"id": r["id"]})
+            if not still:
+                continue
+            root = await correlation.collapse_bands(
+                session, alarm_id=r["id"], device_id=r["device_id"],
+                alarm_type=r["alarm_type"], instance=r["instance"] or "")
+            if root is None:
+                root = await correlation.collapse_unqualified(
+                    session, alarm_id=r["id"], device_id=r["device_id"],
+                    alarm_type=r["alarm_type"], instance=r["instance"] or "")
+            if root is not None:
+                folded += 1
+                touched.add(r["device_id"])
+                await repo.record_history(
+                    session, alarm_id=r["id"], device_id=r["device_id"],
+                    action="suppressed", severity=r["severity"], actor="system",
+                    detail={"root": root["id"], "reason": "raised with it in the same instant"})
+        if touched:
+            await repo.refresh_device_alarm_state(session, sorted(touched))
+            log.info("band races repaired", folded=folded)
+        return folded
 
     async def sweep_late_roots(self, session: AsyncSession) -> list[AlarmAction]:
         """Re-run late-root adoption for every open breaker trip.

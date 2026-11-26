@@ -569,6 +569,9 @@ class IngestWorker:
                 actions += await self.alarms.sweep_trap_reconciliation(session)
                 # A power root whose symptoms landed first, on another worker.
                 actions += await self.alarms.sweep_late_roots(session)
+                # Two bands, or a trap and its poll, raised on two workers in
+                # the same instant: neither could fold the other.
+                await self.alarms.sweep_band_races(session)
                 # Inside the transaction, deliberately: the alarm and the
                 # intent to ticket it commit together or not at all.
                 await _enqueue_outboxes(session, actions)
