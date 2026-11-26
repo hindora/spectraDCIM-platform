@@ -2,7 +2,7 @@
 
 Status: **plan.** Written 2026-11-26 against platform `2d3c862`, during a live
 all-chillers run (forced `Alarm_HighPressure` on six chillers, both sites).
-Nothing in here is built yet; §9 is the order of work.
+§10 is the order of work; phases 1 and 2 are built.
 
 ## 1. The problem
 
@@ -270,19 +270,45 @@ Interface
   Checked in the browser, not guessed.
 - **Wall display, greyscale.** The split never rests on colour: a number and
   words on the strip, outline against fill in the cells.
-- **Notifications and ticketing.** Untouched. They follow `is_symptom` and
-  the common alarm, as now.
+- **Notifications and ticketing.** The rules are untouched: they follow
+  `is_symptom` and the common alarm, as now. C3 folds humidity alarms that
+  used to stand alone, so those stop notifying where symptoms are excluded.
 
 ## 7. What this does not do
 
 - It does not hide anything. Every condition is still listed and still
   counted; the counters gain a second number.
-- It does not change which alarms notify or ticket.
+- It does not change the rules for what notifies or tickets. One population
+  does move under them: a humidity alarm that follows the heat (C3) is now
+  folded when it is no worse than its cause, and a folded alarm is skipped
+  by any email or ticket rule with `exclude_symptoms` on (the default).
+  That is the same treatment the heat alarms beside it already get.
 - It does not tie power or network consequences to incidents. Those folds
   keep working through `is_symptom`.
 - It does not solve the local-cause thermal alarm (§6).
 
-## 8. Scale
+## 8. Against ISA-18.2 / IEC 62682
+
+Checked against docs/36, which records the editions used and what the
+platform already claims. Clause numbers are docs/36's; this plan was not
+re-read against the standard's text and makes no new compliance claim.
+
+| Clause | What it asks | This plan |
+|---|---|---|
+| 10.4 designed suppression | Automatic, by plant state, reversible, never silent | C3 is new designed suppression and follows the existing pattern: it needs heat in the same room from the same root, it ends when the alarm clears, and the alarm stays listed and counted. C1 and C2 suppress nothing: they add visible alarms to an incident. |
+| 10.4 / EEMUA flood | Expected consequences under one common alarm | Unchanged. The lead of a cascade is that common alarm. |
+| Suppressed alarms stay accessible | A suppressed alarm can always be listed | UNDER A CAUSE lists every one; ALL is unchanged. |
+| 16 monitoring and assessment | Rates and floods measured over everything annunciated | Not affected, and still not built (docs/36 gap 3). The independent count is an operator's working number, not a performance metric: any KPI must go on counting every annunciated alarm, which is why the total stays on the counter and the trend still counts everything. |
+| 5 philosophy, MOC | Suppression logic is rationalised, documented and change-controlled | Partial, as docs/36 already says. This document is the record for C1-C3; there is no change-control step beyond review and tests. |
+| 6.2.3 priority | Priority from consequence and time to respond | Not affected. Still not compliant (docs/36 gap 2). |
+
+One real tension. docs/36 and `repositories/sites.py` chose to print every
+open condition on the counters, citing the standard's view of alarm load.
+This plan makes the independent count the large figure and the load the
+small one. The standard does not prescribe which is larger on a display; it
+does require that the load is not hidden, and it is not.
+
+## 9. Scale
 
 - Counts: two more `FILTER` columns per category on a query that already
   scans open alarms once.
@@ -292,7 +318,7 @@ Interface
 - C1–C3 add no query per alarm: they work on the lists the sweep already
   holds.
 
-## 9. Order of work
+## 10. Order of work
 
 One deploy per phase (the run host is tight on memory).
 

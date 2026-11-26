@@ -1153,7 +1153,7 @@ button.ind:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px
    strip keeps one baseline. It is also the way into that half. */
 .alert-counter .under {
   font: inherit; font-size: 10px; letter-spacing: .04em; line-height: 1.2;
-  color: var(--text-faint); white-space: nowrap;
+  color: var(--text-muted); white-space: nowrap;
   background: none; border: none; padding: 0; margin: 0;
   font-variant-numeric: tabular-nums;
 }
@@ -1169,5 +1169,12 @@ button.ind:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px
 .ind.on.under { background: transparent; }
 .ind.on.under span { color: var(--text-faint); }
 
-/* The strip over the live rows of the alarm panel. */
-.relation-seg { align-self: flex-start; margin: 2px 0 10px; }
+/* The strip over the live rows of the alarm panel: the house facet strip,
+   28px, the count inside each cell in faint ink. As wide as its three
+   cells and no wider - a block-level strip stretched the full sheet. */
+.relation-seg { display: inline-flex; margin: 2px 0 12px; }
+.relation-seg button { height: 28px; padding: 0 12px; }
+.relation-seg button b {
+  margin-left: 7px; font-weight: 600; letter-spacing: 0;
+  font-variant-numeric: tabular-nums; color: var(--text-faint);
+}
