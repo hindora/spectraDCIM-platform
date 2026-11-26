@@ -212,7 +212,8 @@ class TopologyImporter:
 
         self.report.racks_rated = await self._seed_rack_ratings()
 
-        self.report.racks_pruned = await self._prune_plant_racks()
+        self.report.racks_pruned = (await self._prune_plant_racks()
+                                    + await self._prune_displaced_cabinets())
         self.report.spaces = await self._seed_spaces()
         self.report.rooms_pruned = await self._prune_vanished_rooms()
 
@@ -399,6 +400,42 @@ class TopologyImporter:
             DELETE FROM aisle WHERE room_id = CAST(:room AS uuid)
                                 AND NOT (name = ANY(:names))
         """), {"room": room_id, "names": names})
+
+    async def _prune_displaced_cabinets(self) -> int:
+        """Remove an empty cabinet that floor-standing equipment now stands in.
+
+        The floor plan lists a white-space row's empty slots and the import
+        stands a cabinet in each. When a unit later takes the slot - the
+        network rooms' in-row CRAHs, 2026-11-26 - the source stops listing it,
+        but the cabinet seeded weeks earlier stayed, and the floor map drew an
+        empty rack on top of the CRAH. Removed only when all of it holds: seeded
+        by an import, not listed by this one, empty, unreserved, and a floor
+        unit of the same room stands on its position. Spare capacity that
+        nothing displaced is never touched.
+        """
+        keep = list(self._rack.values())
+        rows = (await self.s.execute(text("""
+            DELETE FROM rack r
+             USING rack_row rr
+             WHERE rr.id = r.row_id
+               AND r.geometry_source = 'import'
+               AND NOT (r.id::text = ANY(:keep))
+               AND NOT EXISTS (SELECT 1 FROM device d WHERE d.rack_id = r.id)
+               AND NOT EXISTS (SELECT 1 FROM capacity_reservation cr
+                                WHERE cr.rack_id = r.id)
+               AND r.floor_x IS NOT NULL AND r.floor_y IS NOT NULL
+               AND EXISTS (
+                     SELECT 1 FROM device f
+                      WHERE f.room_id = rr.room_id AND f.rack_id IS NULL
+                        AND f.mount = 'floor'
+                        AND f.lifecycle <> 'decommissioned'
+                        AND abs(f.floor_x - r.floor_x) < 0.3
+                        AND abs(f.floor_y - r.floor_y) < 0.5)
+            RETURNING r.id
+        """), {"keep": keep})).all()
+        if rows:
+            log.info("empty cabinets displaced by floor equipment removed", count=len(rows))
+        return len(rows)
 
     async def _prune_plant_racks(self) -> int:
         """Remove racks an earlier import invented in plant rooms.
@@ -782,7 +819,8 @@ class TopologyImporter:
                    "u_start": u_start, "u_height": _u_height(dev),
                    "fx": dev.get("floor_x"), "fy": dev.get("floor_y"), **_geometry(dev)})
             self.report.devices += res.rowcount or 0
-        self.report.racks_pruned = await self._prune_plant_racks()
+        self.report.racks_pruned = (await self._prune_plant_racks()
+                                    + await self._prune_displaced_cabinets())
         self.report.spaces = await self._seed_spaces()
         self.report.rooms_pruned = await self._prune_vanished_rooms()
         log.info("geometry import complete", **self.report.as_dict())
