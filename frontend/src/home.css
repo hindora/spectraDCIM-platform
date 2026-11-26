@@ -1172,9 +1172,9 @@ button.ind:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px
 /* The strip over the live rows of the alarm panel: the house facet strip,
    28px, the count inside each cell in faint ink. As wide as its three
    cells and no wider - a block-level strip stretched the full sheet. */
-.relation-seg { display: inline-flex; margin: 2px 0 12px; }
-.relation-seg button { height: 28px; padding: 0 12px; }
-.relation-seg button b {
+.seg.relation-seg { display: inline-flex; margin: 2px 0 12px; }
+.seg.relation-seg button { height: 28px; padding: 0 12px; }
+.seg.relation-seg button b {
   margin-left: 7px; font-weight: 600; letter-spacing: 0;
   font-variant-numeric: tabular-nums; color: var(--text-faint);
 }
