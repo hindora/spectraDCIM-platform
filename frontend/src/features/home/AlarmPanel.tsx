@@ -525,62 +525,6 @@ const boardNew = (i: AlarmBoardItem, after?: string) => i.kind === 'alarm'
   && Boolean(after) && i.state === 'ACTIVE' && Boolean(i.since) && i.since! > after!
   && Date.now() - Date.parse(i.since!) < NEW_MS;
 
-/** An alarm row, opened: the condition itself, in the same table a room's
- *  conditions are listed in, so every row of the panel opens to the device
- *  alarm behind it. Click through for the full record, as everywhere else. */
-function AlarmItem({ item, span, onOpen }: {
-  item: AlarmBoardItem; span: number; onOpen: () => void;
-}) {
-  const alert = item.response_class === 'alert';
-  const what = humanise(item.alarm_type ?? 'condition');
-  return (
-    <td className="sub-cell" colSpan={span}>
-      <div className="sub-wrap">
-        <table className="sub-table">
-          <thead>
-            <tr>
-              <th>Class</th><th>Severity</th><th>Condition</th>
-              <th>Device</th><th>Detail</th>
-              <th className="mid">Since</th><th className="mid">Last seen</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr className="row-open" onClick={onOpen} role="button" tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(); }
-                }}
-                aria-label={`${what} on ${item.device_name ?? 'the platform'}`}
-                title="Open the full condition">
-              <td>
-                <span className={`cls-pill ${alert ? 'alert' : 'alarm'}`}>
-                  {alert ? 'ALERT' : 'ALARM'}
-                </span>
-              </td>
-              <td><StatusChip status={item.severity ?? item.worst} /></td>
-              <td>
-                <span className="n">{what}</span>
-                {item.instance && !isUuid(item.instance) && (
-                  <span className="on-instance"> on {item.instance}</span>
-                )}
-              </td>
-              <td>
-                {item.device_id
-                  ? <Link to={`/devices/${item.device_id}`} onClick={(e) => e.stopPropagation()}>
-                      {item.device_name}
-                    </Link>
-                  : <span className="muted">platform</span>}
-              </td>
-              <td className="muted">{item.message || <span className="dash">&mdash;</span>}</td>
-              <td className="mid muted">{item.since ? relativeTime(item.since) : '—'}</td>
-              <td className="mid muted">{item.last_seen ? relativeTime(item.last_seen) : '—'}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </td>
-  );
-}
-
 /** The live panel (docs/40 s5.6): every cause and every alarm that stands
  *  on its own, in one list, worst first. A cause - an incident, or an alarm
  *  with conditions folded beneath it - is one row that opens to its rooms
@@ -617,7 +561,7 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
   const openAlarm = (id: string | null) => {
     if (id) void api.alarm(id).then(onOpen).catch(() => undefined);
   };
-  const span = alarmsOnly ? 7 : 8;
+  const span = alarmsOnly ? 9 : 10;
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
@@ -636,19 +580,23 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
               <th className="twist-col" aria-label="Expand" />
               <th>Cause or condition</th>
               <th>Where</th>
+              <th>Device</th>
               <th className="num">{alarmsOnly ? 'Alarms' : 'Conditions'}</th>
               {!alarmsOnly && <th className="num">Alarms</th>}
               <th className="num">Devices</th>
               <th className="mid">Worst</th>
               <th className="mid">Since</th>
+              <th className="mid">Last seen</th>
             </tr>
           </thead>
           <tbody>
             {items.map((i) => {
               const k = keyOf(i);
               const isCause = i.kind !== 'alarm';
-              // Every row opens: a cause to its rooms, an alarm to itself.
-              const isOpen = open.has(k);
+              // A cause opens to its rooms. A single alarm has nothing under
+              // it: its device and last report are on the row, and its name
+              // opens the full condition.
+              const isOpen = isCause && open.has(k);
               const name = boardName(i);
               const shown = alarmsOnly ? i.alarms : i.n;
               return (
@@ -657,32 +605,34 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                                  + (isOpen ? ' expanded' : '')
                                  + (isCause ? ' is-cause' : ' is-alone')}>
                     <td className="twist-col">
-                      <button className={`twist ${isOpen ? 'on' : ''}`}
-                              onClick={() => toggle(k)} aria-expanded={isOpen}
-                              aria-label={`${isOpen ? 'Hide' : 'Show'} `
-                                          + (isCause ? `the rooms under ${name}` : `the alarm ${name}`)}>
-                        <span aria-hidden>▸</span>
-                      </button>
+                      {isCause && (
+                        <button className={`twist ${isOpen ? 'on' : ''}`}
+                                onClick={() => toggle(k)} aria-expanded={isOpen}
+                                aria-label={`${isOpen ? 'Hide' : 'Show'} the rooms under ${name}`}>
+                          <span aria-hidden>▸</span>
+                        </button>
+                      )}
                     </td>
                     <td>
                       <button className="name-cell as-link"
-                              onClick={() => toggle(k)}
-                              title={isCause ? 'Show the rooms under it' : 'Show the alarm'}>
+                              onClick={() => (isCause ? toggle(k) : openAlarm(i.key))}
+                              title={isCause ? 'Show the rooms under it' : 'Open the full condition'}>
                         {boardNew(i, newAfter) && <span className="new-mark">NEW</span>}
                         <span className="n">{name}</span>
                       </button>
                       {i.kind === 'incident' && i.key && (
                         <Link className="cause-link" to={`/incidents/${i.key}`}>Incident</Link>
                       )}
-                      {/* No Device link: every row opens to its conditions, and
-                          each condition's Device column links the device. The
-                          incident's own page is the one place a row can reach
-                          that nothing under it does. */}
                     </td>
                     <td className="muted">
                       {isCause
                         ? `${i.rooms} room${i.rooms === 1 ? '' : 's'}`
                         : `${i.room_name ?? '—'} · ${i.site_code ?? ''}`}
+                    </td>
+                    <td>
+                      {i.kind !== 'incident' && i.device_id
+                        ? <Link to={`/devices/${i.device_id}`}>{i.device_name}</Link>
+                        : <span className="dash">—</span>}
                     </td>
                     {/* The same figures on every row: a single condition is one,
                         and one alarm or none. A word in a number column read as
@@ -692,17 +642,13 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                     <td className="num">{isCause ? i.devices.toLocaleString() : 1}</td>
                     <td className="mid"><StatusChip status={i.worst} /></td>
                     <td className="mid muted">{i.since ? relativeTime(i.since) : '—'}</td>
+                    <td className="mid muted">{i.last_seen ? relativeTime(i.last_seen) : '—'}</td>
                   </tr>
-                  {isOpen && isCause && (
+                  {isOpen && (
                     <tr className="sub-row">
                       <CauseRooms cause={{ key: i.key } as AlarmCause} categories={categories}
                                   scope={scope} alarmsOnly={alarmsOnly} facets={facets}
                                   span={span} refresh={refresh} onOpen={onOpen} />
-                    </tr>
-                  )}
-                  {isOpen && !isCause && (
-                    <tr className="sub-row">
-                      <AlarmItem item={i} span={span} onOpen={() => openAlarm(i.key)} />
                     </tr>
                   )}
                 </Fragment>
