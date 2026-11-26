@@ -333,3 +333,26 @@ def test_a_cleared_root_does_not_set_how_bad_its_row_reads():
     s = _BoardSession([])
     asyncio.run(svc.alarm_board(s, categories=["it_equipment"]))
     assert "CASE WHEN r.state <> 'CLEARED'" in s.sql
+
+
+# --- one condition noticed twice is one condition ----------------------------------
+
+def test_a_restatement_is_folded_under_the_same_type_on_the_same_device():
+    from app.core.alert_taxonomy import restatement_sql
+    sql = restatement_sql("a")
+    assert "a.is_symptom" in sql
+    assert "rs.device_id = a.device_id" in sql and "rs.alarm_type = a.alarm_type" in sql
+
+
+def test_counters_panels_and_lists_leave_restatements_out():
+    """Every tripped chiller read as two: its polled point and its trap."""
+    import inspect
+
+    from app.repositories import alarms as arepo
+    marker = "rs.alarm_type = a.alarm_type"
+    assert marker in sites._ALARM_CTE
+    for fn in ("alarms_by_room", "alarm_board", "alarm_causes",
+               "unlocated_alarms_by_category", "alarm_trend"):
+        src = inspect.getsource(getattr(estate, fn))
+        assert marker in src or "restatement_sql" in src, fn
+    assert "restatement_sql" in inspect.getsource(arepo.list_alarms)

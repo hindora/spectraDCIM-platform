@@ -299,6 +299,18 @@ def board_key_sql(alias: str = "a") -> str:
             f"THEN {alias}.incident_id ELSE {alias}.id END)")
 
 
+def restatement_sql(alias: str = "a") -> str:
+    """A condition folded under another alarm of the SAME TYPE on the SAME
+    DEVICE: one condition noticed twice - the chiller's trap beside its polled
+    point - kept as evidence of how it was noticed, never counted or listed
+    as a second condition (2026-11-26: every tripped chiller read as two).
+    The alias of the inner alarm is fixed (`rs`) so the text can be pasted
+    into f-strings and plain strings alike."""
+    return (f"({alias}.is_symptom AND EXISTS (SELECT 1 FROM alarm rs "
+            f"WHERE rs.id = {alias}.root_cause_alarm_id "
+            f"AND rs.device_id = {alias}.device_id AND rs.alarm_type = {alias}.alarm_type))")
+
+
 def under_cause_sql(alias: str = "a") -> str:
     """The predicate, on an alarm row. One definition for every counter and
     filter: two that disagreed would make a panel total differ from the

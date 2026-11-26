@@ -29,6 +29,7 @@ from app.core.alert_taxonomy import (
     UNDER_CAUSE,
     board_key_sql,
     cause_key_sql,
+    restatement_sql,
     under_cause_sql,
 )
 from app.core.psu import psu_label
@@ -2365,6 +2366,10 @@ async def alarms_by_room(session: AsyncSession, *,
             -- says how much of each room's figure is answered by answering
             -- a cause elsewhere.
             WHERE {_state_clause(lifecycle)}a.shelved_reason IS NULL
+              AND NOT (a.is_symptom AND EXISTS (
+                     SELECT 1 FROM alarm rs WHERE rs.id = a.root_cause_alarm_id
+                        AND rs.device_id = a.device_id
+                        AND rs.alarm_type = a.alarm_type))
               {_facet_clauses(severities, detections, params, device_types,
                               response_classes, states, standings, alarm_types,
                               causes)}
@@ -2463,6 +2468,10 @@ async def alarm_causes(session: AsyncSession, *,
             FROM alarm a
             JOIN dev ON dev.device_id = a.device_id
             WHERE a.state <> 'CLEARED' AND a.shelved_reason IS NULL
+              AND NOT (a.is_symptom AND EXISTS (
+                     SELECT 1 FROM alarm rs WHERE rs.id = a.root_cause_alarm_id
+                        AND rs.device_id = a.device_id
+                        AND rs.alarm_type = a.alarm_type))
               AND a.category = ANY(:categories)
               AND dev.room_id IS NOT NULL
               AND {under_cause_sql('a')}
@@ -2557,6 +2566,10 @@ async def alarm_board(session: AsyncSession, *,
             FROM alarm a
             JOIN dev ON dev.device_id = a.device_id
             WHERE a.state <> 'CLEARED' AND a.shelved_reason IS NULL
+              AND NOT (a.is_symptom AND EXISTS (
+                     SELECT 1 FROM alarm rs WHERE rs.id = a.root_cause_alarm_id
+                        AND rs.device_id = a.device_id
+                        AND rs.alarm_type = a.alarm_type))
               AND a.category = ANY(:categories)
               AND dev.room_id IS NOT NULL
               {_facet_clauses(severities, detections, params, device_types,
@@ -2675,7 +2688,7 @@ async def alarm_trend(session: AsyncSession, *,
     """
     if bucket not in TREND_BUCKETS:
         raise ValueError(f"unknown bucket: {bucket}")
-    where = ["a.shelved_reason IS NULL",
+    where = ["a.shelved_reason IS NULL", "NOT " + restatement_sql("a"),
              "a.category = ANY(:categories)",
              "a.first_seen >= :since",
              "dev.room_id IS NOT NULL"]
@@ -2736,6 +2749,10 @@ async def unlocated_alarms_by_category(session: AsyncSession, *,
             FROM alarm a
             LEFT JOIN dev ON dev.device_id = a.device_id
             WHERE {_state_clause(lifecycle)}a.shelved_reason IS NULL
+              AND NOT (a.is_symptom AND EXISTS (
+                     SELECT 1 FROM alarm rs WHERE rs.id = a.root_cause_alarm_id
+                        AND rs.device_id = a.device_id
+                        AND rs.alarm_type = a.alarm_type))
               {_facet_clauses(severities, detections, params, device_types,
                               response_classes, states, standings, alarm_types,
                               causes)}

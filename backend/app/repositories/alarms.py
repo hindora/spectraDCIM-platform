@@ -16,7 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.alarms.rule_edit import rules_that_can_fire
 from app.core import alert_taxonomy
-from app.core.alert_taxonomy import RELATIONS, UNDER_CAUSE, board_key_sql, under_cause_sql
+from app.core.alert_taxonomy import (
+    RELATIONS,
+    UNDER_CAUSE,
+    board_key_sql,
+    restatement_sql,
+    under_cause_sql,
+)
 
 # ------------------------------------------------------------------- rules
 
@@ -675,6 +681,10 @@ async def list_alarms(session: AsyncSession, *, states: list[str] | None = None,
         # Roots only by default. An alarm list showing 21 rows for one OOB
         # switch failure is the reason operators stop looking at alarm lists.
         where.append("NOT a.is_symptom")
+    else:
+        # Consequences in, restatements out: the same condition noticed by a
+        # trap and by the poll is one row (alert_taxonomy.restatement_sql).
+        where.append("NOT " + restatement_sql("a"))
     if not include_shelved:
         # Planned work, held out of "what is wrong right now". Still queryable -
         # the window's own page lists what it shelved, which is how the

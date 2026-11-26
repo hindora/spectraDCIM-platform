@@ -121,6 +121,10 @@ _ALARM_CTE = f"""
         JOIN dev ON dev.device_id = a.device_id
         WHERE a.state <> 'CLEARED'
               AND a.shelved_reason IS NULL
+              AND NOT (a.is_symptom AND EXISTS (
+                     SELECT 1 FROM alarm rs WHERE rs.id = a.root_cause_alarm_id
+                        AND rs.device_id = a.device_id
+                        AND rs.alarm_type = a.alarm_type))
     )
 """
 
@@ -410,6 +414,10 @@ async def fleet_alert_totals(session: AsyncSession) -> dict[str, Any]:
             JOIN dev ON dev.device_id = a.device_id
             WHERE a.state <> 'CLEARED'
               AND a.shelved_reason IS NULL
+              AND NOT (a.is_symptom AND EXISTS (
+                     SELECT 1 FROM alarm rs WHERE rs.id = a.root_cause_alarm_id
+                        AND rs.device_id = a.device_id
+                        AND rs.alarm_type = a.alarm_type))
               AND dev.datacenter_id IS NOT NULL
         )
         SELECT {_ALL_CATEGORY_COLUMNS},
@@ -444,6 +452,10 @@ async def platform_conditions(session: AsyncSession) -> list[dict[str, Any]]:
         LEFT JOIN dev ON dev.device_id = a.device_id
         WHERE a.state <> 'CLEARED'
               AND a.shelved_reason IS NULL
+              AND NOT (a.is_symptom AND EXISTS (
+                     SELECT 1 FROM alarm rs WHERE rs.id = a.root_cause_alarm_id
+                        AND rs.device_id = a.device_id
+                        AND rs.alarm_type = a.alarm_type))
           AND dev.datacenter_id IS NULL
         ORDER BY CASE a.severity
                      WHEN 'CRITICAL' THEN 0 WHEN 'MAJOR' THEN 1
