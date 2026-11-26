@@ -240,6 +240,13 @@ CAUSE choice. The Live tab of every alarm panel is one list, worst first:
   arrive it is the chiller; it becomes the incident later. The counters do
   not move at the switch: it is one row either way. The incident rail and
   the incident pages are unchanged and show it from the moment it opens.
+- Once a cascade, always an incident on the panel, until it resolves. The
+  common alarm clears when fewer than three devices are still affected, and
+  the lead passes to the last open member; neither ends the row. The panel
+  groups every condition by the counters' key (`board_key_sql`), so an
+  incident's lead is inside its row at every stage. Operator's call, same
+  day, after the network room's last two hot CPUs were listed one by one
+  while their incident was still open.
 - History keeps the room table: a cleared condition has no live cause.
 - The counters and cells print the length of this list (operator's call,
   same day: IT read 0 during the plant failure while its panel listed the

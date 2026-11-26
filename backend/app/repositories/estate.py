@@ -27,6 +27,7 @@ from app.core.alert_taxonomy import (
     DETECTIONS,
     RELATIONS,
     UNDER_CAUSE,
+    board_key_sql,
     cause_key_sql,
     under_cause_sql,
 )
@@ -2512,21 +2513,25 @@ async def alarm_board(session: AsyncSession, *,
     """The live alarm panel, one page: every cause and every alarm that
     stands on its own, in one list, worst first (docs/40 s5.6).
 
-    A CAUSE row is everything open under one cause - an open incident, or
-    the alarm a fold sits beneath - counted, and opened to its rooms
-    elsewhere. An incident is named as one only once it is a cascade (its
-    common alarm is up); until then its row is its root alarm, so a chiller
-    that has just tripped reads as the chiller, not yet as an incident.
-    An ALARM row is one condition under no cause. Two kinds of
-    alarm are not rows of their own because a cause row already says them:
-    an incident's lead, and an alarm with conditions folded beneath it. Each
-    is left out only when its cause row is in THIS list - a power incident's
-    lead stays on a cooling panel's list when none of its consequences are
-    cooling, or the incident would be on no list at all.
+    Every condition is grouped by the row that says it (`board_key_sql`):
+    its incident, the alarm a fold sits beneath, or itself. A group said by
+    something other than its own one alarm is a CAUSE row; the rest are
+    ALARM rows. The counters count the same keys, so a counter is always the
+    length of this list.
 
-    Located conditions only, like the panel's other rows. One query, paged
-    in the database over a total order, so a page is stable between fetches
-    at any estate size; `total` rides on every row.
+    An incident's lead is in its incident's group at every stage: while the
+    common alarm is up, after it clears as the last few devices recover, and
+    when all that is left is one hot firewall. The incident lasts on the
+    panel until its last consequence clears (all-chillers, 2026-11-26: the
+    network room's last two CPUs were listed one by one).
+
+    An incident is NAMED as one once it has been a cascade - its common
+    alarm has been raised, now or earlier (three devices or more, the flood
+    point). Before that its row is its root alarm, so a chiller that has
+    just tripped reads as the chiller.
+
+    Located conditions only. One query, paged in the database over a total
+    order, so a page is stable between fetches; `total` rides on every row.
     """
     params: dict[str, Any] = {"categories": categories, "limit": limit, "offset": offset}
     scope = ""
@@ -2545,8 +2550,8 @@ async def alarm_board(session: AsyncSession, *,
         base AS (
             SELECT a.id, a.alarm_type, a.severity::text AS severity, a.response_class,
                    a.first_seen, a.state::text AS state, a.message, a.instance,
-                   a.device_id, a.incident_id, dev.room_id, dev.datacenter_id,
-                   {cause_key_sql('a')} AS cause, {under_cause_sql('a')} AS uc
+                   a.device_id, dev.room_id, dev.datacenter_id,
+                   {board_key_sql('a')} AS bkey
             FROM alarm a
             JOIN dev ON dev.device_id = a.device_id
             WHERE a.state <> 'CLEARED' AND a.shelved_reason IS NULL
@@ -2556,19 +2561,21 @@ async def alarm_board(session: AsyncSession, *,
                               response_classes, states, None, alarm_types)}
               {scope}
         ),
-        causes AS (
-            SELECT cause AS key, count(*) AS n,
+        grp AS (
+            SELECT bkey AS key, count(*) AS n,
                    count(*) FILTER (WHERE response_class = '{ALARM}') AS alarms,
                    count(DISTINCT room_id) AS rooms, count(DISTINCT device_id) AS devices,
-                   min({_rank('severity')}) AS worst_rank, min(first_seen) AS first_seen
-            FROM base WHERE uc
-            GROUP BY cause
+                   min({_rank('severity')}) AS worst_rank, min(first_seen) AS first_seen,
+                   -- Said by something other than its one alarm: a cause.
+                   bool_or(bkey <> id) AS is_cause
+            FROM base
+            GROUP BY bkey
         ),
         board AS (
-            SELECT 'cause'::text AS row_kind, c.key, c.n, c.alarms, c.rooms, c.devices,
-                   LEAST(c.worst_rank, {_rank('r.severity::text')}) AS worst_rank,
+            SELECT 'cause'::text AS row_kind, g.key, g.n, g.alarms, g.rooms, g.devices,
+                   LEAST(g.worst_rank, {_rank('r.severity::text')}) AS worst_rank,
                    COALESCE(CASE WHEN e.on THEN i.opened_at END, r.first_seen,
-                            i.opened_at, c.first_seen) AS since,
+                            i.opened_at, g.first_seen) AS since,
                    COALESCE(e.on, false) AS is_incident,
                    CASE WHEN e.on THEN i.title END AS title,
                    r.alarm_type AS alarm_type, r.severity::text AS severity,
@@ -2578,20 +2585,19 @@ async def alarm_board(session: AsyncSession, *,
                    NULL::text AS response_class,
                    COALESCE(CASE WHEN e.on THEN i.title END,
                             rd.name || ' ' || r.alarm_type, i.title, '') AS label
-            FROM causes c
-            LEFT JOIN anomaly_incident i ON i.id = c.key
-            -- An incident is shown as one once it is a cascade: its common
-            -- alarm is up (three devices or more, the flood point). Before
-            -- that the row is its root alarm - the chiller that tripped,
-            -- with what has followed it so far.
+            FROM grp g
+            LEFT JOIN anomaly_incident i ON i.id = g.key
+            -- Named an incident once it has been a cascade: its common alarm
+            -- raised, open or since cleared (a cleared row keeps its
+            -- incident_id). Before that the row is its root alarm.
             LEFT JOIN LATERAL (
                 SELECT true AS on FROM alarm x
                  WHERE x.incident_id = i.id AND x.alarm_type = 'cascade_incident'
-                   AND x.state <> 'CLEARED'
                  LIMIT 1) e ON i.id IS NOT NULL
-            LEFT JOIN alarm r            ON r.id = CASE WHEN i.id IS NULL THEN c.key
+            LEFT JOIN alarm r            ON r.id = CASE WHEN i.id IS NULL THEN g.key
                                                         ELSE i.root_alarm_id END
             LEFT JOIN device rd          ON rd.id = r.device_id
+            WHERE g.is_cause
             UNION ALL
             SELECT 'alarm', b.id, 1, (b.response_class = '{ALARM}')::int, 1, 1,
                    {_rank('b.severity')}, b.first_seen, false, NULL,
@@ -2599,13 +2605,12 @@ async def alarm_board(session: AsyncSession, *,
                    rm.id::text, rm.name, dc.code,
                    b.state, b.message, b.instance, b.response_class,
                    d.name || ' ' || b.alarm_type || ' ' || rm.name || ' ' || dc.code
-            FROM base b
+            FROM grp g
+            JOIN base b        ON b.id = g.key
             JOIN device d      ON d.id = b.device_id
             JOIN room rm       ON rm.id = b.room_id
             JOIN datacenter dc ON dc.id = b.datacenter_id
-            WHERE NOT b.uc
-              AND NOT EXISTS (SELECT 1 FROM causes c
-                               WHERE c.key = b.id OR c.key = b.incident_id)
+            WHERE NOT g.is_cause
         )
         SELECT *, count(*) OVER () AS total
         FROM board

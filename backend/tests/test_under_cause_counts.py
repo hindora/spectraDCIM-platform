@@ -255,8 +255,12 @@ def test_a_cause_is_said_once():
     s = _BoardSession([])
     out = asyncio.run(svc.alarm_board(s, categories=["cooling"]))
     assert out == {"items": [], "total": 0, "limit": 25, "offset": 0}
-    assert "WHERE c.key = b.id OR c.key = b.incident_id" in s.sql
-    assert "WHERE NOT b.uc" in s.sql and "dev.room_id IS NOT NULL" in s.sql
+    # Grouped by the row that says each condition - the counters' key.
+    from app.core.alert_taxonomy import board_key_sql
+    assert f"{board_key_sql('a')} AS bkey" in s.sql
+    assert "bool_or(bkey <> id) AS is_cause" in s.sql
+    assert "WHERE g.is_cause" in s.sql and "WHERE NOT g.is_cause" in s.sql
+    assert "dev.room_id IS NOT NULL" in s.sql
 
 
 # --- counters count the rows their panel lists ------------------------------------
@@ -302,6 +306,9 @@ def test_an_incident_is_shown_as_one_only_once_it_is_a_cascade():
     s = _BoardSession([])
     asyncio.run(svc.alarm_board(s, categories=["cooling"]))
     assert "x.alarm_type = 'cascade_incident'" in s.sql
+    # Once a cascade, always named one: the common alarm may have cleared.
+    lateral = s.sql[s.sql.index("LEFT JOIN LATERAL"):s.sql.index(") e ON")]
+    assert "x.state" not in lateral
     assert "COALESCE(e.on, false) AS is_incident" in s.sql
     assert "CASE WHEN e.on THEN i.title END AS title" in s.sql
     # Before then the row is named by the incident's root alarm.
