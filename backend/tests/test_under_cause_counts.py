@@ -242,6 +242,10 @@ def test_the_board_lists_causes_and_alarms_worst_first_and_pages_in_the_database
                                       limit=25, offset=50, standings=["x"], causes=["y"]))
     assert [i["kind"] for i in out["items"]] == ["incident", "unknown", "alarm"]
     assert out["items"][0]["worst"] == "CRITICAL" and out["items"][2]["room_name"] == "UPS Room"
+    # A row has a class of its own: an alarm if anything beneath it needs a
+    # response, an alert when all of it is informational.
+    assert [i["class"] for i in out["items"]][:2] == ["alarm", "alert"]
+    assert out["items"][0]["machines"] == []
     assert out["total"] == 3 and out["offset"] == 50
     assert s.params["limit"] == 25 and s.params["offset"] == 50 and s.params["q"] == "%ups%"
     assert "ORDER BY worst_rank, (row_kind <> 'cause')" in s.sql

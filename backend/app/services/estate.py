@@ -1950,6 +1950,12 @@ async def alarm_board(session: AsyncSession, *, categories: list[str],
             "site_code": r["site_code"], "state": r["state"],
             "message": r["message"], "instance": r["instance"],
             "response_class": r["response_class"],
+            # The ROW's class and severity - the UI alarm's, derived from what
+            # is open beneath it (ISA-18.2: the summary shows each alarm's
+            # priority). An alarm if anything under it needs a response; an
+            # alert only when all of it is informational. `worst` is its
+            # severity: the worst open member, or the open root's.
+            "class": "alarm" if int(r["alarms"]) > 0 else "alert",
             "since": r["since"], "last_seen": r.get("last_seen"),
             "n": int(r["n"]), "alarms": int(r["alarms"]),
             "rooms": int(r["rooms"]), "devices": int(r["devices"]),

@@ -4214,12 +4214,16 @@ export interface AlarmBoardItem {
   peer_device_id?: string | null;
   peer_device_name?: string | null;
   peer_instance?: string | null;
+  /** The row's own class: an alarm if anything open beneath it needs a
+   *  response, an alert only when all of it is informational. */
+  class: ResponseClass;
   /** Kind `incident`: the machines that failed, the anchor first. */
   machines?: { id: string; name: string }[];
   n: number;
   alarms: number;
   rooms: number;
   devices: number;
+  /** The row's severity: its worst open member, or its open root's. */
   worst: string;
 }
 export interface AlarmBoard { items: AlarmBoardItem[]; total: number; limit: number; offset: number }

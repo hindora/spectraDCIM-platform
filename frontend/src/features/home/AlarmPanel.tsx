@@ -488,6 +488,11 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
         <table className="estate-table board-table">
           <thead>
             <tr>
+              {/* The row's own class and severity, first, as on the list a
+                  row opens to: what kind of thing, and how urgent. An alarms
+                  panel holds one class, so it has no column for it. */}
+              {!alarmsOnly && <th>Class</th>}
+              <th>Severity</th>
               <th>Cause or condition</th>
               <th>Site</th>
               <th>Where</th>
@@ -515,6 +520,14 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
               return (
                   <tr key={k} className={(i.worst === 'CRITICAL' ? 'lead-critical' : 'lead-warn')
                                  + (isCause ? ' is-cause' : ' is-alone')}>
+                    {!alarmsOnly && (
+                      <td>
+                        <span className={`cls-pill ${i.class === 'alert' ? 'alert' : 'alarm'}`}>
+                          {i.class === 'alert' ? 'ALERT' : 'ALARM'}
+                        </span>
+                      </td>
+                    )}
+                    <td><StatusChip status={i.worst} /></td>
                     <td>
                       {isIncident ? (
                         <>
