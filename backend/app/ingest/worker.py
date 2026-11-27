@@ -704,6 +704,18 @@ class IngestWorker:
         try:
             async with unit_of_work() as session:
                 moved = await maintenance_service.run_due_transitions(session)
+                # An operator's shelf ends on the same clock (0137): the alarm
+                # returns to the console without anybody remembering it.
+                back = await repo_alarms.expire_operator_shelves(session)
+                for a in back:
+                    await repo_alarms.record_history(
+                        session, alarm_id=a["id"], device_id=a["device_id"],
+                        action="unshelved", severity=a["severity"], actor="system",
+                        detail={"reason": "its time was up"})
+                await repo_alarms.refresh_device_alarm_state(
+                    session, sorted({a["device_id"] for a in back if a["device_id"]}))
+            if back:
+                log.info("operator shelves expired", alarms=len(back))
             if moved["activated"] or moved["completed"]:
                 log.info("maintenance windows advanced", **moved)
         except Exception as exc:

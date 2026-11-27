@@ -1213,3 +1213,9 @@ button.ind:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px
 /* The live board (docs/40 s5.6): a cause row is the one with something
    under it; an independent alarm reads a shade quieter on its count. */
 .board-table tr.is-alone .name-cell .n { font-weight: 500; }
+
+/* Operator-shelved alarms, under the live board: closed until asked for. */
+.shelved-list { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+.shelved-list > summary { cursor: pointer; font-size: 0.82rem; color: var(--text); }
+.shelved-list > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.shelved-list[open] > summary { margin-bottom: 8px; }

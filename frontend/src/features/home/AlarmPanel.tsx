@@ -611,6 +611,61 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
   );
 }
 
+/** What operators have shelved, under the live list.
+ *
+ *  A shelved alarm is real and still true; it is off the console because
+ *  somebody said it cannot be acted on yet. ISA-18.2 lets that happen only
+ *  if the alarm stays listed somewhere with who shelved it, why, and when
+ *  it returns - otherwise shelving is a way to lose an alarm. Closed by
+ *  default: it is a list to check at handover, not one to triage from. */
+function ShelvedList({ onOpen }: { onOpen: (a: Alarm) => void }) {
+  const { data } = useQuery({
+    queryKey: ['alarms', 'shelved'],
+    queryFn: api.shelvedAlarms,
+    refetchInterval: 30_000,
+  });
+  const items = data?.items ?? [];
+  if (!items.length) return null;
+  return (
+    <details className="shelved-list">
+      <summary>
+        {items.length} shelved by an operator
+        <span className="muted"> · off the console until the time shown, still true</span>
+      </summary>
+      <div className="estate-scroll">
+        <table className="estate-table">
+          <thead>
+            <tr>
+              <th>Severity</th><th>Condition</th><th>Site</th>
+              <th>Returns</th><th>Shelved by</th><th>Reason</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((a) => (
+              <tr key={a.id}>
+                <td><StatusChip status={a.severity} /></td>
+                <td>
+                  <button className="name-cell as-link" onClick={() => onOpen(a)}
+                          title="Open the full condition">
+                    <span className="n">{a.device_name ?? 'Platform'}: {humanise(a.alarm_type)}</span>
+                  </button>
+                </td>
+                <td className="muted">{a.datacenter_code ?? '—'}</td>
+                <td className="muted">
+                  {a.shelved_until ? new Date(a.shelved_until).toLocaleString([], {
+                    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}
+                </td>
+                <td className="muted">{a.shelved_by ?? '—'}</td>
+                <td className="muted">{a.shelve_note ?? '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
 type SortKey = 'room' | 'site' | 'qty' | 'alerts' | 'devices';
 
 
@@ -1315,6 +1370,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
                         facets={facets} search={search} refresh={refresh}
                         newAfter={newAfter} onOpen={setOpenAlarm} />
           )}
+          {board && <ShelvedList onOpen={setOpenAlarm} />}
 
           {sorted.length > 0 && !board && (
             <div className="estate-scroll">

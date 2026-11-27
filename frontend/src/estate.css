@@ -828,6 +828,10 @@ details.ad-record > summary h4 { display: flex; align-items: center; gap: 8px; }
 details.ad-record > summary h4::after { content: 'show'; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--accent); }
 details.ad-record[open] > summary h4::after { content: 'hide'; }
 details.ad-record > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ad-guide { display: grid; grid-template-columns: 130px 1fr; gap: 6px 14px; margin: 0; }
+.ad-guide dt { color: var(--text-muted); font-size: 12px; padding-top: 1px; }
+.ad-guide dd { margin: 0; line-height: 1.45; max-width: 68ch; }
+.ad-ack select { height: 28px; }
 .ad-more { position: relative; margin-left: auto; }
 .ad-more > summary { list-style: none; cursor: pointer; color: var(--text-muted); font-size: 12px; padding: 4px 6px; }
 .ad-more > summary::-webkit-details-marker { display: none; }

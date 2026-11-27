@@ -196,6 +196,9 @@ async def unshelve(session: AsyncSession, window_id: str) -> list[str]:
                    WHEN (SELECT d.lifecycle::text FROM device d
                           WHERE d.id = a.device_id) = ANY(:shelved_states)
                    THEN :not_comm
+                   -- An operator's shelf the window took over, still running
+                   -- when the window ends, is the operator's again (0137).
+                   WHEN a.shelved_until > now() THEN 'operator'
                END
          WHERE a.shelved_by_window = CAST(:wid AS uuid)
            AND a.state <> 'CLEARED'

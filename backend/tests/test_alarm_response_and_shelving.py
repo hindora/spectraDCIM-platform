@@ -1,0 +1,87 @@
+"""ISA-18.2 alarm response guidance, and the operator's shelf (migration 0137)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from app.core import alert_taxonomy as tax
+from app.core import response_guide as guide
+from app.repositories import alarms as repo
+
+BACKEND = Path(__file__).resolve().parents[1]
+
+
+def test_every_named_condition_has_guidance_written_for_it():
+    """A new alarm type without a consequence and an action is an alarm an
+    operator is shown and not told what to do about."""
+    missing = sorted(k for k in tax.BY_ALARM_TYPE if k not in guide.GUIDE)
+    assert not missing, missing
+    for key, (consequence, action, minutes) in guide.GUIDE.items():
+        assert len(consequence) > 15 and len(action) > 10, key
+        assert minutes is None or 0 <= minutes <= 24 * 60, key
+
+
+def test_guidance_says_whether_anybody_reviewed_it():
+    g = guide.guide_for("chiller_high_pressure", "cooling")
+    assert g["specific"] and g["respond_within_min"] == 5
+    # Nothing is signed off: the detail must label all of it a draft.
+    assert frozenset() == guide.REVIEWED and g["reviewed"] is False
+    # A condition with no entry falls back to its category, and says so.
+    other = guide.guide_for("plant_unit_stopped", "cooling")
+    assert other and other["specific"] is False
+    assert "cooling" in other["consequence"].lower()
+    assert guide.guide_for(None) is None
+
+
+class _Session:
+    def __init__(self, row=None):
+        self.row, self.sql, self.params = row, "", {}
+
+    async def execute(self, stmt, params=None):
+        self.sql, self.params = str(stmt), params or {}
+        return self
+
+    def mappings(self):
+        return self
+
+    def first(self):
+        return self.row
+
+    def all(self):
+        return [self.row] if self.row else []
+
+
+def test_a_shelf_is_time_limited_attributed_and_only_on_an_open_unshelved_alarm():
+    s = _Session({"id": "a", "device_id": "d"})
+    asyncio.run(repo.shelve_alarm(s, "a", "sam", 60, "waiting for the fan"))
+    assert "state <> 'CLEARED'" in s.sql and "shelved_reason IS NULL" in s.sql
+    assert "shelved_until = now() + make_interval(mins => :minutes)" in s.sql
+    assert s.params["reason"] == repo.SHELVE_REASON_OPERATOR == "operator"
+    assert s.params["actor"] == "sam" and s.params["note"] == "waiting for the fan"
+    assert repo.MAX_SHELVE_MINUTES == 24 * 60
+
+
+def test_only_an_operators_shelf_is_lifted_or_expires():
+    """A maintenance window's shelf and a commissioning shelf are not an
+    operator's to lift, and must not time out on this clock."""
+    s = _Session()
+    assert asyncio.run(repo.unshelve_alarm(s, "a")) is None
+    assert "shelved_reason = :reason" in s.sql and s.params["reason"] == "operator"
+    asyncio.run(repo.expire_operator_shelves(s))
+    assert "shelved_reason = :reason AND shelved_until <= now()" in s.sql
+    asyncio.run(repo.operator_shelved(s))
+    assert "a.shelved_reason = :reason AND a.state <> 'CLEARED'" in s.sql
+
+
+def test_the_migration_and_the_code_agree_and_the_worker_returns_shelves():
+    migration = (BACKEND / "alembic" / "versions"
+                 / "0137_an_operator_can_shelve_an_alarm.py").read_text(encoding="utf-8")
+    for reason in repo.SHELVE_REASONS:
+        assert f'"{reason}"' in migration
+    assert 'type_="check"' in migration
+    worker = (BACKEND / "app" / "ingest" / "worker.py").read_text(encoding="utf-8")
+    assert "expire_operator_shelves" in worker
+    # A window that took over an operator's shelf hands it back when it ends.
+    maint = (BACKEND / "app" / "repositories" / "maintenance.py").read_text(encoding="utf-8")
+    assert "WHEN a.shelved_until > now() THEN 'operator'" in maint

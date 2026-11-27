@@ -104,6 +104,7 @@ def explain(alarm: dict[str, Any], policy: dict[str, Any], *,
 #: so a reason added to the database without being added here degrades to a
 #: less specific sentence rather than to a KeyError.
 _SHELVE_REASONS = {
+    "operator": "an operator has shelved it",
     "maintenance_window": "it is shelved by a maintenance window",
     "not_commissioned": ("it is shelved: the device is installed but not yet "
                          "accepted into service"),

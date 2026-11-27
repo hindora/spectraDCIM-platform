@@ -1825,6 +1825,23 @@ export interface Alarm {
   shelved_by_window?: string | null;
   shelved_window_title?: string | null;
   shelved_reason?: string | null;
+  /** An operator's shelf: when it ends, who set it, and why. */
+  shelved_until?: string | null;
+  shelved_by?: string | null;
+  shelve_note?: string | null;
+  /** What to do about it (GET /alarms/{id} only). */
+  response?: AlarmResponse | null;
+}
+
+/** ISA-18.2 alarm response: what it costs to ignore, what to do, how long
+ *  there is. `reviewed` false means draft text nobody at a site has checked;
+ *  `specific` false means it was written for the category, not the condition. */
+export interface AlarmResponse {
+  consequence: string;
+  action: string;
+  respond_within_min: number | null;
+  specific: boolean;
+  reviewed: boolean;
 }
 
 /** One line of an alarm's record (alarm_history). */
@@ -5705,6 +5722,16 @@ export const api = {
 
   clearAlarm: (id: string) =>
     request<{ ok: boolean }>(`/alarms/${id}/clear`, { method: 'POST', body: '{}' }),
+
+  /** Shelve for a stated time with a reason; it returns on its own. */
+  shelveAlarm: (id: string, minutes: number, note: string) =>
+    request<{ ok: boolean; shelved_until: string }>(`/alarms/${id}/shelve`, {
+      method: 'POST', body: JSON.stringify({ minutes, note }),
+    }),
+  unshelveAlarm: (id: string) =>
+    request<{ ok: boolean }>(`/alarms/${id}/unshelve`, { method: 'POST', body: '{}' }),
+  /** Every open alarm an operator has shelved, soonest to return first. */
+  shelvedAlarms: () => request<{ items: Alarm[]; total: number }>('/alarms/shelved'),
 
   events: (params: Record<string, string | undefined> = {}) => {
     const q = new URLSearchParams();

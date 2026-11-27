@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.alarms import correlation, link_correlation, rule_edit
 from app.alarms.service import bump_rules_version
-from app.core import audit
+from app.core import audit, response_guide
 from app.core.alert_taxonomy import CATEGORIES, DETECTIONS, RELATIONS, RESPONSE_CLASSES
 from app.core.config import get_settings
 from app.core.security import Principal, current_principal, require_role
@@ -29,6 +29,13 @@ router = APIRouter(tags=["alarms"])
 
 class AckRequest(BaseModel):
     note: str | None = Field(None, max_length=1000)
+
+
+class ShelveRequest(BaseModel):
+    #: How long, in minutes. Bounded: a shelf with no end is a deleted alarm.
+    minutes: int = Field(..., ge=5, le=repo.MAX_SHELVE_MINUTES)
+    #: Why. Required - the next shift reads this instead of the alarm.
+    note: str = Field(..., min_length=3, max_length=1000)
 
 
 @router.get("/alarms", summary="List alarms (roots only by default)")
@@ -138,6 +145,15 @@ async def alarm_summary(
     return await repo.summary(session)
 
 
+@router.get("/alarms/shelved", summary="Open alarms an operator has shelved")
+async def shelved_alarms(
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(current_principal),
+) -> dict[str, Any]:
+    rows = await repo.operator_shelved(session)
+    return jsonable_encoder({"items": rows, "total": len(rows)})
+
+
 @router.get("/alarms/{alarm_id}", summary="One alarm")
 async def get_alarm(
     alarm_id: str,
@@ -147,6 +163,9 @@ async def get_alarm(
     alarm = await repo.get_alarm(session, alarm_id)
     if alarm is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "alarm not found")
+    # What to do about it (ISA-18.2 alarm response): consequence, action and
+    # the time available. Draft text until a site reviews it - see the module.
+    alarm["response"] = response_guide.guide_for(alarm["alarm_type"], alarm.get("category"))
     return alarm
 
 
@@ -198,6 +217,66 @@ async def acknowledge(
                        after={"state": "ACKNOWLEDGED", "note": body.note})
     await session.commit()
     return {"ok": True, "alarm_id": alarm_id, "acknowledged_by": principal.username}
+
+
+@router.post("/alarms/{alarm_id}/shelve",
+             summary="Shelve an alarm for a stated time, with a reason")
+async def shelve(
+    alarm_id: str,
+    body: ShelveRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require_role("operator")),
+) -> dict[str, Any]:
+    row = await repo.shelve_alarm(session, alarm_id, principal.username,
+                                  body.minutes, body.note.strip())
+    if row is None:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "alarm is cleared, or already shelved")
+    await repo.record_history(session, alarm_id=row["id"], device_id=row["device_id"],
+                              action="shelved", severity=row["severity"],
+                              actor=principal.username,
+                              detail={"note": body.note.strip(), "minutes": body.minutes,
+                                      "until": row["shelved_until"].isoformat()})
+    # A shelved alarm does not colour its device, like every other shelf.
+    if row["device_id"]:
+        await repo.refresh_device_alarm_state(session, [row["device_id"]])
+    ip, agent = audit.client_of(request)
+    await audit.record(session, actor=audit.actor_of(principal),
+                       action="alarm.shelve", target_type="alarm",
+                       target_id=alarm_id, ip=ip, user_agent=agent,
+                       before={"severity": row["severity"]},
+                       after={"minutes": body.minutes, "note": body.note.strip(),
+                              "until": row["shelved_until"].isoformat()})
+    await session.commit()
+    return jsonable_encoder({"ok": True, "alarm_id": alarm_id,
+                             "shelved_until": row["shelved_until"]})
+
+
+@router.post("/alarms/{alarm_id}/unshelve", summary="Return a shelved alarm to the console")
+async def unshelve(
+    alarm_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require_role("operator")),
+) -> dict[str, Any]:
+    row = await repo.unshelve_alarm(session, alarm_id)
+    if row is None:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "alarm is not shelved by an operator")
+    await repo.record_history(session, alarm_id=row["id"], device_id=row["device_id"],
+                              action="unshelved", severity=row["severity"],
+                              actor=principal.username)
+    if row["device_id"]:
+        await repo.refresh_device_alarm_state(session, [row["device_id"]])
+    ip, agent = audit.client_of(request)
+    await audit.record(session, actor=audit.actor_of(principal),
+                       action="alarm.unshelve", target_type="alarm",
+                       target_id=alarm_id, ip=ip, user_agent=agent,
+                       before={"shelved_by": row["shelved_by"], "note": row["shelve_note"]},
+                       after={"shelved": False})
+    await session.commit()
+    return {"ok": True, "alarm_id": alarm_id}
 
 
 @router.post("/alarms/{alarm_id}/clear", summary="Clear an alarm by hand")

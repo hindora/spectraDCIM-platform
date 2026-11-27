@@ -58,6 +58,17 @@ function standing(a: { state: string; first_seen: string; cleared_at?: string | 
            condition: `Active for ${relativeTime(a.first_seen).replace(/ ago$/, '')}` };
 }
 
+/** Minutes, as a person says them. */
+const span = (min: number) => (min === 0 ? 'now'
+  : min < 60 ? `${min} min` : min % 60 === 0 ? `${min / 60} h` : `${Math.floor(min / 60)} h ${min % 60} min`);
+
+/** How long a shelf may run. The longest is the server's limit: a shelf
+ *  with no end is a deleted alarm. */
+const SHELVE_FOR = [
+  { min: 30, label: '30 min' }, { min: 60, label: '1 h' }, { min: 240, label: '4 h' },
+  { min: 480, label: '8 h' }, { min: 1440, label: '24 h' },
+];
+
 /** The action, as a verb an operator reads: who did what. */
 function historyLine(h: AlarmHistoryEntry): { what: string; by: string; more?: string } {
   const d = (h.detail ?? {}) as Record<string, unknown>;
@@ -75,7 +86,10 @@ function historyLine(h: AlarmHistoryEntry): { what: string; by: string; more?: s
     case 'released': return { what: 'Released: its cause cleared', by, more: d.reason ? String(d.reason) : undefined };
     case 'acknowledged': return { what: 'Acknowledged', by, more: d.note ? `“${d.note}”` : undefined };
     case 'cleared': return { what: 'Cleared', by, more: d.reason ? String(d.reason) : undefined };
-    case 'shelved': return { what: 'Shelved by planned work', by, more: d.window ? String(d.window) : undefined };
+    case 'shelved': return d.minutes != null
+      ? { what: `Shelved for ${span(Number(d.minutes))}`, by, more: d.note ? `“${d.note}”` : undefined }
+      : { what: 'Shelved by planned work', by, more: d.window ? String(d.window) : undefined };
+    case 'unshelved': return { what: 'Returned from the shelf', by, more: d.reason ? String(d.reason) : undefined };
     default: return { what: humanise(h.action), by };
   }
 }
@@ -223,6 +237,17 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
     mutationFn: () => api.acknowledgeAlarm(alarm.id, note.trim() || undefined),
     onSuccess: () => { setNoting(false); setNote(''); refresh(); },
   });
+  const [shelving, setShelving] = useState(false);
+  const [shelveMin, setShelveMin] = useState(60);
+  const [shelveNote, setShelveNote] = useState('');
+  const shelve = useMutation({
+    mutationFn: () => api.shelveAlarm(alarm.id, shelveMin, shelveNote.trim()),
+    onSuccess: () => { setShelving(false); setShelveNote(''); refresh(); },
+  });
+  const unshelve = useMutation({
+    mutationFn: () => api.unshelveAlarm(alarm.id),
+    onSuccess: refresh,
+  });
   const clear = useMutation({
     mutationFn: () => api.clearAlarm(alarm.id),
     onSuccess: () => { refresh(); onClose(); },
@@ -234,6 +259,8 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
   const where = [alarm.datacenter_code, alarm.room_name, alarm.rack_name].filter(Boolean);
   const openOther = (id: string) => { if (onOpenAlarm) onOpenAlarm(id); };
   const st = standing(alarm);
+  const byOperator = alarm.shelved_reason === 'operator';
+  const guide = alarm.response;
   const alert = alarm.response_class === 'alert';
   const history = ctx.data?.history ?? [];
   const emails = ctx.data?.emails ?? [];
@@ -277,6 +304,7 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
               )}
               {alarm.is_symptom && <span className="ad-folded">folded under a cause</span>}
               {alarm.shelved_by_window && <span className="ad-folded">shelved by planned work</span>}
+              {byOperator && <span className="ad-folded">shelved</span>}
             </div>
             <h3>{humanise(alarm.alarm_type)}{alarm.instance && alarm.instance.length < 24 ? <span className="muted"> · {alarm.instance}</span> : null}</h3>
             <p className="ad-where">
@@ -303,6 +331,12 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
             {alarm.state === 'ACTIVE' && atLeast('operator') && !noting && (
               <button className="primary" disabled={ack.isPending} onClick={() => setNoting(true)}>Acknowledge</button>
             )}
+            {open && !alarm.shelved_reason && atLeast('operator') && !shelving && !noting && (
+              <button onClick={() => setShelving(true)}
+                      title="Take it off the console for a stated time. It comes back on its own.">
+                Shelve
+              </button>
+            )}
             <TicketChip alarmId={alarm.id} />
             {alarm.device_id && <Link className="ad-link" to={`/devices/${alarm.device_id}`}>Device page</Link>}
             {alarm.room_name && alarm.device_id && (
@@ -323,6 +357,41 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
               </details>
             )}
           </div>
+          {shelving && (
+            <form className="ad-ack" onSubmit={(e) => { e.preventDefault(); if (shelveNote.trim().length >= 3) shelve.mutate(); }}>
+              <label htmlFor="ad-shelve-for">Shelve for</label>
+              <div className="ad-ack-row">
+                <select id="ad-shelve-for" value={shelveMin} onChange={(e) => setShelveMin(Number(e.target.value))}>
+                  {SHELVE_FOR.map((o) => <option key={o.min} value={o.min}>{o.label}</option>)}
+                </select>
+                <span className="ad-note">It leaves the console and the counters until then, and returns on its own. The condition is not cleared.</span>
+              </div>
+              <label htmlFor="ad-shelve-note">Reason (required)</label>
+              <input id="ad-shelve-note" value={shelveNote} onChange={(e) => setShelveNote(e.target.value)}
+                     placeholder="Why it cannot be acted on now, and what it is waiting for" autoFocus />
+              <div className="ad-ack-row">
+                <button type="submit" className="primary" disabled={shelve.isPending || shelveNote.trim().length < 3}>
+                  {shelve.isPending ? 'Shelving…' : 'Shelve'}
+                </button>
+                <button type="button" onClick={() => { setShelving(false); setShelveNote(''); }}>Cancel</button>
+              </div>
+            </form>
+          )}
+          {byOperator && (
+            <p className="ad-ackd">
+              Shelved by <b>{alarm.shelved_by ?? 'an operator'}</b> until <b>{stamp(alarm.shelved_until)}</b>
+              {alarm.shelve_note ? <> — “{alarm.shelve_note}”</> : null}
+              {open && atLeast('operator') && (
+                <>
+                  {' '}
+                  <button type="button" className="link-button" disabled={unshelve.isPending}
+                          onClick={() => unshelve.mutate()}>
+                    {unshelve.isPending ? 'Returning…' : 'Return it to the console now'}
+                  </button>
+                </>
+              )}
+            </p>
+          )}
           {noting && (
             <form className="ad-ack" onSubmit={(e) => { e.preventDefault(); ack.mutate(); }}>
               <label htmlFor="ad-note">Note for the record (optional)</label>
@@ -336,14 +405,38 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
               </div>
             </form>
           )}
-          {(ack.error || clear.error) && (
-            <Notice tone="error">{String(((ack.error ?? clear.error) as Error).message)}</Notice>
+          {(ack.error || clear.error || shelve.error || unshelve.error) && (
+            <Notice tone="error">{String(((ack.error ?? clear.error ?? shelve.error ?? unshelve.error) as Error).message)}</Notice>
           )}
           {alarm.acknowledged_at && (
             <p className="ad-ackd">
               Acknowledged by <b>{alarm.acknowledged_by ?? 'an operator'}</b> {relativeTime(alarm.acknowledged_at)}
               {alarm.ack_note ? <> — “{alarm.ack_note}”</> : null}
             </p>
+          )}
+
+          {guide && (
+            <section className="ad-section ad-response">
+              <h4>Response</h4>
+              <dl className="ad-guide">
+                <dt>If nothing is done</dt><dd>{guide.consequence}</dd>
+                <dt>What to do</dt><dd>{guide.action}</dd>
+                {guide.respond_within_min != null && alarm.response_class !== 'alert' && (
+                  <>
+                    <dt>Respond within</dt>
+                    <dd><b>{guide.respond_within_min === 0 ? 'Now' : span(guide.respond_within_min)}</b></dd>
+                  </>
+                )}
+              </dl>
+              {/* Draft until a site signs it off: said plainly, because an
+                  operator must not take general practice for site procedure. */}
+              {!guide.reviewed && (
+                <p className="ad-note">
+                  Draft guidance from general practice{guide.specific ? '' : ', written for this kind of alarm rather than this condition'}.
+                  Not yet reviewed for this site; the site procedure comes first.
+                </p>
+              )}
+            </section>
           )}
 
           <Measured alarm={alarm} />

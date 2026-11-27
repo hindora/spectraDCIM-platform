@@ -505,6 +505,8 @@ _ALARM_SELECT = """
            -- Why this alarm is not on the console, for the one view that shows
            -- shelved rows. NULL on everything an operator sees by default.
            a.shelved_reason,
+           -- An operator's shelf (0137): when it ends, who set it, and why.
+           a.shelved_until, a.shelved_by, a.shelve_note,
            dc.code AS datacenter_code, rm.name AS room_name, r.name AS rack_name,
            fed.name AS instance_feeds,
            -- The absolute load behind a percentage, from the SAME number the
@@ -860,7 +862,66 @@ NOT_SHELVED = "a.shelved_reason IS NULL"
 #: ways in two files.
 SHELVE_REASON_WINDOW = "maintenance_window"
 SHELVE_REASON_NOT_COMMISSIONED = "not_commissioned"
-SHELVE_REASONS = (SHELVE_REASON_WINDOW, SHELVE_REASON_NOT_COMMISSIONED)
+#: An operator shelved this one alarm, for a stated time (migration 0137).
+SHELVE_REASON_OPERATOR = "operator"
+SHELVE_REASONS = (SHELVE_REASON_WINDOW, SHELVE_REASON_NOT_COMMISSIONED,
+                  SHELVE_REASON_OPERATOR)
+
+#: The longest an operator may shelve for. ISA-18.2 wants a shelf to be
+#: time-limited so a silenced alarm cannot be forgotten; a day is a shift
+#: handover and back.
+MAX_SHELVE_MINUTES = 24 * 60
+
+
+async def shelve_alarm(session: AsyncSession, alarm_id: str, actor: str,
+                       minutes: int, note: str) -> dict[str, Any] | None:
+    """Shelve one open alarm until `minutes` from now. None when it is not
+    open, or something already shelves it."""
+    row = (await session.execute(text("""
+        UPDATE alarm SET shelved_reason = :reason, shelved_by = :actor,
+                         shelve_note = :note,
+                         shelved_until = now() + make_interval(mins => :minutes)
+        WHERE id = CAST(:id AS uuid) AND state <> 'CLEARED' AND shelved_reason IS NULL
+        RETURNING id::text, device_id::text, alarm_type, severity::text AS severity,
+                  shelved_until
+    """), {"id": alarm_id, "actor": actor, "note": note, "minutes": minutes,
+           "reason": SHELVE_REASON_OPERATOR})).mappings().first()
+    return dict(row) if row else None
+
+
+async def unshelve_alarm(session: AsyncSession, alarm_id: str) -> dict[str, Any] | None:
+    """Return an operator-shelved alarm to the console. None when it is not
+    one: a window's or a lifecycle's shelf is not an operator's to lift here."""
+    row = (await session.execute(text("""
+        UPDATE alarm SET shelved_reason = NULL, shelved_until = NULL
+        WHERE id = CAST(:id AS uuid) AND shelved_reason = :reason
+        RETURNING id::text, device_id::text, alarm_type, severity::text AS severity,
+                  shelved_by, shelve_note
+    """), {"id": alarm_id, "reason": SHELVE_REASON_OPERATOR})).mappings().first()
+    return dict(row) if row else None
+
+
+async def expire_operator_shelves(session: AsyncSession) -> list[dict[str, Any]]:
+    """Return every operator shelf whose time is up. Open alarms come back to
+    the console; who shelved and why stays on the row for the record."""
+    rows = (await session.execute(text("""
+        UPDATE alarm SET shelved_reason = NULL, shelved_until = NULL
+        WHERE shelved_reason = :reason AND shelved_until <= now()
+        RETURNING id::text, device_id::text, severity::text AS severity,
+                  state::text AS state, shelved_by
+    """), {"reason": SHELVE_REASON_OPERATOR})).mappings().all()
+    return [dict(r) for r in rows]
+
+
+async def operator_shelved(session: AsyncSession) -> list[dict[str, Any]]:
+    """Every open alarm an operator has shelved, soonest to return first: the
+    list ISA-18.2 requires a shelved alarm to stay on."""
+    rows = (await session.execute(text(
+        _ALARM_SELECT + """
+         WHERE a.shelved_reason = :reason AND a.state <> 'CLEARED'
+         ORDER BY a.shelved_until, a.id
+         LIMIT 500"""), {"reason": SHELVE_REASON_OPERATOR})).mappings().all()
+    return [dict(r) for r in rows]
 
 #: The lifecycle state that shelves on its own. A tuple because the set is the
 #: kind of thing that grows, and because the shelve/unshelve pair either side of
