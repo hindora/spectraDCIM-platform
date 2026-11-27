@@ -7,7 +7,7 @@
  *  floorplan/glyphs.tsx), so a button in the page head and a tile in the
  *  panel are visibly one family. */
 
-export type ActionGlyphKind = 'edit' | 'cube' | 'tag' | 'open';
+export type ActionGlyphKind = 'edit' | 'cube' | 'tag' | 'open' | 'check' | 'clock';
 
 export function ActionGlyph({ kind, size = 16 }: { kind: ActionGlyphKind; size?: number }) {
   const common = {
@@ -39,6 +39,22 @@ export function ActionGlyph({ kind, size = 16 }: { kind: ActionGlyphKind; size?:
         <svg {...common}>
           <path d="M2.4 2.4h5.3l6 6-5.3 5.3-6-6V2.4z" />
           <circle cx="5.4" cy="5.4" r="1" />
+        </svg>
+      );
+    // A tick in a ring: seen, and answered.
+    case 'check':
+      return (
+        <svg {...common}>
+          <circle cx="8" cy="8" r="5.8" />
+          <path d="M5.3 8.2l1.9 1.9 3.6-3.9" />
+        </svg>
+      );
+    // A clock face: set aside until a time.
+    case 'clock':
+      return (
+        <svg {...common}>
+          <circle cx="8" cy="8" r="5.8" />
+          <path d="M8 4.8V8l2.2 1.4" />
         </svg>
       );
     // A window with the corner lifted: out to another page.

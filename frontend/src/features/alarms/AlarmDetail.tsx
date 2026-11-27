@@ -12,6 +12,7 @@ import { TimeChart, type ChartMark } from '../../components/TimeChart';
 import { atLeast } from '../../api/client';
 import { humanise, metricLabel, relativeTime } from '../../lib/format';
 import { TicketChip } from './TicketChip';
+import { ActionGlyph } from '../../components/ActionGlyph';
 import { AnomalyEvidence, isDerivedAlarm } from './AnomalyEvidence';
 import { IncidentTree, useDeviceIncident } from './IncidentTree';
 
@@ -329,18 +330,26 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
 
           <div className="ad-actions">
             {alarm.state === 'ACTIVE' && atLeast('operator') && !noting && (
-              <button className="primary" disabled={ack.isPending} onClick={() => setNoting(true)}>Acknowledge</button>
+              <button className="act primary" disabled={ack.isPending} onClick={() => setNoting(true)}>
+                <ActionGlyph kind="check" />Acknowledge
+              </button>
             )}
             {open && !alarm.shelved_reason && atLeast('operator') && !shelving && !noting && (
-              <button onClick={() => setShelving(true)}
+              <button className="act" onClick={() => setShelving(true)}
                       title="Take it off the console for a stated time. It comes back on its own.">
-                Shelve
+                <ActionGlyph kind="clock" />Shelve
               </button>
             )}
             <TicketChip alarmId={alarm.id} />
-            {alarm.device_id && <Link className="ad-link" to={`/devices/${alarm.device_id}`}>Device page</Link>}
+            {alarm.device_id && (
+              <Link className="act" to={`/devices/${alarm.device_id}`}>
+                <ActionGlyph kind="open" />Device page
+              </Link>
+            )}
             {alarm.room_name && alarm.device_id && (
-              <Link className="ad-link" to={`/floorplan?device=${alarm.device_id}`}>In 3D</Link>
+              <Link className="act" to={`/floorplan?device=${alarm.device_id}`}>
+                <ActionGlyph kind="cube" />View in 3D
+              </Link>
             )}
             {/* An alarm ends when its condition does. Ending it by hand is
                 for the one that cannot report its own return to normal, so

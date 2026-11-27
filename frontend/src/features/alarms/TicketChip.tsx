@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type AlarmTicket } from '../../api/client';
 import { Tip } from '../../components/HoverTip';
 import { oneLine } from '../../lib/format';
+import { ActionGlyph } from '../../components/ActionGlyph';
 
 /** The ticket for one condition, or the way to open one.
  *
@@ -54,8 +55,8 @@ export function TicketChip({ alarmId }: { alarmId: string }) {
 
   return (
     <>
-      <button onClick={() => open.mutate()} disabled={open.isPending}>
-        {open.isPending ? 'Raising…' : 'Create ticket'}
+      <button className="act" onClick={() => open.mutate()} disabled={open.isPending}>
+        <ActionGlyph kind="tag" />{open.isPending ? 'Raising…' : 'Create ticket'}
       </button>
       {open.error && (
         <span className="detail warn">
