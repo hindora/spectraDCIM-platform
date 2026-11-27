@@ -768,6 +768,22 @@ button.facet.on {
    renders BEHIND it and reads as a click that did nothing. */
 .modal-scrim.over-sheet { z-index: 70; }
 .modal.alarm-modal { width: min(760px, 100%); }
+/* The body scrolls, not the page behind it. The scrim's own scroll put the
+   browser's wide bar at the screen edge, a window away from the content it
+   moved, and carried the head - what, how bad, where - out of sight with
+   the first wheel turn. The modal is capped to the window (80px = the
+   scrim's padding, over the compact zoom), the head and the actions' context
+   stay, and the body carries the thin bar every other panel has. */
+.modal-scrim.over-sheet:has(> .alarm-modal) { overflow: hidden; }
+.modal.alarm-modal {
+  display: flex; flex-direction: column;
+  max-height: calc(100vh / var(--dz) - 80px);
+}
+.modal.alarm-modal > .modal-head { flex: none; }
+.modal.alarm-modal > .modal-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  overscroll-behavior: contain; scrollbar-gutter: stable;
+}
 
 /* --- one alarm, in full ----------------------------------------------------
    The head answers what, how bad, where and since when without a scroll; the
