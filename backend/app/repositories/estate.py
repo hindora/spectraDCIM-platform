@@ -2607,7 +2607,10 @@ async def alarm_board(session: AsyncSession, *,
                    CASE WHEN e.on THEN i.title END AS title,
                    r.alarm_type AS alarm_type, r.severity::text AS severity,
                    rd.id::text AS device_id, rd.name AS device_name,
-                   lrm.id::text AS room_id, lrm.name AS room_name, ldc.code AS site_code,
+                   lrm.id::text AS room_id, lrm.name AS room_name,
+                   -- Every row says which site: the cause's own machine's, or
+                   -- the incident's when its root alarm has gone.
+                   cdc.code AS site_code,
                    NULL::text AS state, NULL::text AS message,
                    CASE WHEN pa.id IS NOT NULL THEN r.instance END AS instance,
                    NULL::text AS response_class,
@@ -2645,7 +2648,9 @@ async def alarm_board(session: AsyncSession, *,
             LEFT JOIN device pd          ON pd.id = pa.device_id
             LEFT JOIN dev ldev           ON ldev.device_id = rd.id AND pa.id IS NOT NULL
             LEFT JOIN room lrm           ON lrm.id = ldev.room_id
-            LEFT JOIN datacenter ldc     ON ldc.id = ldev.datacenter_id
+            LEFT JOIN dev cdev           ON cdev.device_id = rd.id
+            LEFT JOIN datacenter cdc     ON cdc.id = COALESCE(cdev.datacenter_id,
+                                                              i.datacenter_id)
             WHERE g.is_cause
             UNION ALL
             SELECT 'alarm', b.id, 1, (b.response_class = '{ALARM}')::int, 1, 1,

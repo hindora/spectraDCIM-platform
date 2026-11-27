@@ -489,10 +489,11 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
           <thead>
             <tr>
               <th>Cause or condition</th>
+              <th>Site</th>
               <th>Where</th>
               <th>Device</th>
-              <th className="num">{alarmsOnly ? 'Alarms' : 'Conditions'}</th>
-              <th className="mid">Worst</th>
+              <th className="num">Alarms</th>
+              {!alarmsOnly && <th className="num">Alerts</th>}
               <th className="mid">Since</th>
             </tr>
           </thead>
@@ -508,7 +509,9 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
               // Cause section lists what it explains; once it is an incident
               // the incident page does.
               const name = boardName(i);
-              const shown = alarmsOnly ? i.alarms : i.n;
+              // What must be answered, and what is only worth knowing: two
+              // figures, never added. An alarms panel holds no alerts.
+              const alerts = i.n - i.alarms;
               return (
                   <tr key={k} className={(i.worst === 'CRITICAL' ? 'lead-critical' : 'lead-warn')
                                  + (isCause ? ' is-cause' : ' is-alone')}>
@@ -532,11 +535,12 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                         </button>
                       )}
                     </td>
+                    <td className="muted">{i.site_code ?? '—'}</td>
                     <td className="muted">
                       {isCause || isIncident
                         ? `${i.rooms} room${i.rooms === 1 ? '' : 's'}`
                         : i.kind === 'link' && i.rooms > 1 ? `${i.rooms} rooms`
-                        : `${i.room_name ?? '—'} · ${i.site_code ?? ''}`}
+                        : i.room_name ?? '—'}
                     </td>
                     <td>
                       {/* An incident names the machines that failed, the
@@ -572,8 +576,10 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                     {/* The same figures on every row: a single condition is one,
                         and one alarm or none. A word in a number column read as
                         a column that had broken. */}
-                    <td className="num"><span className="qty">{shown.toLocaleString()}</span></td>
-                    <td className="mid"><StatusChip status={i.worst} /></td>
+                    <td className="num"><span className="qty">{i.alarms.toLocaleString()}</span></td>
+                    {!alarmsOnly && (
+                      <td className="num"><span className="qty">{alerts.toLocaleString()}</span></td>
+                    )}
                     <td className="mid muted">{i.since ? relativeTime(i.since) : '—'}</td>
                   </tr>
               );
