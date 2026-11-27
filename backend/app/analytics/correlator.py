@@ -282,8 +282,14 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
                           if graph.nodes[a["device_id"]].tier == "plant"}) - {rdev}
         if other_plant and tier in ("plant", "power"):
             n = len(other_plant) + 1
-            title += f" and {n - 1} more plant machine{'s' if n > 2 else ''}"
-            summary = (f"{n} plant machines at the site stopped or faulted in sequence: the "
+            # Name the machines when they are all of one kind: "2 more
+            # chillers failed" says the site has lost its chillers, where
+            # "2 more plant machines" could be a pump and a tower.
+            kinds = {graph.nodes[d].device_type for d in (other_plant | {rdev})
+                     if d in graph.nodes}
+            one = kinds.pop().replace("_", " ") if len(kinds) == 1 else "plant machine"
+            title += f" and {n - 1} more {one}{'s' if n > 2 else ''} failed"
+            summary = (f"{n} {one}s at the site stopped or faulted in sequence: the "
                        "standby units were called and did not hold. Look at what they share "
                        "(chilled-water flow, condenser water, power, controls) first. " + summary)
         peers += [{"id": r["id"], "device_id": r["device_id"]} for r in merged

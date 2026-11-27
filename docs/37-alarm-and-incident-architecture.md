@@ -377,7 +377,7 @@ flowchart TD
 
 * **Root** = earliest open root alarm in the group; **tier** = root's tier relative to members (`power | plant | loop | unit | zone | server | room`).
 * **Roles** (`get_incident`): `root | peer | folded | member`. Peers = other open root-eligible unit alarms in the same room within 600 s of the root, plus other merged root devices.
-* **Title:** `"{anchor}: {alarm type}"` + `" and N more plant machine(s)"` or `" and N more cooling unit(s)"`; kept if the anchor loses its own root alarm.
+* **Title:** `"{anchor}: {alarm type}"` + `" and N more chiller(s) failed"` (the device type when every machine is of one kind, else `plant machine(s)`) or `" and N more cooling unit(s)"`; kept if the anchor loses its own root alarm.
 * **Evidence jsonb:** `v_l5, kind, root{…}, other_root_alarms, members_by_tier, folded, worst, air_side, finding_ids, peer_alarm_ids, by_room[]`.
 * `member_alarm_ids` = roots + peers + members; `member_count` = members + linked findings; `last_activity_at` moves only when the member set changes.
 * **Not written by code:** `root_finding_id`, `impact_kw`, `explanation*`.

@@ -323,7 +323,10 @@ async def test_a_plant_failing_in_sequence_is_one_incident(session):
                             {"d": chillers[0]})).scalar()
     assert inc[0]["title"].startswith(f"{lead}: ")
     assert first_inc[0]["title"].split(" and ")[0] == inc[0]["title"].split(" and ")[0]
-    assert "1 more plant machine" in inc[0]["title"]
+    # Both are chillers, so the title says so (2026-11-27): "plant machines"
+    # did not tell an operator that it was the chillers the site had lost.
+    assert inc[0]["title"].endswith(" and 1 more chiller failed")
+    assert inc[0]["summary"].startswith("2 chillers at the site ")
     common = (await s.execute(text("""
         SELECT count(*) FROM alarm WHERE alarm_type = 'cascade_incident' AND state <> 'CLEARED'
     """))).scalar()
