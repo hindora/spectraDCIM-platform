@@ -4690,6 +4690,9 @@ export interface AnomalyIncident {
   member_count: number;
   alarm_count: number;
   evidence: { kind?: 'device' | 'room'; worst?: string; folded?: number;
+              /** The worst it has been, kept until it closes: what an
+               *  incident's severity reads from. `worst` is what is open now. */
+              peak?: string; recovering_since?: string | null;
               air_side?: 'room' | null;
               /** The cascade by room: each room has its own response. */
               by_room?: { room_id: string | null; room_name: string | null; alarms: number;

@@ -150,7 +150,7 @@ export function IncidentPage() {
   if (!q.data) return null;
   const inc = q.data;
   const open = inc.state === 'open';
-  const worst = inc.evidence.worst ?? (open ? 'INFO' : null);
+  const worst = (inc.evidence.peak ?? inc.evidence.worst) ?? (open ? 'INFO' : null);
   const cause = CAUSE[inc.tier] ?? CAUSE.unit;
   const root = inc.alarms.find((a) => a.role === 'root') ?? null;
   const peers = inc.alarms.filter((a) => a.role === 'peer');
@@ -296,7 +296,7 @@ function Band({ inc, open, devices, rooms, folded, peers }: {
     return () => window.clearInterval(t);
   }, [open]);
   const end = open ? now : ms(inc.resolved_at);
-  const worst = sevClass(inc.evidence.worst);
+  const worst = sevClass((inc.evidence.peak ?? inc.evidence.worst));
   return (
     <div className="dv-band">
       <div className={`dv-tile no-glyph${open && worst ? ` tone-${worst}` : ''}`}>
@@ -442,7 +442,7 @@ function ReachCard({ inc, rooms, cause }: {
       {rooms.length > 0 ? (
         <div className="ip-map">
           <div className="ip-map-root">
-            <span className={`ind on ${cause === 'power' ? 'pwr' : 'cool'} sev-${sevWord(inc.evidence.worst)}`} aria-hidden>
+            <span className={`ind on ${cause === 'power' ? 'pwr' : 'cool'} sev-${sevWord((inc.evidence.peak ?? inc.evidence.worst))}`} aria-hidden>
               <CategoryGlyph kind={cause} />
             </span>
             <span className="ip-map-root-name">{rootName}</span>

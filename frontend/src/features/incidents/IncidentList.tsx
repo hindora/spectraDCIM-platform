@@ -96,7 +96,7 @@ export function IncidentList() {
   const total = list.data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const worstOpen = rows.filter((i) => i.state === 'open')
-    .map((i) => i.evidence.worst ?? 'INFO').sort((x, y) => (SEV_RANK[x] ?? 9) - (SEV_RANK[y] ?? 9))[0];
+    .map((i) => (i.evidence.peak ?? i.evidence.worst) ?? 'INFO').sort((x, y) => (SEV_RANK[x] ?? 9) - (SEV_RANK[y] ?? 9))[0];
   const nOpen = nOpenQ.data ?? 0;
   const siteCodes = (sites.data?.sites ?? []).map((r) => r.code).sort();
   const tile = (q: { data?: number; isLoading: boolean }) =>
@@ -171,7 +171,7 @@ export function IncidentList() {
               <tbody>
                 {rows.map((i) => {
                   const isOpen = i.state === 'open';
-                  const w = i.evidence.worst ?? '';
+                  const w = (i.evidence.peak ?? i.evidence.worst) ?? '';
                   return (
                     <tr key={i.id} className={isOpen ? 'is-open' : 'is-done'}>
                       <td className="il-site" title={i.site_name ?? undefined}>{i.site_code ?? '—'}</td>

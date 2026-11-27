@@ -42,7 +42,7 @@ function IncidentRow({ i, onOpen, onRoom }: {
   i: AnomalyIncident; onOpen: () => void; onRoom: (roomId: string) => void;
 }) {
   const cause = CAUSE_TONE[i.tier] ?? CAUSE_TONE.unit;
-  const worst = (i.evidence.worst ?? 'INFO').toLowerCase();
+  const worst = ((i.evidence.peak ?? i.evidence.worst) ?? 'INFO').toLowerCase();
   const rooms = i.evidence.by_room ?? [];
   return (
     <li className="inc">
@@ -55,7 +55,7 @@ function IncidentRow({ i, onOpen, onRoom }: {
             {where(i)}{where(i) ? ' · ' : ''}{cause.word} · {worst} · since {relativeTime(i.opened_at)}
           </span>
         </span>
-        <span className={`ind on ${cause.tone} ${sevClass(i.evidence.worst)}`} aria-hidden>
+        <span className={`ind on ${cause.tone} ${sevClass((i.evidence.peak ?? i.evidence.worst))}`} aria-hidden>
           <CategoryGlyph kind={cause.glyph} />
           <span>{i.alarm_count}</span>
         </span>
