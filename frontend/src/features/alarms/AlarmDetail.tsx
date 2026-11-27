@@ -30,6 +30,28 @@ const stamp = (iso?: string | null) => (iso ? new Date(iso).toLocaleString([], {
   day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
 const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
+/** A reading's unit when the stored series has not said (or has not loaded). */
+function unitOf(key?: string | null): string {
+  const k = key ?? '';
+  if (/temp/.test(k)) return '\u00b0C';
+  if (/utilization|_pct$|humidity/.test(k)) return '%';
+  return '';
+}
+const withUnit = (v: number, unit: string) =>
+  `${v}${unit === '%' || unit === '\u00b0C' ? '' : unit ? ' ' : ''}${unit}`;
+
+/** The two things ISA-18.2 keeps apart about an alarm: whether the condition
+ *  is still true, and whether anybody has answered it. One word ("active")
+ *  used to stand for both. */
+function standing(a: { state: string; first_seen: string; cleared_at?: string | null; last_seen?: string }) {
+  if (a.state === 'CLEARED') {
+    return { operator: null as string | null,
+             condition: `Returned to normal ${relativeTime(a.cleared_at ?? a.last_seen ?? a.first_seen)}` };
+  }
+  return { operator: a.state === 'ACKNOWLEDGED' ? 'Acknowledged' : 'Unacknowledged',
+           condition: `Active for ${relativeTime(a.first_seen).replace(/ ago$/, '')}` };
+}
+
 /** The action, as a verb an operator reads: who did what. */
 function historyLine(h: AlarmHistoryEntry): { what: string; by: string; more?: string } {
   const d = (h.detail ?? {}) as Record<string, unknown>;
@@ -62,7 +84,8 @@ function Related({ a, onOpen }: { a: AlarmRelated; onOpen: (id: string) => void 
       <span className="muted">
         {humanise(a.alarm_type)}{a.instance ? ` · ${a.instance}` : ''}
         {a.room_name ? ` · ${a.room_name}` : ''}
-        {a.state === 'CLEARED' ? ' · cleared' : ` · ${relativeTime(a.first_seen)}`}
+        {a.state === 'CLEARED' ? ' · returned to normal'
+          : ` · ${a.state === 'ACKNOWLEDGED' ? 'acknowledged' : 'unacknowledged'} · since ${relativeTime(a.first_seen)}`}
       </span>
     </li>
   );
@@ -85,7 +108,7 @@ function Measured({ alarm }: { alarm: Alarm }) {
     const own = all.filter((s) => s.instance === (alarm.instance ?? '') || all.length === 1);
     return own.length ? own : all.slice(0, 1);
   }, [q.data, alarm.instance]);
-  const unit = series[0]?.unit ?? '';
+  const unit = series[0]?.unit || unitOf(alarm.metric_key);
   const reference: Series[] | undefined = alarm.threshold != null && series.length
     ? [{ metric: 'limit', instance: '', unit, points: [[from, alarm.threshold], [to, alarm.threshold]] }]
     : undefined;
@@ -97,13 +120,13 @@ function Measured({ alarm }: { alarm: Alarm }) {
   if (!alarm.metric_key) return null;
   return (
     <section className="ad-section">
-      <h4>Measured</h4>
+      <h4>Reading</h4>
       <div className="ad-reading">
         <b className="ad-value">
-          {alarm.trigger_value != null ? `${alarm.trigger_value}${unit ? ` ${unit}` : ''}` : '—'}
+          {alarm.trigger_value != null ? withUnit(alarm.trigger_value, unit) : '—'}
         </b>
         {alarm.threshold != null && (
-          <span className="muted">against a limit of {alarm.threshold}{unit ? ` ${unit}` : ''}</span>
+          <span className="muted">when raised, against a limit of {withUnit(alarm.threshold, unit)}</span>
         )}
         <span className="muted">
           · {metricLabel(alarm.metric_key)}{alarm.instance ? ` · ${alarm.instance}` : ''}
@@ -159,6 +182,11 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
     return far(ctx.data.root)
       ?? (!ctx.data.root && ctx.data.symptom_count === 1 ? far(ctx.data.symptoms[0]) : null);
   })();
+  // What the middle section is about: the conditions folded under this one,
+  // the incident it roots, or what caused it.
+  const incidentRoot = !ctx.data?.root && incident;
+  const beneath = !linkPeer && !ctx.data?.root && incidentKnown && !incident
+    && (ctx.data?.symptom_count ?? 0) > 0;
   const [note, setNote] = useState('');
   const [noting, setNoting] = useState(false);
 
@@ -193,6 +221,8 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
   const open = alarm.state !== 'CLEARED';
   const where = [alarm.datacenter_code, alarm.room_name, alarm.rack_name].filter(Boolean);
   const openOther = (id: string) => { if (onOpenAlarm) onOpenAlarm(id); };
+  const st = standing(alarm);
+  const alert = alarm.response_class === 'alert';
   const history = ctx.data?.history ?? [];
   const emails = ctx.data?.emails ?? [];
   const timeline = useMemo(() => {
@@ -219,8 +249,17 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
           <div className="ad-head-text">
             <div className="ad-tags">
               <StatusChip status={alarm.severity} />
-              <span className={`ad-state ${alarm.state.toLowerCase()}`}>{alarm.state.toLowerCase()}</span>
-              <span className="ad-class">{alarm.response_class === 'alert' ? 'alert — informational' : 'alarm — needs a response'}</span>
+              <span className={`cls-pill ${alert ? 'alert' : 'alarm'}`}
+                    title={alert ? 'Informational: worth knowing, no response required'
+                      : 'Needs an operator response'}>
+                {alert ? 'ALERT' : 'ALARM'}
+              </span>
+              {/* Two facts, never one word: has anybody answered it, and is
+                  the condition still true. */}
+              {st.operator && (
+                <span className={`ad-state ${alarm.state === 'ACTIVE' ? 'active' : ''}`}>{st.operator}</span>
+              )}
+              <span className="ad-state">{st.condition}</span>
               {alarm.category && (
                 <span className={`ad-cat cat-${meta.tone}`}><CategoryGlyph kind={meta.glyph} size={13} />{humanise(alarm.category)}</span>
               )}
@@ -237,9 +276,9 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
               {alarm.instance_feeds && <span className="muted"> · feeds {alarm.instance_feeds}</span>}
             </p>
             <p className="ad-since">
-              {open ? `Open ${relativeTime(alarm.first_seen).replace(/ ago$/, '')}` : `Cleared ${relativeTime(alarm.cleared_at ?? alarm.last_seen)}`}
-              {' · '}first seen {stamp(alarm.first_seen)} · last seen {stamp(alarm.last_seen)}
-              {alarm.occurrence_count > 1 ? ` · seen ${alarm.occurrence_count} times` : ''}
+              Raised {stamp(alarm.first_seen)}
+              {open ? ` · last reported ${stamp(alarm.last_seen)}` : ` · returned to normal ${stamp(alarm.cleared_at ?? alarm.last_seen)}`}
+              {alarm.occurrence_count > 1 ? ` · reported ${alarm.occurrence_count} times` : ''}
             </p>
           </div>
           <button className="close" onClick={onClose} aria-label="Close">×</button>
@@ -252,15 +291,24 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
             {alarm.state === 'ACTIVE' && atLeast('operator') && !noting && (
               <button className="primary" disabled={ack.isPending} onClick={() => setNoting(true)}>Acknowledge</button>
             )}
-            {open && atLeast('operator') && (
-              <button disabled={clear.isPending} onClick={() => { if (window.confirm('Clear this alarm by hand? If the condition is still true it will be raised again.')) clear.mutate(); }}>
-                {clear.isPending ? 'Clearing…' : 'Clear by hand'}
-              </button>
-            )}
             <TicketChip alarmId={alarm.id} />
             {alarm.device_id && <Link className="ad-link" to={`/devices/${alarm.device_id}`}>Device page</Link>}
             {alarm.room_name && alarm.device_id && (
               <Link className="ad-link" to={`/floorplan?device=${alarm.device_id}`}>In 3D</Link>
+            )}
+            {/* An alarm ends when its condition does. Ending it by hand is
+                for the one that cannot report its own return to normal, so
+                it sits apart from the answer every alarm takes. */}
+            {open && atLeast('operator') && (
+              <details className="ad-more">
+                <summary>More</summary>
+                <div className="ad-more-pop">
+                  <button disabled={clear.isPending} onClick={() => { if (window.confirm('Clear this alarm by hand? If the condition is still true it will be raised again.')) clear.mutate(); }}>
+                    {clear.isPending ? 'Clearing…' : 'Clear by hand'}
+                  </button>
+                  <p className="ad-note">Only when the device cannot report that the condition has ended.</p>
+                </div>
+              </details>
             )}
           </div>
           {noting && (
@@ -289,7 +337,7 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
           <Measured alarm={alarm} />
 
           <section className="ad-section">
-            <h4>Cause</h4>
+            <h4>{beneath ? 'Beneath this alarm' : incidentRoot ? 'What it caused' : 'Cause'}</h4>
             {/* A broken link is one condition seen from two devices: name
                 both ends, whichever end's alarm is open here. */}
             {linkPeer && (
@@ -348,7 +396,8 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
             {!linkPeer && !ctx.data?.root && incidentKnown && !incident && (ctx.data?.symptom_count ?? 0) > 0 && (
               <>
                 <p className="ad-cause">
-                  Explains <b>{ctx.data!.symptom_count}</b> other {ctx.data!.symptom_count === 1 ? 'alarm' : 'alarms'}:
+                  <b>{ctx.data!.symptom_count}</b> other {ctx.data!.symptom_count === 1 ? 'condition is' : 'conditions are'} folded
+                  under this one: explained by it, and not listed on the panel.
                 </p>
                 <ul className="ad-related">
                   {ctx.data!.symptoms.map((s) => <Related key={s.id} a={s} onOpen={openOther} />)}
@@ -388,8 +437,8 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
             )}
           </section>
 
-          <section className="ad-section ad-record">
-            <h4>Record</h4>
+          <details className="ad-section ad-record">
+            <summary><h4>Record</h4></summary>
             <dl className="kv">
               <dt>Raised by</dt>
               <dd>
@@ -413,7 +462,7 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
                 <button type="button" className="link-button" onClick={() => navigator.clipboard?.writeText(`${window.location.origin}/alarms/${alarm.id}`)}>copy link</button>
               </dd>
             </dl>
-          </section>
+          </details>
         </div>
       </div>
     </div>
