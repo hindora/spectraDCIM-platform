@@ -4693,7 +4693,7 @@ export interface AnomalyIncident {
               /** The worst it has been, kept until it closes: what an
                *  incident's severity reads from. `worst` is what is open now. */
               peak?: string; recovering_since?: string | null;
-              peak_class?: 'alarm' | 'alert';
+              peak_class?: 'alarm' | 'alert'; peak_members?: number;
               air_side?: 'room' | null;
               /** The cascade by room: each room has its own response. */
               by_room?: { room_id: string | null; room_name: string | null; alarms: number;
@@ -4709,6 +4709,8 @@ export interface AnomalyIncidentAlarm {
   message: string | null; first_seen: string; cleared_at: string | null;
   is_symptom: boolean; root_cause_alarm_id: string | null;
   role: 'root' | 'peer' | 'folded' | 'member'; tier: string | null;
+  response_class?: 'alarm' | 'alert' | null; room_name?: string | null;
+  acknowledged_at?: string | null; acknowledged_by?: string | null;
 }
 /** A machine an incident names as failed, with the alarm it failed on. */
 export interface IncidentFailed {
@@ -4735,8 +4737,24 @@ export interface AnomalyIncidentDetail extends AnomalyIncident {
   alarms: AnomalyIncidentAlarm[];
   /** How many there are, cap or not. */
   alarm_total?: number;
-  findings: { id: string; detector_id: string; device_id: string; device_name: string;
-              state: string; summary: string; first_seen: string; last_seen: string }[];
+  findings: { id: string; detector_id: string; detector_name?: string | null;
+              device_id: string; device_name: string;
+              state: string; summary: string; first_seen: string; last_seen: string;
+              expected?: number | null; observed?: number | null; alarm_id?: string | null }[];
+  /** The incident as a record: the moments its response is measured
+   *  between, what was done, and this machine's earlier incidents. */
+  record?: {
+    acknowledged_at: string | null; acknowledged_by: string | null;
+    cause_cleared_at: string | null;
+    log: { ts: string; action: string; severity: string | null; actor: string | null;
+           detail: unknown; device_name: string | null; alarm_type: string }[];
+    earlier: { id: string; title: string; opened_at: string; resolved_at: string | null;
+               peak: string | null }[];
+    earlier_30d: number;
+  };
+  /** What a person concluded: the cause, and what was done. */
+  closing_note?: string | null; closing_note_by?: string | null;
+  closing_note_at?: string | null;
 }
 
 export type FindingState = 'open' | 'acknowledged' | 'dismissed' | 'confirmed' | 'resolved';
@@ -6180,6 +6198,11 @@ export const api = {
 
   anomalyIncident: (id: string) =>
     request<AnomalyIncidentDetail>(`/anomalies/incidents/${id}`),
+  /** Write the incident's closing note; empty removes it. */
+  setIncidentNote: (id: string, note: string) =>
+    request<{ ok: boolean }>(`/anomalies/incidents/${id}/note`, {
+      method: 'PUT', body: JSON.stringify({ note }),
+    }),
 
   anomalyDetectors: () => request<{ items: AnomalyDetector[] }>('/anomalies/detectors'),
   anomalyExpected: (deviceId: string, window?: { from: string; to: string }) => {

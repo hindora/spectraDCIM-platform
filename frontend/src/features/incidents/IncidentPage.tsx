@@ -27,7 +27,7 @@ import './incidents.css';
 
 const TABS = [
   { id: 'alarms', label: 'Alarms' },
-  { id: 'findings', label: 'Findings' },
+  { id: 'findings', label: 'Anomalies' },
   { id: 'record', label: 'Record' },
 ] as const;
 type Tab = typeof TABS[number]['id'];
@@ -270,8 +270,8 @@ export function IncidentPage() {
         ))}
       </div>
       <div className="dv-tab" id="ip-panel" role="tabpanel" aria-labelledby={`ip-tab-${tab}`}>
-        {tab === 'alarms' && <AlarmTable inc={inc} rooms={rooms} onAlarm={openAlarm} />}
-        {tab === 'findings' && <FindingTable inc={inc} />}
+        {tab === 'alarms' && <AlarmTable inc={inc} onAlarm={openAlarm} />}
+        {tab === 'findings' && <FindingTable inc={inc} onAlarm={openAlarm} />}
         {tab === 'record' && <RecordCard inc={inc} />}
       </div>
 
@@ -825,59 +825,190 @@ function Timeline({ inc, root, onAlarm }: {
 
 // ---------------------------------------------------------------- tables
 
-function AlarmTable({ inc, rooms, onAlarm }: {
+/** One facet as the segmented strip every other filter wears: an ALL cell
+ *  first (pressed when nothing else is, and the way to clear), the count in
+ *  each cell, cells in a strip combining as OR and strips as AND. The counts
+ *  are of the whole incident, so a pressed cell can be compared with its
+ *  neighbours. */
+function FacetStrip({ label, entries, on, onChange }: {
+  label: string; entries: { key: string; label: string; n: number }[];
+  on: string[]; onChange: (next: string[]) => void;
+}) {
+  const shown = entries.filter((e) => e.n > 0 || on.includes(e.key));
+  if (shown.length < 2) return null;
+  const toggle = (k: string) => onChange(on.includes(k) ? on.filter((x) => x !== k) : [...on, k]);
+  return (
+    <div className="ip-facet">
+      <span className="ip-facet-k">{label}</span>
+      <div className="seg ip-seg" role="group" aria-label={`${label} filter`}>
+        <button type="button" className={on.length === 0 ? 'active' : ''} aria-pressed={on.length === 0}
+                onClick={() => onChange([])}>All</button>
+        {shown.map((e) => (
+          <button key={e.key} type="button" className={on.includes(e.key) ? 'active' : ''}
+                  aria-pressed={on.includes(e.key)} onClick={() => toggle(e.key)}>
+            {e.label}<span className="n">{e.n.toLocaleString()}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** An alarm's state as the two facts it is: has anybody answered, and is it
+ *  still true. */
+const alarmState = (a: AnomalyIncidentAlarm) =>
+  (a.state === 'CLEARED' ? 'cleared' : a.state === 'ACKNOWLEDGED' ? 'acknowledged' : 'unacknowledged');
+const STATE_WORD: Record<string, string> = {
+  unacknowledged: 'Unacknowledged', acknowledged: 'Acknowledged', cleared: 'Returned to normal',
+};
+
+type AlarmSort = 'severity' | 'device' | 'alarm' | 'room' | 'raised' | 'lasted';
+
+function AlarmTable({ inc, onAlarm }: {
   inc: AnomalyIncidentDetail;
-  rooms: NonNullable<AnomalyIncidentDetail['evidence']['by_room']>;
   onAlarm: (id: string) => void;
 }) {
-  const [role, setRole] = useState('');
-  const [sev, setSev] = useState('');
+  const [states, setStates] = useState<string[]>([]);
+  const [classes, setClasses] = useState<string[]>([]);
+  const [sevs, setSevs] = useState<string[]>([]);
+  const [roles, setRoles] = useState<string[]>([]);
+  const [room, setRoom] = useState('');
+  const [kind, setKind] = useState('');
   const [text, setText] = useState('');
-  const items = useMemo(() => inc.alarms
-    .filter((a) => !role || a.role === role)
-    .filter((a) => !sev || a.severity === sev)
-    .filter((a) => !text || a.device_name.toLowerCase().includes(text.toLowerCase()) || a.alarm_type.toLowerCase().includes(text.toLowerCase()))
-    .sort((a, b) => (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9) || a.first_seen.localeCompare(b.first_seen)),
-  [inc, role, sev, text]);
-  const { rows, foot } = usePaged(items, { noun: 'alarms' });
-  const sevs = [...new Set(inc.alarms.map((a) => a.severity))].sort((a, b) => (SEV_RANK[a] ?? 9) - (SEV_RANK[b] ?? 9));
-  void rooms;
+  const [sort, setSort] = useState<AlarmSort>('severity');
+  const [dir, setDir] = useState<1 | -1>(1);
+  const now = Date.now();
+  const lasted = (a: AnomalyIncidentAlarm) => (a.cleared_at ? ms(a.cleared_at) : now) - ms(a.first_seen);
+  const cls = (a: AnomalyIncidentAlarm) => (a.response_class === 'alert' ? 'alert' : 'alarm');
+
+  const all = inc.alarms;
+  const count = (f: (a: AnomalyIncidentAlarm) => string) => {
+    const n: Record<string, number> = {};
+    for (const a of all) n[f(a)] = (n[f(a)] ?? 0) + 1;
+    return n;
+  };
+  const nState = count(alarmState); const nClass = count(cls);
+  const nSev = count((a) => a.severity); const nRole = count((a) => a.role);
+  const roomsIn = [...new Set(all.map((a) => a.room_name ?? ''))].filter(Boolean).sort();
+  const kindsIn = [...new Set(all.map((a) => a.device_type))].sort();
+  // A room or a kind the incident no longer holds is cleared, never shown empty.
+  useEffect(() => { if (room && !roomsIn.includes(room)) setRoom(''); }, [room, roomsIn]);
+  useEffect(() => { if (kind && !kindsIn.includes(kind)) setKind(''); }, [kind, kindsIn]);
+
+  const q = text.trim().toLowerCase();
+  const items = useMemo(() => {
+    const pick = (a: AnomalyIncidentAlarm): string | number => (
+      sort === 'device' ? a.device_name.toLowerCase()
+        : sort === 'alarm' ? a.alarm_type
+          : sort === 'room' ? (a.room_name ?? '').toLowerCase()
+            : sort === 'raised' ? a.first_seen
+              : sort === 'lasted' ? lasted(a)
+                : (SEV_RANK[a.severity] ?? 9));
+    return all
+      .filter((a) => !states.length || states.includes(alarmState(a)))
+      .filter((a) => !classes.length || classes.includes(cls(a)))
+      .filter((a) => !sevs.length || sevs.includes(a.severity))
+      .filter((a) => !roles.length || roles.includes(a.role))
+      .filter((a) => !room || a.room_name === room)
+      .filter((a) => !kind || a.device_type === kind)
+      .filter((a) => !q || a.device_name.toLowerCase().includes(q)
+        || humanise(a.alarm_type).toLowerCase().includes(q))
+      .sort((a, b) => {
+        const l = pick(a); const r = pick(b);
+        if (l === r) return a.first_seen.localeCompare(b.first_seen);
+        return (l < r ? -1 : 1) * dir;
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inc, states, classes, sevs, roles, room, kind, q, sort, dir]);
+  const { rows, foot } = usePaged(items, { noun: 'conditions' });
+  const total = inc.alarm_total ?? all.length;
+
+  const head = (k: AlarmSort, label: string) => (
+    <th>
+      <button type="button" className={`sort ${sort === k ? 'on' : ''}`}
+              aria-sort={sort === k ? (dir === 1 ? 'ascending' : 'descending') : 'none'}
+              onClick={() => { if (sort === k) setDir((d) => (d === 1 ? -1 : 1)); else { setSort(k); setDir(k === 'lasted' ? -1 : 1); } }}>
+        {label}<span aria-hidden>{sort === k ? (dir === 1 ? ' ↑' : ' ↓') : ''}</span>
+      </button>
+    </th>
+  );
+  const download = () => {
+    const cell = (v: unknown) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const lines = [['Device', 'Device type', 'Room', 'Condition', 'Instance', 'Class', 'Severity', 'State',
+                    'Part', 'Raised', 'Cleared', 'Lasted (s)'].join(',')];
+    for (const a of items) {
+      lines.push([a.device_name, a.device_type, a.room_name ?? '', humanise(a.alarm_type), a.instance,
+                  cls(a), a.severity, STATE_WORD[alarmState(a)], ROLE_WORD[a.role] ?? a.role,
+                  a.first_seen, a.cleared_at ?? '', Math.round(lasted(a) / 1000)].map(cell).join(','));
+    }
+    const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
+    const el = document.createElement('a');
+    el.href = url; el.download = `incident-${inc.id.slice(0, 8)}-conditions.csv`; el.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <section>
-      <h3>Alarms in this incident<span className="lead">{items.length} of {inc.alarms.length}</span></h3>
-      <div className="ip-filters">
-        <label>Role
-          <select value={role} onChange={(e) => setRole(e.target.value)}>
-            <option value="">any</option>
-            {['root', 'peer', 'member', 'folded'].map((r) => <option key={r} value={r}>{ROLE_WORD[r]}</option>)}
-          </select>
-        </label>
-        <label>Severity
-          <select value={sev} onChange={(e) => setSev(e.target.value)}>
-            <option value="">any</option>
-            {sevs.map((s) => <option key={s} value={s}>{s.toLowerCase()}</option>)}
-          </select>
-        </label>
-        <label className="ip-search">Device or alarm
-          <input type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="CRAH-05" />
-        </label>
+      <h3>Conditions in this incident
+        <span className="lead">
+          {items.length.toLocaleString()} of {total.toLocaleString()}
+          {total > all.length ? ` · the first ${all.length.toLocaleString()} are listed` : ''}
+        </span>
+      </h3>
+      <div className="ip-facets">
+        <FacetStrip label="State" on={states} onChange={setStates}
+                    entries={['unacknowledged', 'acknowledged', 'cleared'].map((k) => ({ key: k, label: STATE_WORD[k], n: nState[k] ?? 0 }))} />
+        <FacetStrip label="Class" on={classes} onChange={setClasses}
+                    entries={[{ key: 'alarm', label: 'Alarm', n: nClass.alarm ?? 0 }, { key: 'alert', label: 'Alert', n: nClass.alert ?? 0 }]} />
+        <FacetStrip label="Severity" on={sevs} onChange={setSevs}
+                    entries={Object.keys(nSev).sort((a, b) => (SEV_RANK[a] ?? 9) - (SEV_RANK[b] ?? 9)).map((k) => ({ key: k, label: sevWord(k), n: nSev[k] }))} />
+        <FacetStrip label="Part" on={roles} onChange={setRoles}
+                    entries={['root', 'peer', 'member', 'folded'].map((k) => ({ key: k, label: ROLE_WORD[k], n: nRole[k] ?? 0 }))} />
       </div>
-      {items.length === 0 ? <p className="dv-empty">No alarm matches.</p> : (
+      <div className="asset-panel-filters ip-selects">
+        {roomsIn.length > 1 && (
+          <select value={room} onChange={(e) => setRoom(e.target.value)} aria-label="Room">
+            <option value="">All rooms</option>
+            {roomsIn.map((r) => <option key={r} value={r}>{r}</option>)}
+          </select>
+        )}
+        {kindsIn.length > 1 && (
+          <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Device type">
+            <option value="">All device types</option>
+            {kindsIn.map((k) => <option key={k} value={k}>{humanise(k)}</option>)}
+          </select>
+        )}
+        <input type="search" value={text} onChange={(e) => setText(e.target.value)}
+               placeholder="Device or condition" aria-label="Search device or condition" />
+        <button type="button" className="dv-act ip-export" onClick={download} disabled={items.length === 0}>
+          <ActionGlyph kind="open" />Export CSV
+        </button>
+      </div>
+      {items.length === 0 ? <p className="dv-empty">Nothing in this incident matches these filters.</p> : (
         <div className="table-frame">
           <table className="ip-table">
             <thead>
-              <tr><th>Device</th><th>Alarm</th><th>Severity</th><th>State</th><th>Role</th><th>Raised</th><th>Cleared</th></tr>
+              <tr>
+                {head('severity', 'Severity')}<th>Class</th>{head('device', 'Device')}{head('room', 'Room')}
+                {head('alarm', 'Condition')}<th>State</th><th>Part</th>
+                {head('raised', 'Raised')}{head('lasted', 'Lasted')}
+              </tr>
             </thead>
             <tbody>
               {rows.map((a) => (
                 <tr key={a.id} className={a.cleared_at ? 'is-cleared' : ''}>
-                  <td><Link to={`/devices/${a.device_id}`}>{a.device_name}</Link><span className="muted"> {humanise(a.device_type)}</span></td>
-                  <td><button type="button" className="linklike" onClick={() => onAlarm(a.id)}>{humanise(a.alarm_type)}</button>{a.instance && <span className="muted"> · {a.instance}</span>}</td>
                   <td><span className={`chip ${sevClass(a.severity)}`}><span className="dot" aria-hidden />{sevWord(a.severity)}</span></td>
-                  <td>{a.state.toLowerCase()}</td>
+                  <td><span className={`cls-pill ${cls(a)}`}>{cls(a) === 'alert' ? 'ALERT' : 'ALARM'}</span></td>
+                  <td><Link to={`/devices/${a.device_id}`}>{a.device_name}</Link><span className="muted"> {humanise(a.device_type)}</span></td>
+                  <td className="muted">{a.room_name ?? '—'}</td>
+                  <td><button type="button" className="linklike" onClick={() => onAlarm(a.id)}>{humanise(a.alarm_type)}</button>{a.instance && <span className="muted"> · {a.instance}</span>}</td>
+                  <td>
+                    {STATE_WORD[alarmState(a)]}
+                    {a.state === 'ACKNOWLEDGED' && a.acknowledged_by && <span className="muted"> by {a.acknowledged_by}</span>}
+                  </td>
                   <td><span className={`ip-role is-${a.role}`}>{ROLE_WORD[a.role] ?? a.role}</span></td>
                   <td className="num">{stamp(a.first_seen)}</td>
-                  <td className="num">{a.cleared_at ? stamp(a.cleared_at) : '—'}</td>
+                  <td className="num">{duration(ms(a.first_seen), a.cleared_at ? ms(a.cleared_at) : now)}{a.cleared_at ? '' : ' so far'}</td>
                 </tr>
               ))}
             </tbody>
@@ -889,28 +1020,45 @@ function AlarmTable({ inc, rooms, onAlarm }: {
   );
 }
 
-function FindingTable({ inc }: { inc: AnomalyIncidentDetail }) {
-  if (inc.findings.length === 0) {
+function FindingTable({ inc, onAlarm }: { inc: AnomalyIncidentDetail; onAlarm: (id: string) => void }) {
+  const rows = [...inc.findings].sort((a, b) => a.first_seen.localeCompare(b.first_seen));
+  const { rows: page, foot } = usePaged(rows, { noun: 'anomalies' });
+  if (rows.length === 0) {
     return (
       <section>
-        <h3>Findings</h3>
-        <p className="dv-empty">No detector flagged anything beyond the alarms.</p>
+        <h3>Anomalies</h3>
+        <p className="dv-empty">No detector flagged anything beyond the alarms: nothing was reading oddly before or during this incident.</p>
       </section>
     );
   }
+  // Did analysis see it coming? The earliest finding against the incident's start.
+  const lead = ms(inc.opened_at) - ms(rows[0].first_seen);
+  const fig = (v: number | null | undefined) => (v == null ? '—' : String(Math.round(v * 10) / 10));
   return (
     <section>
-      <h3>Anomaly findings on the same chain<span className="lead">{inc.findings.length}</span></h3>
+      <h3>Anomalies on the same chain<span className="lead">{rows.length}</span></h3>
+      <p className="ip-lede">
+        {lead > 60_000
+          ? <><b>Flagged {duration(0, lead)} before the incident opened</b>: {rows[0].detector_name ?? rows[0].detector_id} on {rows[0].device_name} was reading abnormally first.</>
+          : 'Nothing was flagged ahead of the incident: these readings turned abnormal as it unfolded.'}
+      </p>
       <div className="table-frame">
         <table className="ip-table">
-          <thead><tr><th>Detector</th><th>Device</th><th>What it saw</th><th>State</th><th>First</th><th>Last</th></tr></thead>
+          <thead><tr><th>What was checked</th><th>Device</th><th>What it saw</th><th>Expected</th><th>Observed</th><th>State</th><th>First seen</th><th>Last seen</th></tr></thead>
           <tbody>
-            {inc.findings.map((f) => (
-              <tr key={f.id}>
-                <td className="num">{f.detector_id}</td>
+            {page.map((f) => (
+              <tr key={f.id} className={ms(f.first_seen) < ms(inc.opened_at) ? 'is-early' : ''}>
+                <td>{f.detector_name ?? f.detector_id}<span className="muted"> {f.detector_name ? f.detector_id : ''}</span></td>
                 <td><Link to={`/devices/${f.device_id}`}>{f.device_name}</Link></td>
-                <td>{f.summary}</td>
-                <td>{f.state}</td>
+                <td>
+                  {f.alarm_id
+                    ? <button type="button" className="linklike" onClick={() => onAlarm(f.alarm_id!)}>{f.summary}</button>
+                    : f.summary}
+                  {ms(f.first_seen) < ms(inc.opened_at) && <span className="ip-early">before the incident</span>}
+                </td>
+                <td className="num">{fig(f.expected)}</td>
+                <td className="num">{fig(f.observed)}</td>
+                <td>{f.state === 'open' ? 'Still abnormal' : f.state === 'resolved' ? 'Back to normal' : humanise(f.state)}</td>
                 <td className="num">{stamp(f.first_seen)}</td>
                 <td className="num">{stamp(f.last_seen)}</td>
               </tr>
@@ -918,38 +1066,145 @@ function FindingTable({ inc }: { inc: AnomalyIncidentDetail }) {
           </tbody>
         </table>
       </div>
+      {foot}
     </section>
   );
 }
 
+/** What was done to the alarms that stand for the incident, in words. */
+function logLine(e: NonNullable<AnomalyIncidentDetail['record']>['log'][number]): { what: string; more?: string } {
+  const d = (e.detail ?? {}) as Record<string, unknown>;
+  const sev = (e.severity ?? '').toLowerCase();
+  switch (e.action) {
+    case 'raised': return { what: `Raised at ${sev}` };
+    case 'escalated': return { what: `Escalated to ${sev}` };
+    case 'deescalated': return { what: `Lowered to ${sev}` };
+    case 'acknowledged': return { what: 'Acknowledged', more: d.note ? `“${String(d.note)}”` : undefined };
+    case 'shelved': return { what: 'Shelved', more: d.note ? `“${String(d.note)}”` : undefined };
+    case 'unshelved': return { what: 'Returned from the shelf' };
+    case 'cleared': return { what: 'Cleared', more: d.reason ? String(d.reason) : undefined };
+    default: return { what: humanise(e.action) };
+  }
+}
+
 function RecordCard({ inc }: { inc: AnomalyIncidentDetail }) {
+  const qc = useQueryClient();
+  const rec = inc.record;
   const ev = inc.evidence;
+  const open = inc.state === 'open';
+  const t0 = ms(inc.opened_at);
+  const span = (iso?: string | null) => (iso ? duration(t0, ms(iso)) : null);
+  const [editing, setEditing] = useState(false);
+  const [note, setNote] = useState(inc.closing_note ?? '');
+  const save = useMutation({
+    mutationFn: () => api.setIncidentNote(inc.id, note),
+    onSuccess: () => { setEditing(false); qc.invalidateQueries({ queryKey: ['anomaly-incident', inc.id] }); },
+  });
+  const who = (a?: string | null) => (!a || a === 'system' ? 'the platform' : a === 'device' ? 'the device' : a === 'correlation' ? 'correlation' : a);
   const facts: [string, string][] = [
     ['Incident id', inc.id],
     ['Identity key', inc.root_key],
-    ['Tier', inc.tier],
-    ['State', inc.state],
-    ['Opened', inc.opened_at],
-    ['Last activity', inc.last_activity_at],
-    ['Resolved', inc.resolved_at ?? '—'],
-    ['Members on record', String(inc.member_count)],
-    ['Alarm ids held', String(inc.alarm_count)],
-    ['Correlator', ev.v_l5 != null ? `L5 v${String(ev.v_l5)}` : '—'],
-    ['Evidence kind', String(ev.kind ?? '—')],
-    ['Root alarm id', inc.root_alarm_id ?? '—'],
-    ['Root device id', inc.root_device_id ?? '—'],
+    ['Level', inc.tier],
+    ['Cause alarm id', inc.root_alarm_id ?? '—'],
+    ['Cause device id', inc.root_device_id ?? '—'],
     ['Datacenter id', inc.datacenter_id ?? '—'],
     ['Room id', inc.room_id ?? '—'],
+    ['Correlator', ev.v_l5 != null ? `L5 v${String(ev.v_l5)}` : '—'],
   ];
+  const tile = (value: string | null, label: string, pending: string) => (
+    <div className="dv-tile no-glyph"><b>{value ?? '—'}</b><span>{value ? label : pending}</span></div>
+  );
   return (
     <section>
-      <h3>Record<span className="lead">as the correlator keeps it</span></h3>
-      {inc.summary && <p className="ip-lede">{inc.summary}</p>}
-      <dl className="dv-facts">
-        {facts.map(([k, v]) => (
-          <div key={k} className="dv-fact"><dt className="k">{k}</dt><dd className="v mono">{v}</dd></div>
-        ))}
-      </dl>
+      <h3>Record<span className="lead">how it was answered, and what was learned</span></h3>
+
+      {/* The intervals a site reviews its response by. Each is measured from
+          the moment the incident opened. */}
+      <div className="dv-band ip-record-band">
+        {tile(span(rec?.acknowledged_at), `to acknowledge${rec?.acknowledged_by ? ` · ${rec.acknowledged_by}` : ''}`, 'not acknowledged')}
+        {tile(span(rec?.cause_cleared_at), 'until the cause was restored', 'cause not restored')}
+        {tile(open ? null : span(inc.resolved_at), 'to full recovery', 'still open')}
+        <div className="dv-tile no-glyph"><b>{sevWord(ev.peak ?? ev.worst ?? 'INFO')}</b><span>worst it reached</span></div>
+        {ev.peak_members != null && (
+          <div className="dv-tile no-glyph"><b>{Number(ev.peak_members).toLocaleString()}</b><span>conditions at its largest</span></div>
+        )}
+      </div>
+
+      <h4 className="ip-h4">Closing note</h4>
+      {!editing && (
+        inc.closing_note
+          ? <>
+              <p className="ip-quote ip-note">{inc.closing_note}</p>
+              <p className="ip-hint">
+                {inc.closing_note_by ?? 'An operator'}, {stamp(inc.closing_note_at)}
+                {atLeast('operator') && <> · <button type="button" className="linklike" onClick={() => { setNote(inc.closing_note ?? ''); setEditing(true); }}>Edit</button></>}
+              </p>
+            </>
+          : <p className="dv-empty">
+              No closing note yet: the confirmed cause and what was done about it.
+              {atLeast('operator') && <> <button type="button" className="linklike" onClick={() => setEditing(true)}>Write it</button></>}
+            </p>
+      )}
+      {editing && (
+        <form className="ip-note-form" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+          <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={4} maxLength={4000} autoFocus
+                    aria-label="Closing note"
+                    placeholder="What the cause turned out to be, what was done, and what should change so it does not happen again" />
+          <div className="dv-tools">
+            <button type="submit" className="dv-act ip-primary" disabled={save.isPending}>
+              {save.isPending ? 'Saving…' : 'Save note'}
+            </button>
+            <button type="button" className="dv-act" onClick={() => setEditing(false)}>Cancel</button>
+          </div>
+          {save.error && <Notice tone="error">{String((save.error as Error).message)}</Notice>}
+        </form>
+      )}
+
+      <h4 className="ip-h4">What was done</h4>
+      {rec && rec.log.length > 0 ? (
+        <ol className="ip-log">
+          {rec.log.map((e, i) => {
+            const l = logLine(e);
+            return (
+              <li key={i}>
+                <time dateTime={e.ts}>{stamp(e.ts)}</time>
+                <span className="ip-log-what"><b>{l.what}</b> · {e.device_name ?? 'platform'} {humanise(e.alarm_type)}</span>
+                <span className="ip-log-by">{who(e.actor)}</span>
+                {l.more && <span className="ip-log-more">{l.more}</span>}
+              </li>
+            );
+          })}
+        </ol>
+      ) : <p className="dv-empty">Nothing has been recorded against the alarms that stand for this incident.</p>}
+
+      <h4 className="ip-h4">This machine before</h4>
+      {rec && rec.earlier.length > 0 ? (
+        <>
+          <p className="ip-lede">
+            {rec.earlier_30d > 0
+              ? <><b>{rec.earlier_30d} earlier {rec.earlier_30d === 1 ? 'incident' : 'incidents'} in the 30 days before this one</b> led by {inc.root_device_name}.</>
+              : <>No incident in the 30 days before this one; the last led by {inc.root_device_name} was {stamp(rec.earlier[0].opened_at)}.</>}
+          </p>
+          <ul className="ip-peers">
+            {rec.earlier.map((p) => (
+              <li key={p.id}>
+                <Link to={`/incidents/${p.id}`}>{p.title}</Link>
+                <span className="muted">{stamp(p.opened_at)}{p.resolved_at ? ` · lasted ${duration(ms(p.opened_at), ms(p.resolved_at))}` : ' · still open'}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : <p className="dv-empty">The first incident on record led by {inc.root_device_name ?? 'this machine'}.</p>}
+
+      <details className="ip-fold">
+        <summary>Technical details</summary>
+        {inc.summary && <p className="ip-lede">{inc.summary}</p>}
+        <dl className="dv-facts">
+          {facts.map(([k, v]) => (
+            <div key={k} className="dv-fact"><dt className="k">{k}</dt><dd className="v mono">{v}</dd></div>
+          ))}
+        </dl>
+      </details>
     </section>
   );
 }

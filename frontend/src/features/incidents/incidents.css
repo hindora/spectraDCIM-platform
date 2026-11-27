@@ -245,3 +245,38 @@ button.ip-ev-title:hover { text-decoration: underline; }
 .ip-rail::-webkit-scrollbar { width: 10px; }
 .ip-rail::-webkit-scrollbar-track { background: transparent; }
 .ip-rail::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 5px; border: 2px solid var(--bg-raised); }
+
+/* --- the three tabs (2026-11-27) ------------------------------------------
+   Facets are the segmented strip at 28px with the count in each cell;
+   dimension filters are the 26px selects; the table sorts on its heads. */
+.ip-facets { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-bottom: 10px; }
+.ip-facet { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ip-facet-k { font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--text-faint); }
+.ip-seg button { height: 28px; padding: 0 10px; }
+.ip-seg button .n { margin-left: 6px; color: var(--text-faint); font-variant-numeric: tabular-nums; font-weight: 400; }
+.ip-selects { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.ip-selects select, .ip-selects input {
+  height: 26px; font-size: 0.76rem; max-width: 200px; padding: 0 8px;
+  background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius); color: var(--text);
+}
+.ip-selects input { flex: 1 1 200px; max-width: 320px; }
+.ip-selects select:focus-visible, .ip-selects input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ip-selects .ip-export { margin-left: auto; min-height: 26px; padding: 3px 10px 3px 8px; font-size: 12px; }
+.ip-table th .sort { background: none; border: 0; padding: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; cursor: pointer; }
+.ip-table th .sort:hover, .ip-table th .sort.on { color: var(--text); }
+.ip-table th .sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ip-table tr.is-early td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.ip-early { margin-left: 8px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
+.ip-record-band { margin: 4px 0 6px; }
+.ip-note { white-space: pre-wrap; }
+.ip-note-form { display: grid; gap: 8px; }
+.ip-note-form textarea {
+  width: 100%; padding: 8px 10px; font: inherit; font-size: 13px; line-height: 1.45; resize: vertical;
+  background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius); color: var(--text);
+}
+.ip-note-form textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ip-log { list-style: none; margin: 0; padding: 0; display: grid; }
+.ip-log li { display: grid; grid-template-columns: 130px 1fr auto; gap: 2px 14px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+.ip-log time { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ip-log-by { color: var(--text-muted); }
+.ip-log-more { grid-column: 2 / -1; color: var(--text-muted); }

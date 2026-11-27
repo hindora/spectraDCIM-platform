@@ -27,6 +27,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -248,6 +249,30 @@ async def list_incidents(
     for it in items[1:]:
         it.pop("total", None)
     return {"items": jsonable_encoder(items), "total": total}
+
+
+class ClosingNote(BaseModel):
+    #: Empty removes the note.
+    note: str = Field("", max_length=4000)
+
+
+@router.put("/incidents/{incident_id}/note",
+            summary="Write the incident's closing note: the cause, and what was done")
+async def put_incident_note(incident_id: str, body: ClosingNote, request: Request,
+                            session: AsyncSession = Depends(get_session),
+                            principal: Principal = Depends(require_role("operator")),
+                            ) -> dict[str, Any]:
+    _check_uuid(incident_id, "incident_id")
+    note = body.note.strip() or None
+    if not await correlator.set_closing_note(session, incident_id, note, principal.username):
+        raise _fail(404, "not_found", "no such incident")
+    ip, agent = audit.client_of(request)
+    await audit.record(session, actor=audit.actor_of(principal),
+                       action="incident.note", target_type="incident",
+                       target_id=incident_id, ip=ip, user_agent=agent,
+                       before=None, after={"note": note})
+    await session.commit()
+    return {"ok": True, "incident_id": incident_id}
 
 
 @router.get("/incidents/{incident_id}", summary="One incident, with its alarms and findings")

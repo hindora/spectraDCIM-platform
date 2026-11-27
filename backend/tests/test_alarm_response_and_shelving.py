@@ -129,3 +129,25 @@ def test_only_a_device_reported_alarm_on_a_silent_device_needs_a_hand():
     assert run(reconcile.ends_on_its_own(_Heard(True), trap)) is True
     assert run(reconcile.ends_on_its_own(_Heard(False), trap)) is False
     assert run(reconcile.ends_on_its_own(s, {"source": "snmp_trap", "device_id": None})) is False
+
+
+def test_an_incidents_closing_note_is_a_column_a_sweep_cannot_overwrite():
+    """The correlator rewrites `evidence` every pass; what a person concluded
+    lives beside it (migration 0138), attributed and timed, and empty removes it."""
+    from app.analytics import correlator
+
+    class _S:
+        rowcount = 1
+
+        async def execute(self, stmt, params=None):
+            self.sql, self.params = str(stmt), params
+            return self
+
+    s = _S()
+    assert asyncio.run(correlator.set_closing_note(s, "i", "condenser strainer blocked", "sam"))
+    assert "closing_note = CAST(:note AS text)" in s.sql and "evidence" not in s.sql
+    assert s.params == {"id": "i", "note": "condenser strainer blocked", "actor": "sam"}
+    migration = (BACKEND / "alembic" / "versions"
+                 / "0138_an_incident_has_a_closing_note.py").read_text(encoding="utf-8")
+    for col in ("closing_note", "closing_note_by", "closing_note_at"):
+        assert f'"{col}"' in migration and f"i.{col}" in correlator._INCIDENT_COLS

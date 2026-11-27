@@ -689,7 +689,8 @@ _INCIDENT_COLS = """
     i.datacenter_id::text AS datacenter_id, dc.code AS site_code, dc.name AS site_name,
     i.room_id::text AS room_id, r.name AS room_name,
     i.title, i.summary, i.member_count, i.evidence, i.opened_at, i.last_activity_at,
-    i.resolved_at, cardinality(i.member_alarm_ids) AS alarm_count
+    i.resolved_at, cardinality(i.member_alarm_ids) AS alarm_count,
+    i.closing_note, i.closing_note_by, i.closing_note_at
 """
 
 
@@ -820,6 +821,72 @@ async def _operator_view(session: AsyncSession, incident_id: str,
     return {"failed": failed, **counts, "response": guide, "ack": dict(ack) if ack else None}
 
 
+async def _record(session: AsyncSession, incident_id: str,
+                  inc: dict[str, Any]) -> dict[str, Any]:
+    """The incident as a record to learn from (ISA-18.2): the moments its
+    response is measured between, everything done to the alarms that stand
+    for it, and whether this machine has done it before.
+
+    * `acknowledged_at` / `cause_cleared_at` - with opened / resolved, the
+      three intervals a site reviews: time to acknowledge, time to restore the
+      cause, time to full recovery. The cause is restored when the last of
+      the failed machines' alarms cleared.
+    * `log` - alarm_history of the cause alarms and the common alarm: raised,
+      acknowledged, shelved, cleared, by whom.
+    * `earlier` - incidents with the same lead machine, newest first, and how
+      many in 30 days: a chiller that trips weekly is a different problem
+      from one that tripped once.
+    """
+    failed = inc.get("failed") or []
+    ack = inc.get("ack") or {}
+    lead_ids = sorted({f["alarm_id"] for f in failed} | ({ack["alarm_id"]} if ack else set()))
+    cleared = [f["cleared_at"] for f in failed]
+    cause_cleared_at = max(cleared) if failed and all(cleared) else None
+    log = (await session.execute(text("""
+        SELECT h.ts, h.action, h.severity::text AS severity, h.actor, h.detail,
+               d.name AS device_name, a.alarm_type
+          FROM alarm_history h JOIN alarm a ON a.id = h.alarm_id
+          LEFT JOIN device d ON d.id = a.device_id
+         WHERE h.alarm_id = ANY(CAST(:ids AS uuid[]))
+         ORDER BY h.ts LIMIT 400
+    """), {"ids": lead_ids})).mappings().all() if lead_ids else []
+    earlier = (await session.execute(text("""
+        SELECT i.id::text AS id, i.title, i.opened_at, i.resolved_at, i.evidence->>'peak' AS peak
+          FROM anomaly_incident i
+         WHERE i.root_device_id = CAST(:dev AS uuid) AND i.id <> CAST(:id AS uuid)
+           AND i.opened_at < CAST(:opened AS timestamptz)
+         ORDER BY i.opened_at DESC LIMIT 5
+    """), {"dev": inc.get("root_device_id"), "id": incident_id,
+           "opened": inc["opened_at"]})).mappings().all() if inc.get("root_device_id") else []
+    in_30d = await session.scalar(text("""
+        SELECT count(*) FROM anomaly_incident i
+         WHERE i.root_device_id = CAST(:dev AS uuid) AND i.id <> CAST(:id AS uuid)
+           AND i.opened_at < CAST(:opened AS timestamptz)
+           AND i.opened_at > CAST(:opened AS timestamptz) - interval '30 days'
+    """), {"dev": inc.get("root_device_id"), "id": incident_id,
+           "opened": inc["opened_at"]}) if inc.get("root_device_id") else 0
+    return {"acknowledged_at": ack.get("acknowledged_at"),
+            "acknowledged_by": ack.get("acknowledged_by"),
+            "cause_cleared_at": cause_cleared_at,
+            "log": [dict(r) for r in log], "earlier": [dict(r) for r in earlier],
+            "earlier_30d": int(in_30d or 0)}
+
+
+async def set_closing_note(session: AsyncSession, incident_id: str, note: str | None,
+                           actor: str) -> bool:
+    """Write (or, with None, remove) the incident's closing note."""
+    done = await session.execute(text("""
+        UPDATE anomaly_incident
+           SET closing_note = CAST(:note AS text),
+               closing_note_by = CASE WHEN CAST(:note AS text) IS NULL THEN NULL
+                                      ELSE CAST(:actor AS text) END,
+               closing_note_at = CASE WHEN CAST(:note AS text) IS NULL THEN NULL
+                                      ELSE now() END
+         WHERE id = CAST(:id AS uuid)
+    """), {"id": incident_id, "note": note, "actor": actor})
+    return bool(done.rowcount)
+
+
 async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any] | None:
     row = (await session.execute(text(f"""
         SELECT {_INCIDENT_COLS}, i.member_alarm_ids
@@ -845,11 +912,13 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
                d.device_type::text AS device_type, a.alarm_type, a.instance,
                a.severity::text AS severity, a.state::text AS state, a.message,
                a.first_seen, a.cleared_at, a.is_symptom, a.response_class, a.category,
+               a.acknowledged_at, a.acknowledged_by,
                a.root_cause_alarm_id::text AS root_cause_alarm_id,
-               COALESCE(rr.room_id, d.room_id)::text AS room_id
+               COALESCE(rr.room_id, d.room_id)::text AS room_id, rm.name AS room_name
           FROM alarm a JOIN device d ON d.id = a.device_id
           LEFT JOIN rack rk ON rk.id = d.rack_id
           LEFT JOIN rack_row rr ON rr.id = rk.row_id
+          LEFT JOIN room rm ON rm.id = COALESCE(rr.room_id, d.room_id)
          WHERE (a.id = ANY(CAST(:ids AS uuid[])) OR a.incident_id = CAST(:inc AS uuid))
            AND NOT {restatement_sql('a')}
          ORDER BY a.first_seen
@@ -891,10 +960,14 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
              for r in reach.values()),
             key=lambda r: (SEVERITY_RANK.get(r["worst"], 9), -r["alarms"]))}
     out.update(await _operator_view(session, incident_id, out))
+    out["record"] = await _record(session, incident_id, out)
     out["findings"] = [dict(f) for f in (await session.execute(text("""
-        SELECT f.id::text AS id, f.detector_id, f.device_id::text AS device_id,
-               d.name AS device_name, f.state, f.summary, f.first_seen, f.last_seen
+        SELECT f.id::text AS id, f.detector_id, det.name AS detector_name,
+               f.device_id::text AS device_id, d.name AS device_name, f.state, f.summary,
+               f.first_seen, f.last_seen, f.expected::float8 AS expected,
+               f.observed::float8 AS observed, f.alarm_id::text AS alarm_id
           FROM anomaly_finding f JOIN device d ON d.id = f.device_id
+          LEFT JOIN anomaly_detector det ON det.id = f.detector_id
          WHERE f.incident_id = CAST(:id AS uuid)
          ORDER BY f.first_seen
     """), {"id": incident_id})).mappings().all()]
