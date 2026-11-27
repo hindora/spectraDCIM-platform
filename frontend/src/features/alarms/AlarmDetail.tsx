@@ -94,7 +94,13 @@ function Related({ a, onOpen }: { a: AlarmRelated; onOpen: (id: string) => void 
 /** The measured series around the alarm, with the limit it crossed. */
 function Measured({ alarm }: { alarm: Alarm }) {
   const from = Date.parse(alarm.first_seen) - HOUR;
-  const to = Math.min(Date.now(), (alarm.cleared_at ? Date.parse(alarm.cleared_at) : Date.now()) + HOUR / 2);
+  // Fixed when the alarm is opened. `to` is in the query key, and read from
+  // the clock on every render it made a new key each time: the series was
+  // fetched again about once a second, the answer was never the one on
+  // screen, and the chart stayed on "Reading the last hours…" for good.
+  const to = useMemo(
+    () => Math.min(Date.now(), (alarm.cleared_at ? Date.parse(alarm.cleared_at) : Date.now()) + HOUR / 2),
+    [alarm.id, alarm.cleared_at]);
   const q = useQuery({
     queryKey: ['alarm-series', alarm.id, alarm.metric_key, to],
     queryFn: () => api.history(alarm.device_id, [alarm.metric_key!],
