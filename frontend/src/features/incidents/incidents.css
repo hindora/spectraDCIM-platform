@@ -223,3 +223,25 @@ button.ip-ev-title:hover { text-decoration: underline; }
 
 .ip-skel-card p { margin: 6px 0 0; }
 .ip-skel-card p + p { width: 60%; }
+
+/* --- the operator's half (2026-11-27) -------------------------------------
+   Severity, class and the two facts of its state above the title; the
+   answer among the tools; what failed as a list of equals. */
+.ip-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 6px; }
+.ip-fact { color: var(--text-muted); }
+.ip-fact.is-waiting { color: var(--text); font-weight: 600; }
+.dv-act.ip-primary { border-color: var(--accent); }
+.dv-act.ip-primary .act-glyph { color: var(--accent); }
+.dv-act:disabled { opacity: .55; cursor: default; }
+.ip-ticket { display: inline-flex; }
+.ip-failed { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.ip-failed .ip-alarm-line { width: 100%; }
+.ip-failed .ip-alarm-line.is-back { opacity: .7; }
+.ip-failed .ip-alarm-line.is-back .sev { color: var(--ok); }
+.ip-response .ad-guide { margin-top: 2px; }
+/* The rail scrolls with the thin bar every other panel has, not the
+   browser's bright one. */
+.ip-rail { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.ip-rail::-webkit-scrollbar { width: 10px; }
+.ip-rail::-webkit-scrollbar-track { background: transparent; }
+.ip-rail::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 5px; border: 2px solid var(--bg-raised); }

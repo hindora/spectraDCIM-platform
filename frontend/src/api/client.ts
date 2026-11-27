@@ -4693,6 +4693,7 @@ export interface AnomalyIncident {
               /** The worst it has been, kept until it closes: what an
                *  incident's severity reads from. `worst` is what is open now. */
               peak?: string; recovering_since?: string | null;
+              peak_class?: 'alarm' | 'alert';
               air_side?: 'room' | null;
               /** The cascade by room: each room has its own response. */
               by_room?: { room_id: string | null; room_name: string | null; alarms: number;
@@ -4709,7 +4710,27 @@ export interface AnomalyIncidentAlarm {
   is_symptom: boolean; root_cause_alarm_id: string | null;
   role: 'root' | 'peer' | 'folded' | 'member'; tier: string | null;
 }
+/** A machine an incident names as failed, with the alarm it failed on. */
+export interface IncidentFailed {
+  device_id: string; device_name: string; device_type: string;
+  alarm_id: string; alarm_type: string; instance: string; severity: string;
+  first_seen: string; cleared_at: string | null;
+  /** Its cause alarm is still open. */
+  down: boolean;
+}
+
 export interface AnomalyIncidentDetail extends AnomalyIncident {
+  /** The machines that failed, as equals, the lead first. */
+  failed?: IncidentFailed[];
+  /** What is still open, in the alarm panel's two classes. */
+  open_alarms?: number;
+  open_alerts?: number;
+  /** What to do about it (draft until a site reviews it). */
+  response?: AlarmResponse | null;
+  /** The alarm that stands for the incident on the console: acknowledging
+   *  it is acknowledging the incident. */
+  ack?: { alarm_id: string; state: string; acknowledged_by: string | null;
+          acknowledged_at: string | null; ack_note: string | null } | null;
   /** Every alarm the incident ever held, open or cleared, up to a cap. */
   alarms: AnomalyIncidentAlarm[];
   /** How many there are, cap or not. */

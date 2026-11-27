@@ -753,6 +753,73 @@ async def list_incidents(session: AsyncSession, *, states: list[str], device_id:
 INCIDENT_ALARM_CAP = 5000
 
 
+async def _operator_view(session: AsyncSession, incident_id: str,
+                         inc: dict[str, Any]) -> dict[str, Any]:
+    """What the incident page needs to be read by the person answering it
+    (ISA-18.2): what failed and whether each is still down, how much of it
+    needs a response, what to do, and whether anybody has taken it.
+
+    * `failed` - the machines the title counts (evidence.machines), as
+      equals, each with the alarm it failed on and that alarm's state. The
+      page used to name one of three chillers the cause and list the others
+      as "peers".
+    * `open_alarms` / `open_alerts` - what is still open, in the two classes
+      the alarm panel counts, so the page and the row that opened it agree.
+    * `response` - the cause's guidance (core/response_guide.py; draft text),
+      saying first when every machine of the kind is down.
+    * `ack` - the alarm that stands for the incident on the console: its
+      common alarm once it is a cascade, else its cause alarm. Acknowledging
+      THAT is acknowledging the incident; there is no second record to keep
+      in step.
+    """
+    from app.core import response_guide
+
+    ev = inc.get("evidence") or {}
+    alarms = inc["alarms"]
+    cause = next((a for a in alarms if a["role"] == "root"), None)
+    by_dev: dict[str, dict[str, Any]] = {}
+    for a in alarms:
+        if a["role"] in ("root", "peer"):
+            cur = by_dev.get(a["device_id"])
+            # The one still open, else the latest: a machine is "down" while
+            # any of its cause alarms is.
+            if cur is None or (cur["state"] == "CLEARED" and a["state"] != "CLEARED"):
+                by_dev[a["device_id"]] = a
+    order = [d for d in (ev.get("machines") or []) if d in by_dev]
+    order += [d for d in by_dev if d not in order]
+    failed = [{"device_id": d, "device_name": by_dev[d]["device_name"],
+               "device_type": by_dev[d]["device_type"], "alarm_id": by_dev[d]["id"],
+               "alarm_type": by_dev[d]["alarm_type"], "instance": by_dev[d]["instance"],
+               "severity": by_dev[d]["severity"], "first_seen": by_dev[d]["first_seen"],
+               "cleared_at": by_dev[d]["cleared_at"],
+               "down": by_dev[d]["state"] != "CLEARED"} for d in order]
+
+    live = [a for a in alarms if a["state"] != "CLEARED"]
+    counts = {"open_alarms": sum(1 for a in live if a.get("response_class") != "alert"),
+              "open_alerts": sum(1 for a in live if a.get("response_class") == "alert")}
+
+    guide = response_guide.guide_for(cause["alarm_type"], cause.get("category")) if cause else None
+    kinds = {f["device_type"] for f in failed}
+    if guide and len(failed) > 1 and len(kinds) == 1:
+        kind = kinds.pop().replace("_", " ")
+        guide = {**guide, "consequence": (
+            f"{len(failed)} {kind}s failed together, so there may be no standby left to "
+            f"carry the load. " + guide["consequence"])}
+
+    ack = (await session.execute(text("""
+        SELECT a.id::text AS alarm_id, a.state::text AS state, a.acknowledged_by,
+               a.acknowledged_at, a.ack_note
+          FROM alarm a
+         WHERE (a.alarm_type = 'cascade_incident'
+                AND a.attributes->>'incident_id' = :inc)
+            OR a.id = CAST(:cause AS uuid)
+         ORDER BY (a.alarm_type = 'cascade_incident') DESC,
+                  (a.state <> 'CLEARED') DESC, a.first_seen DESC
+         LIMIT 1
+    """), {"inc": incident_id, "cause": cause["id"] if cause else None})).mappings().first()
+    return {"failed": failed, **counts, "response": guide, "ack": dict(ack) if ack else None}
+
+
 async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any] | None:
     row = (await session.execute(text(f"""
         SELECT {_INCIDENT_COLS}, i.member_alarm_ids
@@ -777,7 +844,7 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
         SELECT a.id::text AS id, a.device_id::text AS device_id, d.name AS device_name,
                d.device_type::text AS device_type, a.alarm_type, a.instance,
                a.severity::text AS severity, a.state::text AS state, a.message,
-               a.first_seen, a.cleared_at, a.is_symptom,
+               a.first_seen, a.cleared_at, a.is_symptom, a.response_class, a.category,
                a.root_cause_alarm_id::text AS root_cause_alarm_id,
                COALESCE(rr.room_id, d.room_id)::text AS room_id
           FROM alarm a JOIN device d ON d.id = a.device_id
@@ -823,6 +890,7 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
               "devices": len(r["devices"]), "worst": _worst(r["severities"])}
              for r in reach.values()),
             key=lambda r: (SEVERITY_RANK.get(r["worst"], 9), -r["alarms"]))}
+    out.update(await _operator_view(session, incident_id, out))
     out["findings"] = [dict(f) for f in (await session.execute(text("""
         SELECT f.id::text AS id, f.detector_id, f.device_id::text AS device_id,
                d.name AS device_name, f.state, f.summary, f.first_seen, f.last_seen

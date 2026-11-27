@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
-  api, type AnomalyIncidentAlarm, type AnomalyIncidentDetail, type Series,
+  api, atLeast, type AnomalyIncidentAlarm, type AnomalyIncidentDetail, type Series,
 } from '../../api/client';
+import { StatusChip } from '../../components/StatusChip';
+import { TicketChip } from '../alarms/TicketChip';
 import { CategoryGlyph } from '../../components/CategoryGlyph';
 import { ActionGlyph } from '../../components/ActionGlyph';
 import { Notice } from '../../components/Notice';
@@ -130,6 +132,16 @@ export function IncidentPage() {
   const closeAlarm = () =>
     setParams((p) => { p.delete('alarm'); return p; }, { replace: true });
 
+  const qc = useQueryClient();
+  const ack = useMutation({
+    mutationFn: () => api.acknowledgeAlarm(q.data!.ack!.alarm_id),
+    onSuccess: () => {
+      for (const key of [['anomaly-incident'], ['alarms'], ['alarm'], ['estate-alarms'], ['alarm-board']]) {
+        qc.invalidateQueries({ queryKey: key });
+      }
+    },
+  });
+
   if (!isUuid(id) || isNotFound(q.error)) {
     return (
       <div className="dv-page">
@@ -158,6 +170,7 @@ export function IncidentPage() {
     .sort((a, b) => (SEV_RANK[a.worst] ?? 9) - (SEV_RANK[b.worst] ?? 9) || b.alarms - a.alarms);
   const devices = new Set(inc.alarms.map((a) => a.device_id)).size;
   const folded = inc.evidence.folded ?? inc.alarms.filter((a) => a.role === 'folded').length;
+  const acked = inc.ack?.state === 'ACKNOWLEDGED' || Boolean(inc.ack?.acknowledged_at);
 
   return (
     <div className="dv-page ip-page">
@@ -172,33 +185,56 @@ export function IncidentPage() {
 
       <header className={`dv-head${open && worst ? ` sev-${sevWord(worst)}` : ''}`}>
         <div className="dv-title">
-          <h2>
-            {inc.title}
-            <span className={`chip ip-state ${open ? 'is-open' : 'is-done'}`}>
-              <span className="dot" aria-hidden />{open ? 'Open' : 'Resolved'}
+          {/* What an alarm summary owes its reader (ISA-18.2): how urgent,
+              which class, and its state as two facts - has anybody taken it,
+              and is it still happening. "Open" said neither. */}
+          <div className="ip-tags">
+            {worst && <StatusChip status={worst} />}
+            <span className={`cls-pill ${inc.evidence.peak_class === 'alert' ? 'alert' : 'alarm'}`}>
+              {inc.evidence.peak_class === 'alert' ? 'ALERT' : 'ALARM'}
             </span>
-          </h2>
+            {open && inc.ack && (
+              <span className={`ip-fact${acked ? '' : ' is-waiting'}`}>
+                {acked ? `Acknowledged${inc.ack.acknowledged_by ? ` by ${inc.ack.acknowledged_by}` : ''}` : 'Unacknowledged'}
+              </span>
+            )}
+            <span className="ip-fact">
+              {!open ? `Resolved ${stamp(inc.resolved_at)}`
+                : inc.evidence.recovering_since
+                  ? `Recovering since ${clock(inc.evidence.recovering_since).slice(0, 5)}`
+                  : `Active for ${relativeTime(inc.opened_at).replace(/ ago$/, '')}`}
+            </span>
+          </div>
+          <h2>{inc.title}</h2>
           <p className="subtitle">
             {inc.site_code && <span title={inc.site_name ?? undefined}>{inc.site_code}</span>}
             {inc.site_code && inc.room_id ? ' · ' : ''}
             {inc.room_id && <Link to={`/?room=${inc.room_id}`}>{inc.room_name}</Link>}
             {inc.site_code || inc.room_id ? ' · ' : ''}
-            {worst && <span className={`ip-sev ${sevClass(worst)}`}>{sevWord(worst)}</span>}
-            {worst ? ' · ' : ''}{cause.word}
+            {cause.word}
             {' · opened '}{stamp(inc.opened_at)}
             {open
               ? <> · last activity {relativeTime(inc.last_activity_at)}</>
               : <> · resolved {stamp(inc.resolved_at)}</>}
           </p>
           <div className="dv-tools">
+            {/* The answer first, then the ways out of the page. Acknowledging
+                the incident is acknowledging the one alarm that stands for it. */}
+            {open && inc.ack && !acked && atLeast('operator') && (
+              <button type="button" className="dv-act ip-primary" disabled={ack.isPending}
+                      onClick={() => ack.mutate()}>
+                <ActionGlyph kind="check" />{ack.isPending ? 'Acknowledging…' : 'Acknowledge'}
+              </button>
+            )}
+            {inc.ack && <span className="ad-actions ip-ticket"><TicketChip alarmId={inc.ack.alarm_id} /></span>}
             {inc.root_alarm_id && (
               <button type="button" className="dv-act" onClick={() => openAlarm(inc.root_alarm_id!)}>
-                <ActionGlyph kind="open" />Open root alarm
+                <ActionGlyph kind="open" />Cause alarm
               </button>
             )}
             {inc.root_device_id && (
               <Link className="dv-act" to={`/devices/${inc.root_device_id}`}>
-                <ActionGlyph kind="open" />Root device
+                <ActionGlyph kind="open" />Cause device
               </Link>
             )}
             {inc.room_id && (
@@ -209,11 +245,13 @@ export function IncidentPage() {
             <CopyLink />
           </div>
         </div>
-        <Band inc={inc} open={open} devices={devices} rooms={rooms.length} folded={folded} peers={peers.length} />
+        <Band inc={inc} open={open} devices={devices} rooms={rooms.length} />
       </header>
+      {ack.error && <Notice tone="error">{String((ack.error as Error).message)}</Notice>}
 
       <div className="ip-grid">
         <div className="dv-col">
+          <ResponseCard inc={inc} />
           <CauseCard inc={inc} root={root} peers={peers} folded={folded} onAlarm={openAlarm} />
           <ReachCard inc={inc} rooms={rooms} cause={cause.glyph} />
           <EvidenceCard inc={inc} root={root} />
@@ -283,11 +321,53 @@ function IncidentSkeleton() {
   );
 }
 
+/** The correlator's roles, in the words of the person reading: what
+ *  started it, what failed alongside, and what followed - shown on the
+ *  console, or folded under the cause and off it. */
+const ROLE_WORD: Record<string, string> = {
+  root: 'cause', peer: 'failed with it', member: 'consequence', folded: 'consequence, folded',
+};
+
+// ------------------------------------------------------------- response
+
+/** What to do about it (ISA-18.2 alarm response), before anything else on
+ *  the page: the consequence of waiting, the action, and the time there is.
+ *  The cause's guidance, in draft until a site reviews it - and saying so. */
+function ResponseCard({ inc }: { inc: AnomalyIncidentDetail }) {
+  const g = inc.response;
+  if (!g) return null;
+  const within = g.respond_within_min;
+  return (
+    <section className="dv-card ip-response">
+      <h3>Response</h3>
+      <dl className="ad-guide">
+        <dt>If nothing is done</dt><dd>{g.consequence}</dd>
+        <dt>What to do</dt><dd>{g.action}</dd>
+        {within != null && inc.state === 'open' && (
+          <>
+            <dt>Respond within</dt>
+            <dd><b>{within === 0 ? 'Now' : within < 60 ? `${within} min` : `${Math.round(within / 60)} h`}</b></dd>
+          </>
+        )}
+      </dl>
+      {!g.reviewed && (
+        <p className="ip-hint">
+          Draft guidance from general practice. Not yet reviewed for this site; the site procedure comes first.
+        </p>
+      )}
+    </section>
+  );
+}
+
 // ----------------------------------------------------------------- band
 
-function Band({ inc, open, devices, rooms, folded, peers }: {
-  inc: AnomalyIncidentDetail; open: boolean; devices: number; rooms: number; folded: number; peers: number;
+function Band({ inc, open, devices, rooms }: {
+  inc: AnomalyIncidentDetail; open: boolean; devices: number; rooms: number;
 }) {
+  const failed = inc.failed ?? [];
+  const down = failed.filter((f) => f.down).length;
+  const kinds = new Set(failed.map((f) => f.device_type));
+  const kind = kinds.size === 1 ? humanise(failed[0].device_type).toLowerCase() : 'machine';
   // The duration ticks while the incident is open; a resolved one is a fact.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -303,15 +383,28 @@ function Band({ inc, open, devices, rooms, folded, peers }: {
         <b>{duration(ms(inc.opened_at), end)}</b>
         <span>{open ? 'open for' : 'lasted'}</span>
       </div>
-      <div className="dv-tile no-glyph">
-        <b>{(inc.alarm_total ?? inc.alarms.length).toLocaleString()}</b>
-        <span>{folded > 0 ? `alarms · ${folded} folded` : 'alarms'}</span>
-      </div>
+      {/* What failed, and how much of it still is. */}
+      {failed.length > 0 && (
+        <div className={`dv-tile no-glyph${open && down > 0 ? ' tone-critical' : ''}`}>
+          <b>{open ? `${down} of ${failed.length}` : failed.length}</b>
+          <span>{failed.length === 1 ? kind : `${kind}s`}{open ? ' still down' : ' failed'}</span>
+        </div>
+      )}
+      {/* The alarm panel's two figures, never added: what must be answered,
+          and what is only worth knowing. Open now, while it is open. */}
+      {open && inc.open_alarms != null ? (
+        <>
+          <div className="dv-tile no-glyph"><b>{inc.open_alarms.toLocaleString()}</b><span>alarms open</span></div>
+          <div className="dv-tile no-glyph"><b>{(inc.open_alerts ?? 0).toLocaleString()}</b><span>alerts open</span></div>
+        </>
+      ) : (
+        <div className="dv-tile no-glyph">
+          <b>{(inc.alarm_total ?? inc.alarms.length).toLocaleString()}</b>
+          <span>conditions in all</span>
+        </div>
+      )}
       <div className="dv-tile no-glyph"><b>{devices}</b><span>devices</span></div>
       <div className="dv-tile no-glyph"><b>{rooms}</b><span>{rooms === 1 ? 'room' : 'rooms'}</span></div>
-      {peers > 0 && (
-        <div className="dv-tile no-glyph"><b>{peers}</b><span>{peers === 1 ? 'peer unit' : 'peer units'}</span></div>
-      )}
       {inc.findings.length > 0 && (
         <div className="dv-tile no-glyph"><b>{inc.findings.length}</b><span>findings</span></div>
       )}
@@ -346,9 +439,15 @@ function CauseCard({ inc, root, peers, folded, onAlarm }: {
   const lead = root && peers.length
     ? Math.max(...peers.map((p) => ms(p.first_seen))) - ms(root.first_seen) : null;
   const why: string[] = [];
-  if (root) why.push(`${humanise(root.tier ?? inc.tier)} tier: the earliest open root in this scope`);
-  if (peers.length) why.push(`${peers.length} more ${peers.length === 1 ? 'unit' : 'units'} stopped within ${duration(0, lead ?? 0)} of it: ${peers.map((p) => p.device_name).join(', ')}`);
-  if (folded > 0) why.push(`${folded} ${folded === 1 ? 'alarm' : 'alarms'} downstream were folded under it, so the console shows one line, not ${folded + 1}`);
+  if (root) why.push(`${root.device_name} raised the earliest cause alarm at the ${humanise(root.tier ?? inc.tier).toLowerCase()} level`);
+  if (peers.length) why.push(`${peers.length} more ${peers.length === 1 ? 'unit' : 'units'} failed within ${duration(0, lead ?? 0)} of it: ${peers.map((p) => p.device_name).join(', ')}`);
+  if (folded > 0) why.push(`${folded} ${folded === 1 ? 'condition' : 'conditions'} downstream are explained by it, so the console shows one line, not ${folded + 1}`);
+  // The machines to list: the server's, or the cause alone on an old record.
+  const failed = inc.failed?.length ? inc.failed : root ? [{
+    device_id: root.device_id, device_name: root.device_name, device_type: root.device_type,
+    alarm_id: root.id, alarm_type: root.alarm_type, instance: root.instance,
+    severity: root.severity, first_seen: root.first_seen, cleared_at: root.cleared_at,
+    down: root.state !== 'CLEARED' }] : [];
   if (ev.air_side === 'room') why.push('the heat is on the room’s air side, which this unit serves');
 
   if (inc.tier === 'room' || !root) {
@@ -362,47 +461,46 @@ function CauseCard({ inc, root, peers, folded, onAlarm }: {
 
   return (
     <section className="dv-card ip-cause">
-      <h3>Cause</h3>
-      <div className="ip-root">
-        <Link to={`/devices/${root.device_id}`} className="ip-root-name">{root.device_name}</Link>
-        <span className="muted"> {humanise(root.device_type)}{inc.room_name ? ` · ${inc.room_name}` : ''}</span>
-      </div>
-      <button type="button" className={`ip-alarm-line sev-${sevWord(root.severity)}`} onClick={() => onAlarm(root.id)}
-              title="Open this alarm">
-        <span className="sev">{sevWord(root.severity)}</span>
-        <span className="type">{humanise(root.alarm_type)}{root.instance ? ` · ${root.instance}` : ''}</span>
-        <span className="when">since {stamp(root.first_seen)}{root.cleared_at ? ` · cleared ${clock(root.cleared_at)}` : ' · still open'}</span>
-      </button>
+      <h3>What failed<span className="lead">
+        {failed.length > 1 ? `${failed.filter((f) => f.down).length} of ${failed.length} still down` : inc.room_name ?? ''}
+      </span></h3>
+      {/* Every machine that failed, as an equal: its condition, since when,
+          and whether it is back. Three chillers down is three lines, not a
+          cause and two "peers". The first is the one the incident is named
+          for. */}
+      <ul className="ip-failed">
+        {failed.map((f) => (
+          <li key={f.device_id}>
+            <button type="button" className={`ip-alarm-line sev-${sevWord(f.severity)}${f.down ? '' : ' is-back'}`}
+                    onClick={() => onAlarm(f.alarm_id)} title="Open this alarm">
+              <span className="sev">{f.down ? sevWord(f.severity) : 'back'}</span>
+              <span className="type">
+                <b>{f.device_name}</b> {humanise(f.alarm_type)}{f.instance ? ` · ${f.instance}` : ''}
+              </span>
+              <span className="when">
+                since {clock(f.first_seen)}{f.cleared_at ? ` · cleared ${clock(f.cleared_at)}` : ' · still down'}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
       {root.message && <p className="ip-quote">{root.message}</p>}
-
-      {why.length > 0 && (
-        <>
-          <h4 className="ip-h4">Why this root</h4>
-          <ul className="ip-why">{why.map((w) => <li key={w}>{w}</li>)}</ul>
-        </>
+      {failed.length > 1 && (
+        <p className="ip-hint">Look for what they share first: feeder, controls, chilled water.</p>
       )}
 
-      {peers.length > 0 && (
-        <>
-          <h4 className="ip-h4">Down with it</h4>
-          <ul className="ip-peers">
-            {peers.map((p) => (
-              <li key={p.id}>
-                <Link to={`/devices/${p.device_id}`}>{p.device_name}</Link>
-                <button type="button" className="linklike" onClick={() => onAlarm(p.id)}>
-                  {humanise(p.alarm_type)}
-                </button>
-                <span className="muted">{clock(p.first_seen)}</span>
-              </li>
-            ))}
-          </ul>
-          <p className="ip-hint">Look for what they share first: feeder, controls, chilled water.</p>
-        </>
+      {/* How the platform chose this cause: for whoever doubts it, after
+          whoever has to act on it. */}
+      {why.length > 0 && (
+        <details className="ip-fold">
+          <summary>How the cause was worked out</summary>
+          <ul className="ip-why">{why.map((w) => <li key={w}>{w}</li>)}</ul>
+        </details>
       )}
 
       {others.length > 0 && (
         <details className="ip-fold">
-          <summary>{others.length} other {others.length === 1 ? 'candidate' : 'candidates'} for the root</summary>
+          <summary>{others.length} other {others.length === 1 ? 'alarm' : 'alarms'} that could have been the cause</summary>
           <ul className="ip-peers">
             {others.map((aid) => {
               const a = inc.alarms.find((x) => x.id === aid);
@@ -655,7 +753,8 @@ function Timeline({ inc, root, onAlarm }: {
     return n;
   });
   const roleWord = (kind: EvKind, sev?: string) =>
-    (kind === 'clear' ? 'cleared' : kind === 'resolved' ? '' : kind) + (sev && kind !== 'clear' ? ` · ${sevWord(sev)}` : '');
+    (kind === 'clear' ? 'cleared' : kind === 'resolved' ? '' : (ROLE_WORD[kind] ?? kind))
+    + (sev && kind !== 'clear' ? ` · ${sevWord(sev)}` : '');
 
   let lastDay = '';
   return (
@@ -750,7 +849,7 @@ function AlarmTable({ inc, rooms, onAlarm }: {
         <label>Role
           <select value={role} onChange={(e) => setRole(e.target.value)}>
             <option value="">any</option>
-            {['root', 'peer', 'member', 'folded'].map((r) => <option key={r} value={r}>{r}</option>)}
+            {['root', 'peer', 'member', 'folded'].map((r) => <option key={r} value={r}>{ROLE_WORD[r]}</option>)}
           </select>
         </label>
         <label>Severity
@@ -776,7 +875,7 @@ function AlarmTable({ inc, rooms, onAlarm }: {
                   <td><button type="button" className="linklike" onClick={() => onAlarm(a.id)}>{humanise(a.alarm_type)}</button>{a.instance && <span className="muted"> · {a.instance}</span>}</td>
                   <td><span className={`chip ${sevClass(a.severity)}`}><span className="dot" aria-hidden />{sevWord(a.severity)}</span></td>
                   <td>{a.state.toLowerCase()}</td>
-                  <td><span className={`ip-role is-${a.role}`}>{a.role}</span></td>
+                  <td><span className={`ip-role is-${a.role}`}>{ROLE_WORD[a.role] ?? a.role}</span></td>
                   <td className="num">{stamp(a.first_seen)}</td>
                   <td className="num">{a.cleared_at ? stamp(a.cleared_at) : '—'}</td>
                 </tr>
