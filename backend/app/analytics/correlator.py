@@ -369,14 +369,17 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
         opened += created
         updated += not created
         # ISA-18.2 flood suppression: the consequences are folded, and in their
-        # place ONE common alarm carries the cascade at its worst member's
-        # severity - the alarm an email rule and a ticket follow. Only for a
+        # place ONE common alarm carries the cascade - the alarm an email rule
+        # and a ticket follow. At the incident's PEAK severity, like every
+        # other reading of it: at the worst still open it stepped down as the
+        # estate recovered, and an event that was critical sent "lowered to
+        # warning" while people were still working it. Only for a
         # cascade (three devices or more): one hot rack under a CRAH alarm is
         # already said by the CRAH alarm.
         member_devs_all = {m["device_id"] for m in g["members"]}
         if len(member_devs_all) >= CASCADE_MIN_DEVICES:
             act = await _raise_common(session, rdev=rdev, tier=tier, title=title,
-                                      severity=evidence["worst"], incident_id=inc_id,
+                                      severity=evidence["peak"], incident_id=inc_id,
                                       members=len(g["members"]), now=now)
             if act:
                 actions.append(act)
