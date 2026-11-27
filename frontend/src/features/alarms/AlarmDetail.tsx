@@ -37,8 +37,14 @@ function unitOf(key?: string | null): string {
   if (/utilization|_pct$|humidity/.test(k)) return '%';
   return '';
 }
-const withUnit = (v: number, unit: string) =>
-  `${v}${unit === '%' || unit === '\u00b0C' ? '' : unit ? ' ' : ''}${unit}`;
+/** Stored units are the database's spelling ("pct", "C"); a reading wears
+ *  the sign an operator reads. */
+const SIGN: Record<string, string> = {
+  pct: '%', percent: '%', C: '\u00b0C', degC: '\u00b0C', celsius: '\u00b0C' };
+const withUnit = (v: number, stored: string) => {
+  const unit = SIGN[stored] ?? stored;
+  return `${v}${unit === '%' || unit === '\u00b0C' ? '' : unit ? ' ' : ''}${unit}`;
+};
 
 /** The two things ISA-18.2 keeps apart about an alarm: whether the condition
  *  is still true, and whether anybody has answered it. One word ("active")
