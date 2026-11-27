@@ -14,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.alarms import correlation, link_correlation, rule_edit
+from app.alarms import correlation, link_correlation, reconcile, rule_edit
 from app.alarms.service import bump_rules_version
 from app.core import audit, response_guide
 from app.core.alert_taxonomy import CATEGORIES, DETECTIONS, RELATIONS, RESPONSE_CLASSES
@@ -166,6 +166,10 @@ async def get_alarm(
     # What to do about it (ISA-18.2 alarm response): consequence, action and
     # the time available. Draft text until a site reviews it - see the module.
     alarm["response"] = response_guide.guide_for(alarm["alarm_type"], alarm.get("category"))
+    # False only for an open alarm nothing but a person can end: the detail
+    # then offers Clear by hand beside Acknowledge instead of under More.
+    alarm["ends_on_its_own"] = (alarm["state"] == "CLEARED"
+                                or await reconcile.ends_on_its_own(session, alarm))
     return alarm
 
 

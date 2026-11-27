@@ -1829,6 +1829,9 @@ export interface Alarm {
   shelved_until?: string | null;
   shelved_by?: string | null;
   shelve_note?: string | null;
+  /** False when nothing but a person can end it: reported by a device the
+   *  platform can no longer hear (GET /alarms/{id} only). */
+  ends_on_its_own?: boolean;
   /** What to do about it (GET /alarms/{id} only). */
   response?: AlarmResponse | null;
 }

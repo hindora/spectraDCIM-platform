@@ -99,3 +99,33 @@ def test_the_migration_and_the_code_agree_and_the_worker_returns_shelves():
     # A window that took over an operator's shelf hands it back when it ends.
     maint = (BACKEND / "app" / "repositories" / "maintenance.py").read_text(encoding="utf-8")
     assert "WHEN a.shelved_until > now() THEN 'operator'" in maint
+
+
+def test_only_a_device_reported_alarm_on_a_silent_device_needs_a_hand():
+    """Clear by hand sits beside Acknowledge for the one alarm nothing else
+    can end, and under More for the rest."""
+    from app.alarms import reconcile
+
+    class _Heard:
+        def __init__(self, heard):
+            self.heard, self.asked = heard, 0
+
+        async def execute(self, stmt, params=None):
+            self.asked += 1
+            assert params["fresh_s"] == reconcile.SEEING_IT_S
+            return self
+
+        def scalar(self):
+            return self.heard
+
+    run = asyncio.run
+    # A rule's or a detector's alarm is ended by its own evidence: not asked.
+    s = _Heard(False)
+    assert run(reconcile.ends_on_its_own(s, {"source": "threshold", "device_id": "d"}))
+    assert run(reconcile.ends_on_its_own(s, {"source": "analytics", "device_id": "d"}))
+    assert s.asked == 0
+    # A trap on a device still talking ages out; on a silent one it stands.
+    trap = {"source": "snmp_trap", "device_id": "d"}
+    assert run(reconcile.ends_on_its_own(_Heard(True), trap)) is True
+    assert run(reconcile.ends_on_its_own(_Heard(False), trap)) is False
+    assert run(reconcile.ends_on_its_own(s, {"source": "snmp_trap", "device_id": None})) is False

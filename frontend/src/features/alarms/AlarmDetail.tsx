@@ -261,6 +261,11 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
   const openOther = (id: string) => { if (onOpenAlarm) onOpenAlarm(id); };
   const st = standing(alarm);
   const byOperator = alarm.shelved_reason === 'operator';
+  // Nothing but a person can end it (see reconcile.ends_on_its_own).
+  const stuck = open && alarm.ends_on_its_own === false && atLeast('operator');
+  const clearByHand = () => {
+    if (window.confirm('Clear this alarm by hand? If the condition is still true it will be raised again.')) clear.mutate();
+  };
   const guide = alarm.response;
   const alert = alarm.response_class === 'alert';
   const history = ctx.data?.history ?? [];
@@ -340,6 +345,15 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
                 <ActionGlyph kind="clock" />Shelve
               </button>
             )}
+            {/* In the row only for the alarm nothing else can end - reported
+                by a device the platform can no longer hear. Every other alarm
+                ends when its condition does, and keeps this under More. */}
+            {stuck && (
+              <button className="act" disabled={clear.isPending} onClick={clearByHand}
+                      title="The platform cannot hear this device, so nothing can end this alarm for it.">
+                <ActionGlyph kind="check" />{clear.isPending ? 'Clearing…' : 'Clear by hand'}
+              </button>
+            )}
             <TicketChip alarmId={alarm.id} />
             {alarm.device_id && (
               <Link className="act" to={`/devices/${alarm.device_id}`}>
@@ -354,14 +368,14 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
             {/* An alarm ends when its condition does. Ending it by hand is
                 for the one that cannot report its own return to normal, so
                 it sits apart from the answer every alarm takes. */}
-            {open && atLeast('operator') && (
+            {open && atLeast('operator') && !stuck && (
               <details className="ad-more">
                 <summary>More</summary>
                 <div className="ad-more-pop">
-                  <button disabled={clear.isPending} onClick={() => { if (window.confirm('Clear this alarm by hand? If the condition is still true it will be raised again.')) clear.mutate(); }}>
+                  <button disabled={clear.isPending} onClick={clearByHand}>
                     {clear.isPending ? 'Clearing…' : 'Clear by hand'}
                   </button>
-                  <p className="ad-note">Only when the device cannot report that the condition has ended.</p>
+                  <p className="ad-note">This alarm ends on its own when its condition does. Clear it by hand only if you know that will not happen.</p>
                 </div>
               </details>
             )}

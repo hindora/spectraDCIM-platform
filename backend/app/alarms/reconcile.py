@@ -200,6 +200,33 @@ REASSERT_GRACE_S = 1800
 #: fleet except the 600 s network one, which is exactly at it.
 SEEING_IT_S = 660
 
+async def ends_on_its_own(session: AsyncSession, alarm: dict[str, Any]) -> bool:
+    """Whether anything but a person can end this open alarm.
+
+    Every alarm here is ended by evidence: a rule's clear band, a detector, a
+    polled state, or - for a trap nothing can measure - silence from a device
+    that is still talking (the three paths above). The one alarm none of them
+    reaches is a device-reported one (`RECONCILABLE_SOURCES`) on a device the
+    platform can no longer hear: `_AGED_OUT` keeps it on purpose, because a
+    machine gone dark is when its alarms matter most, and so it stands until
+    the device returns or somebody ends it.
+
+    That is the case the detail offers Clear by hand for in its main row. It
+    is the same freshness test `_AGED_OUT` applies, so the button and the
+    timer cannot disagree about which alarms the timer will get to.
+    """
+    if alarm.get("source") not in RECONCILABLE_SOURCES:
+        return True
+    if not alarm.get("device_id"):
+        return False
+    return bool((await session.execute(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM telemetry_sample t
+             WHERE t.device_id = CAST(:d AS uuid)
+               AND t.ts > now() - make_interval(secs => :fresh_s))
+    """), {"d": alarm["device_id"], "fresh_s": SEEING_IT_S})).scalar())
+
+
 #: Point events, not conditions. A cold start happened and is over: there is
 #: nothing still wrong and nothing that will ever send a clear, so the only
 #: honest life for the alarm is a short one. Still subject to the telemetry
