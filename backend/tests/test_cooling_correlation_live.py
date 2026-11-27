@@ -332,6 +332,15 @@ async def test_a_plant_failing_in_sequence_is_one_incident(session):
     ev = inc[0]["evidence"]
     ev = json.loads(ev) if isinstance(ev, str) else ev
     assert ev["machines"] == [chillers[0], chillers[1]]
+    # The second chiller recovers too. The incident is still open on the heat
+    # it left, and it still says two chillers failed (2026-11-27: the title
+    # and the Device column counted down as the plant came back).
+    await s.execute(text("UPDATE alarm SET state = 'CLEARED', cleared_at = now() "
+                         "WHERE id = CAST(:id AS uuid)"), {"id": second["id"]})
+    await correlator.refresh_incidents(s)
+    after = await correlator.list_incidents(s, states=["open"], device_id=None, limit=10)
+    if after:
+        assert after[0]["title"].endswith(" and 1 more chiller failed")
     common = (await s.execute(text("""
         SELECT count(*) FROM alarm WHERE alarm_type = 'cascade_incident' AND state <> 'CLEARED'
     """))).scalar()

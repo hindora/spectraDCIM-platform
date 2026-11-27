@@ -187,10 +187,19 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
 
     open_rows = (await session.execute(text("""
         SELECT root_key, tier, datacenter_id::text AS datacenter_id, room_id::text AS room_id,
-               title, opened_at
+               title, opened_at,
+               ARRAY(SELECT jsonb_array_elements_text(
+                         COALESCE(evidence->'machines', '[]'::jsonb))) AS machines
           FROM anomaly_incident WHERE state = 'open' AND root_key LIKE 'device:%'
     """))).mappings().all()
     open_titles = {r["root_key"]: r["title"] for r in open_rows}
+    # The machines each open incident has already named. An incident keeps
+    # them until it closes: all-chillers, 2026-11-27 - as the chillers came
+    # back one by one the title counted down from "and 2 more chillers
+    # failed" to nothing and the Device column from three names to one,
+    # while the rooms they had heated were still recovering. What failed in
+    # an event does not un-fail as it recovers.
+    open_machines = {r["root_key"]: set(r["machines"] or ()) for r in open_rows}
     open_since = {r["root_key"]: r["opened_at"] for r in open_rows}
     groups = _merge_by_scope(graph, groups, [dict(r) for r in open_rows])
 
@@ -277,9 +286,11 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
             graph, rdev=rdev, tier=tier, taken=taken, cause_alarms=cause_alarms,
             root_devices={r["device_id"] for r in g["roots"].values()},
             opened_at=began.timestamp())
+        held = {d for d in open_machines.get(key, ()) if d in graph.nodes} - {rdev}
         other_plant = ({r["device_id"] for r in merged}
                        | {a["device_id"] for a in also
-                          if graph.nodes[a["device_id"]].tier == "plant"}) - {rdev}
+                          if graph.nodes[a["device_id"]].tier == "plant"}
+                       | (held if tier in ("plant", "power") else set())) - {rdev}
         if other_plant and tier in ("plant", "power"):
             n = len(other_plant) + 1
             # Name the machines when they are all of one kind: "2 more
@@ -297,7 +308,8 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
         peers += [{"id": a["id"], "device_id": a["device_id"]} for a in also]
         # Other machines only: a second condition on the anchor itself (docs/40
         # C2) is in the incident and is not another unit.
-        other_units = {p["device_id"] for p in peers} - {rdev}
+        other_units = ({p["device_id"] for p in peers}
+                       | (held if tier == "unit" else set())) - {rdev}
         if other_units and tier == "unit":
             n_units = len(other_units) + 1
             title += f" and {n_units - 1} more cooling unit{'s' if n_units > 2 else ''}"
