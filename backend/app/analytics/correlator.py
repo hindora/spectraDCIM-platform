@@ -30,7 +30,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.alarms import cooling_correlation as cc
-from app.core.alert_taxonomy import restatement_sql
+from app.core.alert_taxonomy import response_class_for, restatement_sql
 from app.core.logging import get_logger
 from app.integrations.config import SEVERITY_RANK
 
@@ -189,7 +189,10 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
         SELECT root_key, tier, datacenter_id::text AS datacenter_id, room_id::text AS room_id,
                title, opened_at,
                ARRAY(SELECT jsonb_array_elements_text(
-                         COALESCE(evidence->'machines', '[]'::jsonb))) AS machines
+                         COALESCE(evidence->'machines', '[]'::jsonb))) AS machines,
+               evidence->>'peak' AS peak,
+               (evidence->>'peak_members')::int AS peak_members,
+               evidence->>'recovering_since' AS recovering_since
           FROM anomaly_incident WHERE state = 'open' AND root_key LIKE 'device:%'
     """))).mappings().all()
     open_titles = {r["root_key"]: r["title"] for r in open_rows}
@@ -200,6 +203,12 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
     # while the rooms they had heated were still recovering. What failed in
     # an event does not un-fail as it recovers.
     open_machines = {r["root_key"]: set(r["machines"] or ()) for r in open_rows}
+    # And how bad it has been. ISA-18.2 fixes an alarm's priority to the
+    # event, not to how much of it is left: the incident keeps its PEAK
+    # severity and its largest size until it closes, and says it is
+    # recovering instead of reading as a smaller problem (2026-11-27: a plant
+    # failure read WARNING / ALERT while its last servers cooled).
+    open_peak = {r["root_key"]: r for r in open_rows}
     open_since = {r["root_key"]: r["opened_at"] for r in open_rows}
     groups = _merge_by_scope(graph, groups, [dict(r) for r in open_rows])
 
@@ -337,6 +346,17 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
                 key=lambda d: graph.nodes[d].name if d in graph.nodes else d)],
             "by_room": _by_room(graph, g["members"], room_names),
         }
+        before = open_peak.get(key)
+        evidence["peak"] = _worst([evidence["worst"], *([before["peak"]] if before
+                                                        and before["peak"] else [])])
+        evidence["peak_class"] = response_class_for(evidence["peak"])
+        size = len(g["members"]) + len(linked)
+        evidence["peak_members"] = max(size, (before["peak_members"] or 0) if before else 0)
+        # Recovering: every cause alarm has cleared and consequences remain.
+        # Stamped the first pass that sees it, kept after; unset if a cause
+        # returns.
+        evidence["recovering_since"] = None if open_roots else (
+            (before["recovering_since"] if before else None) or now.isoformat())
         seen_keys.add(key)
         alarm_ids = list(dict.fromkeys(
             list(g["roots"]) + [p["id"] for p in peers] + [m["id"] for m in g["members"]]))

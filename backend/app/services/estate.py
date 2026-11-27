@@ -1955,7 +1955,15 @@ async def alarm_board(session: AsyncSession, *, categories: list[str],
             # priority). An alarm if anything under it needs a response; an
             # alert only when all of it is informational. `worst` is its
             # severity: the worst open member, or the open root's.
-            "class": "alarm" if int(r["alarms"]) > 0 else "alert",
+            #
+            # An incident's are its own (its peak, kept while it recovers and
+            # the same on every panel); a fold takes its open root's class.
+            "class": r.get("ui_class") or ("alarm" if int(r["alarms"]) > 0 else "alert"),
+            # Set on an incident whose causes have all cleared: when that was
+            # first seen, how many conditions it held at its largest, and how
+            # many are still open - recovery is a STATE, not a lower severity.
+            "recovering_since": r.get("recovering_since"),
+            "peak_n": r.get("peak_n"), "open_n": r.get("open_n"),
             "since": r["since"], "last_seen": r.get("last_seen"),
             "n": int(r["n"]), "alarms": int(r["alarms"]),
             "rooms": int(r["rooms"]), "devices": int(r["devices"]),

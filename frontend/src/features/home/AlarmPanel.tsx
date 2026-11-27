@@ -535,8 +535,13 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                                 title={`${name} - open the incident`}>
                             <span className="n">{name}</span>
                           </Link>
+                          {/* Recovery is a state, said here; the severity
+                              beside it stays the event's own until it closes. */}
                           <span className="cause-sub">
-                            Incident · {i.devices.toLocaleString()} device{i.devices === 1 ? '' : 's'} affected
+                            {i.recovering_since
+                              ? `Incident · recovering since ${new Date(i.recovering_since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                                + (i.open_n != null && i.peak_n ? ` · ${i.open_n.toLocaleString()} of ${i.peak_n.toLocaleString()} conditions still open` : '')
+                              : `Incident · ${i.devices.toLocaleString()} device${i.devices === 1 ? '' : 's'} affected`}
                           </span>
                         </>
                       ) : (

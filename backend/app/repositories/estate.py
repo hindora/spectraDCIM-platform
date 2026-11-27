@@ -2598,9 +2598,18 @@ async def alarm_board(session: AsyncSession, *,
                    -- The root's severity counts only while it is open: a
                    -- chiller that cleared an hour ago does not make the last
                    -- WARNING under its incident read CRITICAL.
-                   LEAST(g.worst_rank, CASE WHEN r.state <> 'CLEARED'
-                                            THEN {_rank('r.severity::text')} ELSE 9 END)
-                       AS worst_rank,
+                   --
+                   -- An INCIDENT is the exception, and reads its own peak
+                   -- (evidence.peak): the severity of the event, the same on
+                   -- every panel whatever slice of it this panel holds, and
+                   -- kept while it recovers. A category panel used to build
+                   -- the row from that category's members alone, so one plant
+                   -- failure was CRITICAL on one panel and WARNING on another.
+                   CASE WHEN e.on AND i.evidence->>'peak' IS NOT NULL
+                        THEN {_rank("i.evidence->>'peak'")}
+                        ELSE LEAST(g.worst_rank, CASE WHEN r.state <> 'CLEARED'
+                                   THEN {_rank('r.severity::text')} ELSE 9 END)
+                   END AS worst_rank,
                    COALESCE(CASE WHEN e.on THEN i.opened_at END, r.first_seen,
                             i.opened_at, g.first_seen) AS since,
                    COALESCE(e.on, false) AS is_incident,
@@ -2617,6 +2626,14 @@ async def alarm_board(session: AsyncSession, *,
                    CASE WHEN pa.id IS NOT NULL THEN g.last_seen END AS last_seen,
                    pd.id::text AS peer_device_id, pd.name AS peer_device_name,
                    pa.instance AS peer_instance,
+                   -- The row's class when it is not this panel's to derive:
+                   -- an incident's own, or the open root's of a fold.
+                   COALESCE(CASE WHEN e.on THEN i.evidence->>'peak_class' END,
+                            CASE WHEN r.state <> 'CLEARED' AND r.response_class = '{ALARM}'
+                                 THEN '{ALARM}' END) AS ui_class,
+                   CASE WHEN e.on THEN i.evidence->>'recovering_since' END AS recovering_since,
+                   CASE WHEN e.on THEN (i.evidence->>'peak_members')::int END AS peak_n,
+                   CASE WHEN e.on THEN i.member_count END AS open_n,
                    -- An incident's failed machines, the anchor first, as the
                    -- correlator listed them (evidence.machines).
                    CASE WHEN e.on THEN (
@@ -2658,7 +2675,8 @@ async def alarm_board(session: AsyncSession, *,
                    b.alarm_type, b.severity, d.id::text, d.name,
                    rm.id::text, rm.name, dc.code,
                    b.state, b.message, b.instance, b.response_class, b.last_seen,
-                   NULL::text, NULL::text, NULL::text, NULL::jsonb,
+                   NULL::text, NULL::text, NULL::text,
+                   NULL::text, NULL::text, NULL::int, NULL::int, NULL::jsonb,
                    d.name || ' ' || b.alarm_type || ' ' || rm.name || ' ' || dc.code
             FROM grp g
             JOIN base b        ON b.id = g.key

@@ -246,6 +246,16 @@ def test_the_board_lists_causes_and_alarms_worst_first_and_pages_in_the_database
     # response, an alert when all of it is informational.
     assert [i["class"] for i in out["items"]][:2] == ["alarm", "alert"]
     assert out["items"][0]["machines"] == []
+    # An incident reads its own peak, not this panel's slice of it, and its
+    # class likewise; recovery is carried as a state beside them.
+    assert "i.evidence->>'peak'" in s.sql and "i.evidence->>'peak_class'" in s.sql
+    row = _board_row(row_kind="cause", key="inc-2", is_incident=True, n=4, alarms=0,
+                     worst_rank=0, ui_class="alarm", recovering_since="2026-11-27T10:20:00+00:00",
+                     peak_n=729, open_n=4)
+    got = asyncio.run(svc.alarm_board(_BoardSession([row]),
+                                      categories=["it_equipment"]))["items"][0]
+    assert got["class"] == "alarm" and got["worst"] == "CRITICAL"      # not alert / warning
+    assert (got["peak_n"], got["open_n"]) == (729, 4) and got["recovering_since"]
     assert out["total"] == 3 and out["offset"] == 50
     assert s.params["limit"] == 25 and s.params["offset"] == 50 and s.params["q"] == "%ups%"
     assert "ORDER BY worst_rank, (row_kind <> 'cause')" in s.sql

@@ -4237,13 +4237,19 @@ export interface AlarmBoardItem {
   /** The row's own class: an alarm if anything open beneath it needs a
    *  response, an alert only when all of it is informational. */
   class: ResponseClass;
+  /** Kind `incident`, once every cause has cleared: when that was first
+   *  seen, the most conditions it held, and how many are still open. */
+  recovering_since?: string | null;
+  peak_n?: number | null;
+  open_n?: number | null;
   /** Kind `incident`: the machines that failed, the anchor first. */
   machines?: { id: string; name: string }[];
   n: number;
   alarms: number;
   rooms: number;
   devices: number;
-  /** The row's severity: its worst open member, or its open root's. */
+  /** The row's severity: its worst open member, or its open root's. An
+   *  incident's is its peak, kept until it closes. */
   worst: string;
 }
 export interface AlarmBoard { items: AlarmBoardItem[]; total: number; limit: number; offset: number }
