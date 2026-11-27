@@ -232,15 +232,16 @@ async def shelve(
                                   body.minutes, body.note.strip())
     if row is None:
         raise HTTPException(status.HTTP_409_CONFLICT,
-                            "alarm is cleared, or already shelved")
+                            "alarm is cleared, already shelved, or leads an incident "
+                            "(an incident cannot be shelved)")
     await repo.record_history(session, alarm_id=row["id"], device_id=row["device_id"],
                               action="shelved", severity=row["severity"],
                               actor=principal.username,
                               detail={"note": body.note.strip(), "minutes": body.minutes,
-                                      "until": row["shelved_until"].isoformat()})
+                                      "until": row["shelved_until"].isoformat(),
+                                      "folded": row["folded"]})
     # A shelved alarm does not colour its device, like every other shelf.
-    if row["device_id"]:
-        await repo.refresh_device_alarm_state(session, [row["device_id"]])
+    await repo.refresh_device_alarm_state(session, row["devices"])
     ip, agent = audit.client_of(request)
     await audit.record(session, actor=audit.actor_of(principal),
                        action="alarm.shelve", target_type="alarm",
@@ -267,8 +268,7 @@ async def unshelve(
     await repo.record_history(session, alarm_id=row["id"], device_id=row["device_id"],
                               action="unshelved", severity=row["severity"],
                               actor=principal.username)
-    if row["device_id"]:
-        await repo.refresh_device_alarm_state(session, [row["device_id"]])
+    await repo.refresh_device_alarm_state(session, row["devices"])
     ip, agent = audit.client_of(request)
     await audit.record(session, actor=audit.actor_of(principal),
                        action="alarm.unshelve", target_type="alarm",

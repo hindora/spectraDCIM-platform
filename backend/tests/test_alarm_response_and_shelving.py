@@ -34,6 +34,11 @@ def test_guidance_says_whether_anybody_reviewed_it():
     assert guide.guide_for(None) is None
 
 
+class _Rows:
+    def all(self):
+        return []
+
+
 class _Session:
     def __init__(self, row=None):
         self.row, self.sql, self.params = row, "", {}
@@ -44,6 +49,9 @@ class _Session:
 
     def mappings(self):
         return self
+
+    def scalars(self):
+        return _Rows()
 
     def first(self):
         return self.row
@@ -60,6 +68,12 @@ def test_a_shelf_is_time_limited_attributed_and_only_on_an_open_unshelved_alarm(
     assert s.params["reason"] == repo.SHELVE_REASON_OPERATOR == "operator"
     assert s.params["actor"] == "sam" and s.params["note"] == "waiting for the fan"
     assert repo.MAX_SHELVE_MINUTES == 24 * 60
+    # The whole row goes: what is folded under it is shelved with it, or the
+    # row stays on the board held by the condition beneath (live, 2026-11-27).
+    assert "root_cause_alarm_id = CAST(:id AS uuid) AND is_symptom" in s.sql
+    src = (BACKEND / "app" / "repositories" / "alarms.py").read_text(encoding="utf-8")
+    # And an incident's lead is not shelvable at all.
+    assert "AND NOT COALESCE(incident_lead, false)" in src
 
 
 def test_only_an_operators_shelf_is_lifted_or_expires():

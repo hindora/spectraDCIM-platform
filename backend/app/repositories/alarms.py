@@ -876,29 +876,60 @@ MAX_SHELVE_MINUTES = 24 * 60
 async def shelve_alarm(session: AsyncSession, alarm_id: str, actor: str,
                        minutes: int, note: str) -> dict[str, Any] | None:
     """Shelve one open alarm until `minutes` from now. None when it is not
-    open, or something already shelves it."""
+    open, something already shelves it, or it leads an incident.
+
+    What is shelved is the row an operator sees - the UI alarm - so the
+    conditions folded under it go with it, to the same minute. Shelving the
+    cause alone left its row on the board, held there by the one condition
+    beneath it (first live shelf, 2026-11-27).
+
+    An incident's lead is refused: it stands for every device under it, and
+    hiding a plant failure for a day is not what a shelf is for.
+    """
+    params = {"id": alarm_id, "actor": actor, "note": note, "minutes": minutes,
+              "reason": SHELVE_REASON_OPERATOR}
     row = (await session.execute(text("""
         UPDATE alarm SET shelved_reason = :reason, shelved_by = :actor,
                          shelve_note = :note,
                          shelved_until = now() + make_interval(mins => :minutes)
         WHERE id = CAST(:id AS uuid) AND state <> 'CLEARED' AND shelved_reason IS NULL
+          AND NOT COALESCE(incident_lead, false)
         RETURNING id::text, device_id::text, alarm_type, severity::text AS severity,
                   shelved_until
-    """), {"id": alarm_id, "actor": actor, "note": note, "minutes": minutes,
-           "reason": SHELVE_REASON_OPERATOR})).mappings().first()
-    return dict(row) if row else None
+    """), params)).mappings().first()
+    if row is None:
+        return None
+    folded = (await session.execute(text("""
+        UPDATE alarm SET shelved_reason = :reason, shelved_by = :actor,
+                         shelve_note = :note,
+                         shelved_until = now() + make_interval(mins => :minutes)
+        WHERE root_cause_alarm_id = CAST(:id AS uuid) AND is_symptom
+          AND state <> 'CLEARED' AND shelved_reason IS NULL
+        RETURNING device_id::text
+    """), params)).scalars().all()
+    return {**dict(row), "folded": len(folded),
+            "devices": sorted({row["device_id"], *folded} - {None})}
 
 
 async def unshelve_alarm(session: AsyncSession, alarm_id: str) -> dict[str, Any] | None:
     """Return an operator-shelved alarm to the console. None when it is not
     one: a window's or a lifecycle's shelf is not an operator's to lift here."""
+    params = {"id": alarm_id, "reason": SHELVE_REASON_OPERATOR}
     row = (await session.execute(text("""
         UPDATE alarm SET shelved_reason = NULL, shelved_until = NULL
         WHERE id = CAST(:id AS uuid) AND shelved_reason = :reason
         RETURNING id::text, device_id::text, alarm_type, severity::text AS severity,
                   shelved_by, shelve_note
-    """), {"id": alarm_id, "reason": SHELVE_REASON_OPERATOR})).mappings().first()
-    return dict(row) if row else None
+    """), params)).mappings().first()
+    if row is None:
+        return None
+    # And what was shelved with it.
+    folded = (await session.execute(text("""
+        UPDATE alarm SET shelved_reason = NULL, shelved_until = NULL
+        WHERE root_cause_alarm_id = CAST(:id AS uuid) AND shelved_reason = :reason
+        RETURNING device_id::text
+    """), params)).scalars().all()
+    return {**dict(row), "devices": sorted({row["device_id"], *folded} - {None})}
 
 
 async def expire_operator_shelves(session: AsyncSession) -> list[dict[str, Any]]:
@@ -919,6 +950,10 @@ async def operator_shelved(session: AsyncSession) -> list[dict[str, Any]]:
     rows = (await session.execute(text(
         _ALARM_SELECT + """
          WHERE a.shelved_reason = :reason AND a.state <> 'CLEARED'
+           -- The row that was shelved, not what went with it.
+           AND NOT (a.is_symptom AND EXISTS (
+                 SELECT 1 FROM alarm r WHERE r.id = a.root_cause_alarm_id
+                    AND r.shelved_reason = :reason AND r.state <> 'CLEARED'))
          ORDER BY a.shelved_until, a.id
          LIMIT 500"""), {"reason": SHELVE_REASON_OPERATOR})).mappings().all()
     return [dict(r) for r in rows]
