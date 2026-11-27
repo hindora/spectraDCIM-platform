@@ -210,6 +210,18 @@ def might_take_part(alarm_type: str, category: str | None,
 LEAD_S = 600          # a root may start this long after its symptom
 LAG_S = 3600          # ...and no more than this long before it
 RESTORE_HOLD_S = 600  # a cleared root still adopts new heat for this long
+#: How long after its cause cleared, with the room's air back to normal, a
+#: condition still open stops being that cause's consequence (operator's
+#: figure, 2026-11-27). See `let_go`.
+STANDS_ALONE_S = 1800
+
+#: The air itself: what says a room is still hot. `cpu_temp_high` is a heat
+#: symptom too, but it is the thing being judged here, not the evidence.
+AIR_TYPES = frozenset({
+    "ambient_temp_high", "ambient_temp_critical", "sensor_ambient_temp_high",
+    "sensor_ambient_temp_critical", "sensor_mid_temp_high", "sensor_outlet_temp_high",
+    "pdu_temp_high", "inlet_rate_of_change", "inlet_temp_high", "inlet_temp_critical"})
+AIR_METRICS = frozenset({"inlet_temperature", "ambient_temperature"})
 
 
 # --- the graph ----------------------------------------------------------------
@@ -775,6 +787,99 @@ async def _correlate_heat(session: AsyncSession, *, alarm: dict[str, Any], devic
     return {**root, "layer": "cooling"}
 
 
+_LET_GO = """
+    SELECT s.id::text AS id, s.device_id::text AS device_id, s.severity::text AS severity,
+           extract(epoch FROM (now() - r.cleared_at)) AS since_s,
+           -- Another cause open on the same machine, standing on its own and
+           -- in no incident: the worst of them, then the oldest.
+           (SELECT c.id::text FROM alarm c
+             WHERE c.device_id = s.device_id AND c.id <> s.id
+               AND c.state <> 'CLEARED' AND NOT c.is_symptom
+               AND NOT (coalesce(c.attributes, '{}'::jsonb) ? 'l5')
+               AND c.shelved_reason IS NULL AND c.alarm_type <> 'cascade_incident'
+             ORDER BY CASE c.severity::text WHEN 'CRITICAL' THEN 0 WHEN 'MAJOR' THEN 1
+                           WHEN 'MINOR' THEN 2 WHEN 'WARNING' THEN 3 ELSE 4 END,
+                      c.first_seen, c.id
+             LIMIT 1) AS other
+      FROM alarm s
+      JOIN alarm r  ON r.id = CAST(s.attributes->'l5'->>'root' AS uuid)
+      JOIN device d ON d.id = s.device_id
+     WHERE s.state <> 'CLEARED' AND s.attributes ? 'l5'
+       -- Its cause has cleared, and has been clear longer than the hold in
+       -- which a cleared root still adopts new heat - or this would be let
+       -- go and taken straight back.
+       AND r.state = 'CLEARED'
+       AND r.cleared_at < now() - make_interval(secs => :hold_s)
+       -- And the room has cooled: no air-temperature alarm of any incident is
+       -- still open in it. While the air is hot, heat is still the cause.
+       AND NOT EXISTS (
+           SELECT 1 FROM alarm h JOIN device hd ON hd.id = h.device_id
+            WHERE hd.room_id = d.room_id AND h.state <> 'CLEARED' AND h.attributes ? 'l5'
+              AND (h.alarm_type = ANY(:air_types) OR h.metric_key = ANY(:air_metrics)))
+"""
+
+
+async def let_go(session: AsyncSession) -> dict[str, int]:
+    """Release what an incident no longer explains.
+
+    A condition joins an incident when it is raised and, by design, keeps the
+    tie until it clears: its cause clearing does not change what caused it.
+    That holds while the heat is still there. It stops holding once the cause
+    has cleared AND the room's air is back to normal AND the condition is
+    still open - then something else is keeping it open, and an incident that
+    has finished is being held on the console by somebody else's fault.
+
+    all-chillers, 2026-11-27: SRV17's CPU temperature rose past 85 C on lost
+    cooling plus an injected CPU saturation. Cooling came back, the inlet
+    returned to 23 C, and the CPU sat at 80.7 C on the saturation alone - above
+    the 80 C clear point - holding the DC1 incident open on one alert.
+
+    Two rules, both only after the hold and only in a cooled room:
+
+    * the machine has another cause of its own open (in no incident, not a
+      symptom): the condition is folded under THAT, at once. It is explained,
+      by something else.
+    * otherwise, after STANDS_ALONE_S: it stands on its own.
+
+    ISA-18.2 does not describe incidents, but it does say suppression must end
+    when the state that justified it does, and that no alarm needing its own
+    response may stay hidden under another: this is that, for a fold.
+    """
+    from app.repositories import alarms as repo_alarms  # late: repositories import this module
+
+    rows = (await session.execute(text(_LET_GO), {
+        "hold_s": RESTORE_HOLD_S, "air_types": sorted(AIR_TYPES),
+        "air_metrics": sorted(AIR_METRICS)})).mappings().all()
+    moved = alone = 0
+    for a in rows:
+        if a["other"]:
+            await session.execute(text("""
+                UPDATE alarm SET is_symptom = true,
+                       root_cause_alarm_id = CAST(:root AS uuid), incident_id = NULL,
+                       incident_lead = false, attributes = attributes - 'l5'
+                 WHERE id = CAST(:id AS uuid)"""), {"id": a["id"], "root": a["other"]})
+            detail = {"reason": "its incident has recovered and the room has cooled; "
+                                "this device has a cause of its own", "root": a["other"]}
+            moved += 1
+        elif float(a["since_s"]) >= STANDS_ALONE_S:
+            await session.execute(text("""
+                UPDATE alarm SET is_symptom = false, root_cause_alarm_id = NULL,
+                       incident_id = NULL, incident_lead = false,
+                       attributes = attributes - 'l5'
+                 WHERE id = CAST(:id AS uuid)"""), {"id": a["id"]})
+            detail = {"reason": f"its cause cleared {int(float(a['since_s']) // 60)} min ago "
+                                "and the room has cooled; it stands on its own"}
+            alone += 1
+        else:
+            continue
+        await repo_alarms.record_history(
+            session, alarm_id=a["id"], device_id=a["device_id"], action="released",
+            severity=a["severity"], actor="correlation", detail=detail)
+    if moved or alone:
+        log.info("cooling correlation let go", refolded=moved, alone=alone)
+    return {"refolded": moved, "alone": alone}
+
+
 async def sweep(session: AsyncSession) -> dict[str, int]:
     """Late roots, moved roots, and cleared symptoms, once a minute.
 
@@ -892,8 +997,10 @@ async def sweep(session: AsyncSession) -> dict[str, int]:
          WHERE s.attributes ? 'l5' AND s.state = 'CLEARED'
         RETURNING s.id::text AS id
     """))).all()
+    # ...except what the incident can no longer explain (`let_go`).
+    gone = await let_go(session)
     if adopted or moved or spoken or damp:
         log.info("cooling correlation sweep", adopted=adopted, moved=moved, spoken=spoken,
                  humidity=damp, cleared=len(released))
     return {"adopted": adopted, "moved": moved, "spoken": spoken, "humidity": damp,
-            "released": len(released)}
+            "released": len(released), **gone}

@@ -396,3 +396,57 @@ async def test_the_incident_list_pages_and_filters(session):
         rows = await correlator.list_incidents(s, states=both, device_id=None, limit=3,
                                                order=order)
         assert rows and rows[0]["state"] == "open"
+
+
+async def _tie(s, alarm_id, root_id):
+    await cc.mark(s, alarm_id=alarm_id, root={"id": root_id, "tier": "unit", "suppress": False})
+
+
+async def _clear(s, alarm_id, ago_s):
+    await s.execute(text("""
+        UPDATE alarm SET state = 'CLEARED',
+               cleared_at = now() - make_interval(secs => :ago)
+         WHERE id = CAST(:id AS uuid)"""), {"id": alarm_id, "ago": ago_s})
+
+
+async def test_a_recovered_incident_lets_go_of_what_it_no_longer_explains(session):
+    """all-chillers, 2026-11-27: cooling was back and the inlet at 23 C, and a
+    server held at 80.7 C by an injected CPU saturation kept the incident open
+    on one alert. Once the cause has cleared and the room has cooled, a
+    condition still open is somebody else's."""
+    s = session
+    h = await _hall(s)
+    servers = (await s.execute(text("""
+        SELECT id::text FROM device WHERE room_id = CAST(:r AS uuid) AND device_type = 'server'
+         ORDER BY name LIMIT 2"""), {"r": h["room"]})).scalars().all()
+    root = await _raise(s, h["crah"], "plant_unit_stopped", ago_s=4000)
+    hot = await _raise(s, servers[0], "cpu_temp_high", "WARNING", ago_s=3900,
+                       category="it_equipment")
+    lone = await _raise(s, servers[1], "cpu_temp_high", "WARNING", ago_s=3900,
+                        category="it_equipment")
+    own = await _raise(s, servers[0], "cpu_saturated", "CRITICAL", ago_s=3800,
+                       category="it_equipment")
+    air = await _raise(s, h["probes"][0], "ambient_temp_high", ago_s=3900,
+                       category="environmental")
+    for a in (hot, lone, air):
+        await _tie(s, a["id"], root["id"])
+
+    # The cause is still open: nothing is let go.
+    assert await cc.let_go(s) == {"refolded": 0, "alone": 0}
+    # It cleared 15 minutes ago, but the room's air is still hot: nothing.
+    await _clear(s, root["id"], 900)
+    assert await cc.let_go(s) == {"refolded": 0, "alone": 0}
+
+    # The air recovers. The server with a cause of its own is folded under
+    # it at once; the other waits out the half hour.
+    await _clear(s, air["id"], 600)
+    assert await cc.let_go(s) == {"refolded": 1, "alone": 0}
+    r = await _row(s, hot["id"])
+    assert r["is_symptom"] and r["root"] == own["id"] and r["l5"] is None
+    assert (await _row(s, lone["id"]))["l5"] is not None
+
+    await s.execute(text("UPDATE alarm SET cleared_at = now() - interval '31 minutes' "
+                         "WHERE id = CAST(:id AS uuid)"), {"id": root["id"]})
+    assert await cc.let_go(s) == {"refolded": 0, "alone": 1}
+    r = await _row(s, lone["id"])
+    assert not r["is_symptom"] and r["root"] is None and r["l5"] is None
