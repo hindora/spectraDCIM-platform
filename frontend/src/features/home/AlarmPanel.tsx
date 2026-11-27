@@ -435,6 +435,8 @@ function boardName(i: AlarmBoardItem): string {
   }
   return `${i.device_name ?? 'Unknown device'}: ${humanise(i.alarm_type ?? 'condition')}`;
 }
+/** Machines named on an incident row before the rest are counted. */
+const MACHINES_SHOWN = 4;
 const boardNew = (i: AlarmBoardItem, after?: string) => i.kind === 'alarm'
   && Boolean(after) && i.state === 'ACTIVE' && Boolean(i.since) && i.since! > after!
   && Date.now() - Date.parse(i.since!) < NEW_MS;
@@ -492,7 +494,6 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
               <th className="num">{alarmsOnly ? 'Alarms' : 'Conditions'}</th>
               <th className="mid">Worst</th>
               <th className="mid">Since</th>
-              <th className="mid">Last seen</th>
             </tr>
           </thead>
           <tbody>
@@ -538,7 +539,25 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                         : `${i.room_name ?? '—'} · ${i.site_code ?? ''}`}
                     </td>
                     <td>
-                      {i.kind !== 'incident' && i.device_id
+                      {/* An incident names the machines that failed, the
+                          anchor first: three chillers down is three names,
+                          not a dash beside a title that says "2 more". */}
+                      {i.kind === 'incident' && i.machines?.length
+                        ? <span className="board-machines">
+                            {i.machines.slice(0, MACHINES_SHOWN).map((m, n) => (
+                              <Fragment key={m.id}>
+                                {n > 0 && <span className="muted">, </span>}
+                                <Link to={`/devices/${m.id}`}>{m.name}</Link>
+                              </Fragment>
+                            ))}
+                            {i.machines.length > MACHINES_SHOWN && (
+                              <span className="muted"
+                                    title={i.machines.slice(MACHINES_SHOWN).map((m) => m.name).join(', ')}>
+                                {' '}and {i.machines.length - MACHINES_SHOWN} more
+                              </span>
+                            )}
+                          </span>
+                        : i.kind !== 'incident' && i.device_id
                         ? <>
                             <Link to={`/devices/${i.device_id}`}>{i.device_name}</Link>
                             {i.kind === 'link' && i.peer_device_id && (
@@ -556,7 +575,6 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                     <td className="num"><span className="qty">{shown.toLocaleString()}</span></td>
                     <td className="mid"><StatusChip status={i.worst} /></td>
                     <td className="mid muted">{i.since ? relativeTime(i.since) : '—'}</td>
-                    <td className="mid muted">{i.last_seen ? relativeTime(i.last_seen) : '—'}</td>
                   </tr>
               );
             })}

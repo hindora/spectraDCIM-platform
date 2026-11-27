@@ -2614,6 +2614,15 @@ async def alarm_board(session: AsyncSession, *,
                    CASE WHEN pa.id IS NOT NULL THEN g.last_seen END AS last_seen,
                    pd.id::text AS peer_device_id, pd.name AS peer_device_name,
                    pa.instance AS peer_instance,
+                   -- An incident's failed machines, the anchor first, as the
+                   -- correlator listed them (evidence.machines).
+                   CASE WHEN e.on THEN (
+                       SELECT jsonb_agg(jsonb_build_object('id', md.id::text, 'name', md.name)
+                                        ORDER BY m.ord)
+                         FROM jsonb_array_elements_text(
+                                  COALESCE(i.evidence->'machines', '[]'::jsonb))
+                              WITH ORDINALITY AS m(id, ord)
+                         JOIN device md ON md.id::text = m.id) END AS machines,
                    COALESCE(CASE WHEN e.on THEN i.title END,
                             rd.name || ' ' || r.alarm_type || COALESCE(' ' || pd.name, ''),
                             i.title, '') AS label
@@ -2644,7 +2653,7 @@ async def alarm_board(session: AsyncSession, *,
                    b.alarm_type, b.severity, d.id::text, d.name,
                    rm.id::text, rm.name, dc.code,
                    b.state, b.message, b.instance, b.response_class, b.last_seen,
-                   NULL::text, NULL::text, NULL::text,
+                   NULL::text, NULL::text, NULL::text, NULL::jsonb,
                    d.name || ' ' || b.alarm_type || ' ' || rm.name || ' ' || dc.code
             FROM grp g
             JOIN base b        ON b.id = g.key

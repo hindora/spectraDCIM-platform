@@ -317,6 +317,12 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
             "air_side": "room" if air else None,
             "finding_ids": [f["id"] for f in linked],
             "peer_alarm_ids": [p["id"] for p in peers],
+            # The machines the title counts, the anchor first: what the alarm
+            # panel lists in the incident row's Device column.
+            "machines": [rdev, *sorted(
+                (other_plant if tier in ("plant", "power") else
+                 other_units if tier == "unit" else set()),
+                key=lambda d: graph.nodes[d].name if d in graph.nodes else d)],
             "by_room": _by_room(graph, g["members"], room_names),
         }
         seen_keys.add(key)

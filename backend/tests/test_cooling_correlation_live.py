@@ -327,6 +327,11 @@ async def test_a_plant_failing_in_sequence_is_one_incident(session):
     # did not tell an operator that it was the chillers the site had lost.
     assert inc[0]["title"].endswith(" and 1 more chiller failed")
     assert inc[0]["summary"].startswith("2 chillers at the site ")
+    # And lists them, the anchor first: the panel's Device column.
+    import json
+    ev = inc[0]["evidence"]
+    ev = json.loads(ev) if isinstance(ev, str) else ev
+    assert ev["machines"] == [chillers[0], chillers[1]]
     common = (await s.execute(text("""
         SELECT count(*) FROM alarm WHERE alarm_type = 'cascade_incident' AND state <> 'CLEARED'
     """))).scalar()

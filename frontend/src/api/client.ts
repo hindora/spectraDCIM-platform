@@ -4214,6 +4214,8 @@ export interface AlarmBoardItem {
   peer_device_id?: string | null;
   peer_device_name?: string | null;
   peer_instance?: string | null;
+  /** Kind `incident`: the machines that failed, the anchor first. */
+  machines?: { id: string; name: string }[];
   n: number;
   alarms: number;
   rooms: number;
