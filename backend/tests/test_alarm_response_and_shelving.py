@@ -225,7 +225,8 @@ def test_a_batch_that_loses_a_deadlock_is_run_again_at_once():
             self.orig = orig
 
     assert worker.is_deadlock(_PgError("deadlock detected"))
-    assert worker.is_deadlock(_WrappedError(_PgError("x")))                  # by SQLSTATE, through .orig
+    # By SQLSTATE, through .orig.
+    assert worker.is_deadlock(_WrappedError(_PgError("x")))
     assert worker.is_deadlock(RuntimeError("... deadlock detected\nDETAIL: ..."))
     try:
         try:
