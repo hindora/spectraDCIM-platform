@@ -398,7 +398,17 @@ _STATE = text("""
     SELECT a.id::text AS id, a.device_id::text AS device_id, d.name AS device_name,
            a.alarm_type, a.instance, a.severity::text AS severity,
            p.metric_key, l.instance AS point, l.value AS state,
-           (l.value IS DISTINCT FROM p.holds) AS ended
+           -- Ended only on a reading NEWER than the alarm's own evidence.
+           -- The latest stored row can be older than the alarm: booleans are
+           -- written on change, and when the row for a change was lost (a
+           -- failed ingest tick) the table still held the value from before
+           -- the fault. A "false" from 07:02 cleared an alarm raised at 07:15
+           -- on a live "true", the rule raised it again on the next poll, and
+           -- a tripped chiller's alarm cleared and came back every minute for
+           -- as long as the fault lasted (2026-11-30; and for 27 minutes on
+           -- 2026-11-27). What was read before the alarm last spoke cannot
+           -- say the alarm is over.
+           (l.value IS DISTINCT FROM p.holds AND l.ts > a.last_seen) AS ended
       FROM alarm a
       JOIN device d ON d.id = a.device_id
       JOIN point p  ON p.alarm_type = a.alarm_type

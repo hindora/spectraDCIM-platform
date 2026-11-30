@@ -238,6 +238,9 @@ class IngestWorker:
         # Same -inf, same reason: a window whose start time passed while the
         # worker was down must open on the first tick, not a minute later.
         self._last_maintenance_tick = float("-inf")
+        #: Boolean rows the change log has been promised by the batch in
+        #: flight; taken back if the batch fails (_telemetry_or_take_back).
+        self._admitted: list = []
         # And the snapshot: the first tick after any start records today if it
         # is not already recorded, so a worker that was down at midnight still
         # leaves no hole in the trend.
@@ -385,7 +388,7 @@ class IngestWorker:
             if measure_lag:
                 self._measure_lag(payloads)
             self._trace(payloads, name)
-            await self._handle_telemetry(payloads)
+            await self._telemetry_or_take_back(payloads)
         elif name == Stream.EVENTS:
             await self._handle_events(payloads)
         elif name == Stream.ENDPOINTSTATE:
@@ -793,6 +796,20 @@ class IngestWorker:
 
     # -------------------------------------------------------------- handlers
 
+    async def _telemetry_or_take_back(self, payloads: list[dict]) -> None:
+        """Ingest one batch; if it fails, take back what the boolean change
+        log was told had been written (changelog.forget)."""
+        admitted: list = []
+        self._admitted = admitted
+        try:
+            await self._handle_telemetry(payloads)
+        except BaseException:
+            try:
+                await changelog.forget(self.redis, admitted)
+            except Exception as exc:        # the original failure is the one to raise
+                log.warning("could not take back boolean change-log state", error=str(exc))
+            raise
+
     async def _handle_telemetry(self, payloads: list[dict]) -> None:
         samples = []
         for raw in payloads:
@@ -983,6 +1000,8 @@ class IngestWorker:
             # Only the row is suppressed - the rules, the hot cache and
             # the websocket already took every sample above.
             bool_written = await changelog.admit(self.redis, bool_rows)
+            # Until this transaction commits these rows are only promised.
+            self._admitted.extend(bool_written)
             await writer.insert_bools(session, bool_written)
             await writer.insert_texts(session, text_rows)
             # Which endpoints actually produced something, and when. Staleness

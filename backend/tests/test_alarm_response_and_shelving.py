@@ -171,3 +171,38 @@ def test_a_released_condition_stays_in_its_incidents_history():
                  / "0139_a_released_condition_stays_in_its_incidents_history.py"
                  ).read_text(encoding="utf-8")
     assert "WHERE released_from_incident IS NOT NULL" in migration
+
+
+def test_a_lost_boolean_change_cannot_clear_a_live_alarm():
+    """2026-11-30: a tripped chiller's alarm cleared and came back every
+    minute for as long as the fault lasted. The row for the change to "true"
+    was lost with a failed ingest batch while the change log said it had been
+    written, so the table still read "false" from before the fault - and
+    reconciliation cleared the alarm on it."""
+    from app.alarms import reconcile
+    from app.ingest import changelog
+
+    # 1. A reading older than the alarm's own evidence does not end it.
+    assert "l.value IS DISTINCT FROM p.holds AND l.ts > a.last_seen" in str(reconcile._STATE)
+
+    # 2. A failed batch takes back what the change log was promised.
+    class _Redis:
+        def __init__(self):
+            self.deleted = []
+
+        async def delete(self, *keys):
+            self.deleted += list(keys)
+
+    class _Row:
+        def __init__(self, inst):
+            self.device_id, self.metric_id, self.instance = "d1", 124, inst
+
+    r = _Redis()
+    asyncio.run(changelog.forget(r, [_Row("Alarm_HighPressure"), _Row("Alarm_HighPressure"),
+                                     _Row("Chiller_Running")]))
+    assert sorted(r.deleted) == ["dcim:bool:d1|124|Alarm_HighPressure",
+                                 "dcim:bool:d1|124|Chiller_Running"]
+    asyncio.run(changelog.forget(r, []))                       # nothing to do, no call
+    worker = (BACKEND / "app" / "ingest" / "worker.py").read_text(encoding="utf-8")
+    assert "await changelog.forget(self.redis, admitted)" in worker
+    assert "self._admitted.extend(bool_written)" in worker

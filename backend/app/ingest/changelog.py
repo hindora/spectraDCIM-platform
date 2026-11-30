@@ -88,6 +88,25 @@ def encode_state(value: bool, quality: str) -> str:
     return f"{1 if value else 0}:{quality}"
 
 
+async def forget(redis: Redis, rows: list[BoolRow]) -> None:
+    """Undo `admit` for rows that were never written.
+
+    `admit` installs the new state BEFORE the row is in the database, so two
+    workers agree on who writes. If that worker's transaction then fails, the
+    state says "written" and the table says otherwise: every later sample of
+    the same value is "unchanged", and the change is missing until the next
+    heartbeat, fifteen minutes on. Readers of the table - reconciliation
+    above all - act on the value from before the change for that long.
+
+    Forgetting the state makes the next sample (or this batch, redelivered)
+    a first sight again, and it is written.
+    """
+    if not rows:
+        return
+    keys = list({state_key(str(r.device_id), r.metric_id, r.instance) for r in rows})
+    await redis.delete(*keys)
+
+
 async def admit(redis: Redis, rows: list[BoolRow], *,
                 heartbeat_s: int = BOOL_HEARTBEAT_S,
                 ttl_s: int = BOOL_STATE_TTL_S) -> list[BoolRow]:
