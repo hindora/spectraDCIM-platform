@@ -258,6 +258,7 @@ export function IncidentPage() {
           <ResponseCard inc={inc} />
           <CauseCard inc={inc} root={root} peers={peers} folded={folded} onAlarm={openAlarm} />
           <ReachCard inc={inc} rooms={rooms} cause={cause.glyph} />
+          <ImpactCard inc={inc} root={root} />
           <EvidenceCard inc={inc} root={root} />
         </div>
         <Timeline inc={inc} root={root} onAlarm={openAlarm} />
@@ -575,6 +576,124 @@ function ReachCard({ inc, rooms, cause }: {
           <span className="k">By tier</span>
           {tierRows.map(([t, n]) => <span key={t} className="ip-tier">{humanise(t)} <b>{n}</b></span>)}
         </p>
+      )}
+    </section>
+  );
+}
+
+// --------------------------------------------------------------- impact
+
+/** How many rooms one chart holds: the rulebook facets past three lines,
+ *  and here the table under the chart is the facet - every room is in it. */
+const IMPACT_LINES = 3;
+const DIRECTION: Record<string, string> = { rising: 'Rising', falling: 'Falling', steady: 'Steady' };
+const degC = (v: number | null | undefined) => (v == null ? '-' : `${v.toFixed(1)} °C`);
+
+/** What the incident did to the air, room by room: the hottest intake in
+ *  each room it reached, across its window, with what it was before, its
+ *  peak, what it is now and which way it is going.
+ *
+ *  Reach says which rooms and how many alarms. This says how bad: four
+ *  hundred "inlet high" alarms at 27.5 C is a different afternoon from six
+ *  at 38 C, and only the temperature tells them apart. */
+function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIncidentAlarm | null }) {
+  const open = inc.state === 'open';
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['incident-impact', inc.id],
+    queryFn: () => api.incidentImpact(inc.id),
+    // Only an open incident is still moving.
+    refetchInterval: open ? 60_000 : false,
+    retry: false,
+  });
+  const rooms = data?.rooms ?? [];
+  const drawn = rooms.slice(0, IMPACT_LINES);
+  const series: Series[] = drawn.map((r) => ({
+    metric: 'Hottest intake', instance: r.room_name ?? 'No room', unit: '°C',
+    points: r.points.map(([t, v]) => [ms(t), v]),
+  }));
+  const win: [number, number] | undefined = data ? [ms(data.since), ms(data.until)] : undefined;
+  // The recommended ceiling, as the reference the lines are read against.
+  const reference: Series[] = data && win ? [{
+    metric: `Recommended max ${data.limit_c}`, instance: '', unit: '°C',
+    points: [[win[0], data.limit_c], [win[1], data.limit_c]],
+  }] : [];
+  const marks: ChartMark[] = root ? [{
+    start: ms(root.first_seen), end: root.cleared_at ? ms(root.cleared_at) : null,
+    severity: root.severity, label: `${root.device_name} ${humanise(root.alarm_type)}`,
+  }] : [];
+  const hottest = rooms[0];
+  const lead = !data ? '' : rooms.length === 0 ? 'no intake readings'
+    : `hottest ${degC(hottest.peak_c ?? hottest.before_c)} in ${hottest.room_name ?? 'a room'}`;
+  return (
+    <section className="dv-card ip-impact">
+      <h3>Impact on the air<span className="lead">{lead}</span></h3>
+      {isLoading && <p className="dv-empty">Reading…</p>}
+      {error && <Notice tone="error">{String((error as Error).message)}</Notice>}
+      {data && rooms.length === 0 && (
+        <p className="dv-empty">
+          No intake temperature was recorded in the rooms this incident reached,
+          so there is nothing to say about how hot they ran.
+        </p>
+      )}
+      {data && rooms.length > 0 && (
+        <>
+          <div className="ip-chart">
+            <p className="ip-chart-cap">
+              Hottest intake air per room
+              {rooms.length > IMPACT_LINES ? `, the ${IMPACT_LINES} hottest of ${data.rooms_total}` : ''}
+              {drawn.length === 1 ? `: ${drawn[0].room_name ?? 'No room'}` : ''}
+            </p>
+            <Maxable title="Hottest intake air per room">
+              <TimeChart series={series} unit="°C" bucketMs={data.bucket_s * 1000}
+                         reference={reference} marks={marks} window={win} />
+            </Maxable>
+          </div>
+          <div className="table-frame">
+            <table className="ip-table ip-impact-table">
+              <thead>
+                <tr>
+                  <th>Room</th>
+                  <th className="num">Before</th>
+                  <th className="num">Peak</th>
+                  <th className="num">{open ? 'Now' : 'At the end'}</th>
+                  {open && <th>Direction</th>}
+                  <th>Above {data.limit_c} °C</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rooms.map((r) => (
+                  <tr key={r.room_id}>
+                    <td>
+                      <Link to={`/?room=${r.room_id}`} title="This room’s alarms">{r.room_name ?? 'No room'}</Link>
+                      <span className="ip-impact-n"> {r.sensors} {r.sensors === 1 ? 'sensor' : 'sensors'}</span>
+                    </td>
+                    <td className="num">{degC(r.before_c)}</td>
+                    <td className={`num${r.peak_c != null && r.peak_c > data.allowable_c ? ' is-over' : ''}`}>
+                      {degC(r.peak_c)}{r.peak_at ? <span className="ip-impact-n"> {clock(r.peak_at).slice(0, 5)}</span> : null}
+                    </td>
+                    <td className="num">{degC(r.now_c)}</td>
+                    {open && (
+                      <td className={r.direction === 'rising' ? 'is-rising' : ''}>
+                        {r.direction ? DIRECTION[r.direction] : '-'}
+                      </td>
+                    )}
+                    <td>
+                      {!r.above_since ? 'Stayed within'
+                        : r.back_at
+                          ? `${duration(ms(r.above_since), ms(r.back_at))}, back ${clock(r.back_at).slice(0, 5)}`
+                          : `${duration(ms(r.above_since), ms(r.now_at ?? data.until))} so far`}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="ip-chart-cap">
+            The hottest reading among each room's rack probes and server inlets, per {data.interval === '1m' ? 'minute' : data.interval}.
+            {' '}Before is the half hour ahead of the incident.
+            {data.rooms_total > rooms.length ? ` ${data.rooms_total - rooms.length} cooler rooms are not listed.` : ''}
+          </p>
+        </>
       )}
     </section>
   );

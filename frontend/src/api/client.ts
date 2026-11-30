@@ -4729,6 +4729,46 @@ export interface IncidentFailed {
   trips?: number;
 }
 
+/** One room an incident reached: the hottest intake air in it per bucket,
+ *  and the figures read off that line. */
+export interface IncidentImpactRoom {
+  room_id: string;
+  room_name: string | null;
+  /** Devices and conditions the incident held in this room. */
+  devices: number;
+  alarms: number;
+  /** Intake sensors behind the line (rack probes and server inlets). */
+  sensors: number;
+  /** Hottest it ran in the half hour before the incident: its normal. */
+  before_c: number | null;
+  peak_c: number | null;
+  peak_at: string | null;
+  now_c: number | null;
+  now_at: string | null;
+  /** The change over the last ten minutes. Null on a closed incident (it has
+   *  an ending, not a direction) and when there is too little to compare. */
+  direction: 'rising' | 'falling' | 'steady' | null;
+  /** First bucket above the recommended ceiling, and the first back under
+   *  it; `back_at` null while still above. Both null: it never left the band. */
+  above_since: string | null;
+  back_at: string | null;
+  /** [iso, hottest intake in C] per bucket. */
+  points: [string, number][];
+}
+export interface IncidentImpact {
+  since: string;
+  until: string;
+  interval: string;
+  bucket_s: number;
+  /** ASHRAE recommended and allowable intake ceilings. */
+  limit_c: number;
+  allowable_c: number;
+  live: boolean;
+  /** Hottest first, at most twelve; `rooms_total` is how many had readings. */
+  rooms: IncidentImpactRoom[];
+  rooms_total: number;
+}
+
 export interface AnomalyIncidentDetail extends AnomalyIncident {
   /** When the platform declared it an incident (its summary alarm), if it
    *  did: a moment on the timeline, not one of the conditions. */
@@ -6209,6 +6249,8 @@ export const api = {
 
   anomalyIncident: (id: string) =>
     request<AnomalyIncidentDetail>(`/anomalies/incidents/${id}`),
+  incidentImpact: (id: string) =>
+    request<IncidentImpact>(`/anomalies/incidents/${id}/impact`),
   /** Write the incident's closing note; empty removes it. */
   setIncidentNote: (id: string, note: string) =>
     request<{ ok: boolean }>(`/anomalies/incidents/${id}/note`, {

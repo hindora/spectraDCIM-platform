@@ -309,3 +309,12 @@ button.ip-ev-title:hover { text-decoration: underline; }
 .ip-shape-card .ip-chart-cap { margin: 6px 0 0; }
 .ip-maxable { position: relative; min-width: 0; }
 .ip-maxable > .ip-max { position: absolute; top: 2px; right: 2px; z-index: 1; }
+
+/* Impact on the air: one chart of the hottest rooms, and every room in the
+   table under it. */
+.ip-impact .table-frame { margin-top: 10px; }
+.ip-impact-table td, .ip-impact-table th { white-space: nowrap; }
+.ip-impact-n { color: var(--text-faint); font-size: 0.72rem; font-variant-numeric: tabular-nums; }
+.ip-impact-table td.is-over { color: var(--critical); font-weight: 600; }
+.ip-impact-table td.is-rising { color: var(--warn); font-weight: 600; }
+.ip-impact .ip-chart-cap:last-child { margin: 8px 0 0; }

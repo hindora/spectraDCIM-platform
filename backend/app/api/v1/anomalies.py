@@ -18,6 +18,7 @@ websocket frames go out after commit.
 
 from __future__ import annotations
 
+import json
 import math
 import uuid
 from collections.abc import AsyncIterator
@@ -34,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.alarms.service import AlarmAction
 from app.analytics import budget as budget_mod
 from app.analytics import catalogue as cat
-from app.analytics import correlator
+from app.analytics import correlator, incident_impact
 from app.analytics import expected as expected_mod
 from app.analytics import sweep as anomaly_sweep
 from app.analytics.catalogue import DERIVED_SEVERITY_CAP
@@ -283,6 +284,50 @@ async def get_incident(incident_id: str, session: AsyncSession = Depends(get_ses
     if row is None:
         raise _fail(404, "not_found", "no such incident")
     return jsonable_encoder(row)
+
+
+#: A closed incident's impact, kept: versioned so a change to its shape is a
+#: new key, not a stale answer.
+IMPACT_CACHE_PREFIX = "dcim:incident-impact:v1:"
+IMPACT_CACHE_S = 30 * 86400
+IMPACT_SETTLE = timedelta(minutes=10)
+
+
+@router.get("/incidents/{incident_id}/impact",
+            summary="The hottest intake air in each room the incident reached, over its window")
+async def get_incident_impact(incident_id: str,
+                              session: AsyncSession = Depends(get_session),
+                              redis: Redis = Depends(get_redis),
+                              _: Principal = Depends(require_role("viewer"))) -> Any:
+    """Per room: the hottest intake per bucket from half an hour before the
+    incident to a quarter hour after it (or to now), with what it was before,
+    its peak, what it is now and which way it is going. Hottest room first;
+    `rooms_total` says how many had readings when more than twelve did."""
+    _check_uuid(incident_id, "incident_id")
+    # A closed incident's window is in the past and its answer never changes,
+    # so it is read from the rollups once. The read is cheap when the pages
+    # are warm and was 20-30 s when they were not (a week-old incident on a
+    # busy disk, 2026-11-30): an incident review opens the same few incidents
+    # again and again, and should pay that once.
+    key = f"{IMPACT_CACHE_PREFIX}{incident_id}"
+    try:
+        kept = await redis.get(key)
+    except Exception as exc:  # the cache is a convenience, never the answer
+        log.warning("impact cache read failed", error=str(exc))
+        kept = None
+    if kept:
+        return JSONResponse(content=json.loads(kept))
+    row = await incident_impact.impact(session, incident_id)
+    if row is None:
+        raise _fail(404, "not_found", "no such incident")
+    body = jsonable_encoder(row)
+    # Kept only once the rollup has had time to settle past the window's end.
+    if not row["live"] and row["until"] < datetime.now(UTC) - IMPACT_SETTLE:
+        try:
+            await redis.set(key, json.dumps(body), ex=IMPACT_CACHE_S)
+        except Exception as exc:
+            log.warning("impact cache write failed", error=str(exc))
+    return body
 
 
 _CHANGE = {"acknowledge": "acknowledged", "dismiss": "dismissed", "confirm": "confirmed",
