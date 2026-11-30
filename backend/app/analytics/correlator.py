@@ -950,6 +950,13 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
         return None
     out = dict(row)
     ids = out.pop("member_alarm_ids") or []
+    # The incident's own summary alarm, by the id it was raised with. Its
+    # incident_id stamp lets go when the incident ends, so a resolved
+    # incident's page lost the moment it was declared (2026-11-30).
+    ids = [*ids, *(await session.execute(text("""
+        SELECT id FROM alarm
+         WHERE alarm_type = 'cascade_incident' AND attributes->>'incident_id' = :inc
+    """), {"inc": incident_id})).scalars().all()]
     # Everything the incident ever held, not only what is open now. The
     # membership array is rewritten each pass to the open alarms, so by the
     # time an incident resolved it named the last four and the page showed

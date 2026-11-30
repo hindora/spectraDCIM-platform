@@ -2633,7 +2633,13 @@ async def alarm_board(session: AsyncSession, *,
                                  THEN '{ALARM}' END) AS ui_class,
                    CASE WHEN e.on THEN i.evidence->>'recovering_since' END AS recovering_since,
                    CASE WHEN e.on THEN (i.evidence->>'peak_members')::int END AS peak_n,
-                   CASE WHEN e.on THEN i.member_count END AS open_n,
+                   -- What is open in it NOW, counted here and across every
+                   -- category: the correlator's own count is up to a minute
+                   -- old, and read "143 still open" beside a page that said 107.
+                   CASE WHEN e.on THEN (
+                       SELECT count(*) FROM alarm x
+                        WHERE x.incident_id = i.id AND x.state <> 'CLEARED'
+                          AND x.alarm_type <> 'cascade_incident')::int END AS open_n,
                    -- An incident's failed machines, the anchor first, as the
                    -- correlator listed them (evidence.machines).
                    CASE WHEN e.on THEN (

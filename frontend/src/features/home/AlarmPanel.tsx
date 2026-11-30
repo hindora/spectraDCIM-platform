@@ -540,7 +540,7 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
                           <span className="cause-sub">
                             {i.recovering_since
                               ? `Incident · recovering since ${new Date(i.recovering_since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-                                + (i.open_n != null && i.peak_n ? ` · ${i.open_n.toLocaleString()} of ${i.peak_n.toLocaleString()} conditions still open` : '')
+                                + (i.open_n != null ? ` · ${i.open_n.toLocaleString()} ${i.open_n === 1 ? 'condition' : 'conditions'} still open` : '')
                               : `Incident · ${i.devices.toLocaleString()} device${i.devices === 1 ? '' : 's'} affected`}
                           </span>
                         </>

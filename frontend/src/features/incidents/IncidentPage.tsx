@@ -736,6 +736,38 @@ function buildRows(events: Ev[]): Row[] {
  *
  *  Above it, the incident's shape: how many conditions were open at each
  *  moment. A reader sees at a glance whether it is still climbing. */
+/** The incident's shape: how many conditions were open at each moment (+1
+ *  when one was raised, -1 when it cleared or the incident let go of it),
+ *  with the most there were at once and when. Computed in one place - the
+ *  chart, the Peak marker and the Record tab all read this, where they used
+ *  to show three figures from three sources. */
+function incidentShape(inc: AnomalyIncidentDetail, tEnd: number) {
+  const t0 = ms(inc.opened_at);
+  const steps: [number, number][] = [];
+  for (const a of inc.alarms) {
+    if (a.alarm_type === 'cascade_incident') continue;
+    steps.push([ms(a.first_seen), 1]);
+    const end = a.role === 'released' ? a.released_at : a.cleared_at;
+    if (end) steps.push([ms(end), -1]);
+  }
+  steps.sort((x, y) => x[0] - y[0]);
+  const N = 48;
+  const from = Math.min(t0, steps[0]?.[0] ?? t0);
+  const span = Math.max(1, tEnd - from);
+  const points: [number, number][] = [];
+  let i = 0; let open = 0; let peak = 0; let peakAt = from;
+  for (let k = 0; k <= N; k++) {
+    const t = from + (span * k) / N;
+    while (i < steps.length && steps[i][0] <= t) {
+      open += steps[i][1];
+      if (open > peak) { peak = open; peakAt = steps[i][0]; }
+      i++;
+    }
+    points.push([t, Math.max(0, open)]);
+  }
+  return { points, peak, peakAt, from, bucket: span / N, now: Math.max(0, open) };
+}
+
 type TlView = 'all' | 'causes' | 'actions' | 'noclears';
 const TL_VIEWS: { key: TlView; label: string }[] = [
   { key: 'all', label: 'All' }, { key: 'causes', label: 'Causes' },
@@ -774,33 +806,7 @@ function Timeline({ inc, root, onAlarm }: {
   const t0 = ms(inc.opened_at);
   const tEnd = inc.resolved_at ? ms(inc.resolved_at) : Date.now();
 
-  // How many conditions were open at each moment: +1 when one was raised,
-  // -1 when it cleared or the incident let go of it.
-  const shape = useMemo(() => {
-    const steps: [number, number][] = [];
-    for (const a of inc.alarms) {
-      if (a.alarm_type === 'cascade_incident') continue;
-      steps.push([ms(a.first_seen), 1]);
-      const end = a.role === 'released' ? a.released_at : a.cleared_at;
-      if (end) steps.push([ms(end), -1]);
-    }
-    steps.sort((x, y) => x[0] - y[0]);
-    const N = 48;
-    const from = Math.min(t0, steps[0]?.[0] ?? t0);
-    const span = Math.max(1, tEnd - from);
-    const points: [number, number][] = [];
-    let i = 0; let open = 0; let peak = 0; let peakAt = from;
-    for (let k = 0; k <= N; k++) {
-      const t = from + (span * k) / N;
-      while (i < steps.length && steps[i][0] <= t) {
-        open += steps[i][1];
-        if (open > peak) { peak = open; peakAt = steps[i][0]; }
-        i++;
-      }
-      points.push([t, Math.max(0, open)]);
-    }
-    return { points, peak, peakAt, from, bucket: span / N, now: Math.max(0, open) };
-  }, [inc, t0, tEnd]);
+  const shape = useMemo(() => incidentShape(inc, tEnd), [inc, tEnd]);
 
   const rows = useMemo(() => {
     const ev: Ev[] = [];
@@ -835,7 +841,9 @@ function Timeline({ inc, root, onAlarm }: {
     }
     // The incident's own turns, as markers down the spine.
     ev.push({ t: Math.min(t0, shape.from) - 1, kind: 'phase', title: 'Started' });
-    if (shape.peak > 1) {
+    // A peak is one once it is behind: while the count is still at its
+    // highest the incident may be climbing, and "Peak" said it had turned.
+    if (shape.peak > 1 && (inc.state !== 'open' || shape.now < shape.peak)) {
       ev.push({ t: shape.peakAt + 1, kind: 'phase', title: 'Peak',
                 sub: `${shape.peak.toLocaleString()} conditions open at once` });
     }
@@ -1275,6 +1283,9 @@ function RecordCard({ inc }: { inc: AnomalyIncidentDetail }) {
     mutationFn: () => api.setIncidentNote(inc.id, note),
     onSuccess: () => { setEditing(false); qc.invalidateQueries({ queryKey: ['anomaly-incident', inc.id] }); },
   });
+  // The same figure the timeline's chart and Peak marker show.
+  const largest = useMemo(
+    () => incidentShape(inc, inc.resolved_at ? ms(inc.resolved_at) : Date.now()).peak, [inc]);
   const who = (a?: string | null) => (!a || a === 'system' ? 'the platform' : a === 'device' ? 'the device' : a === 'correlation' ? 'correlation' : a);
   const facts: [string, string][] = [
     ['Incident id', inc.id],
@@ -1300,9 +1311,7 @@ function RecordCard({ inc }: { inc: AnomalyIncidentDetail }) {
         {tile(span(rec?.cause_cleared_at), 'until the cause was restored', 'cause not restored')}
         {tile(open ? null : span(inc.resolved_at), 'to full recovery', 'still open')}
         <div className="dv-tile no-glyph"><b>{sevWord(ev.peak ?? ev.worst ?? 'INFO')}</b><span>worst it reached</span></div>
-        {ev.peak_members != null && (
-          <div className="dv-tile no-glyph"><b>{Number(ev.peak_members).toLocaleString()}</b><span>conditions at its largest</span></div>
-        )}
+        <div className="dv-tile no-glyph"><b>{largest.toLocaleString()}</b><span>conditions open at its largest</span></div>
       </div>
 
       <h4 className="ip-h4">Closing note</h4>
