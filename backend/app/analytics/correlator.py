@@ -950,13 +950,17 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
         return None
     out = dict(row)
     ids = out.pop("member_alarm_ids") or []
-    # The incident's own summary alarm, by the id it was raised with. Its
-    # incident_id stamp lets go when the incident ends, so a resolved
-    # incident's page lost the moment it was declared (2026-11-30).
-    ids = [*ids, *(await session.execute(text("""
-        SELECT id FROM alarm
+    # The incident's own summary alarm, by the id it was raised with (its
+    # incident_id stamp lets go when the incident ends). It is the platform
+    # saying "this is an incident": a moment on the timeline, not one of the
+    # conditions. Listed among them it read as a consequence of the cause,
+    # on a chiller, in a list a reader was counting chillers in.
+    declared = (await session.execute(text("""
+        SELECT id::text AS alarm_id, first_seen AS at FROM alarm
          WHERE alarm_type = 'cascade_incident' AND attributes->>'incident_id' = :inc
-    """), {"inc": incident_id})).scalars().all()]
+         ORDER BY first_seen LIMIT 1
+    """), {"inc": incident_id})).mappings().first()
+    out["declared"] = dict(declared) if declared else None
     # Everything the incident ever held, not only what is open now. The
     # membership array is rewritten each pass to the open alarms, so by the
     # time an incident resolved it named the last four and the page showed
@@ -988,6 +992,7 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
          WHERE (a.id = ANY(CAST(:ids AS uuid[])) OR a.incident_id = CAST(:inc AS uuid)
                 OR a.released_from_incident = CAST(:inc AS uuid))
            AND NOT {restatement_sql('a')}
+           AND a.alarm_type <> 'cascade_incident'
          ORDER BY a.first_seen
          LIMIT :cap
     """), {"ids": [str(i) for i in ids], "inc": incident_id,
@@ -997,6 +1002,7 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
          WHERE (a.id = ANY(CAST(:ids AS uuid[])) OR a.incident_id = CAST(:inc AS uuid)
                 OR a.released_from_incident = CAST(:inc AS uuid))
            AND NOT {restatement_sql('a')}
+           AND a.alarm_type <> 'cascade_incident'
     """), {"ids": [str(i) for i in ids], "inc": incident_id})
     out["alarms"] = []
     # The machines that failed with the cause, for the life of the incident.

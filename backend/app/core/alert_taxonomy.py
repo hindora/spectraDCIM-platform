@@ -306,9 +306,17 @@ def restatement_sql(alias: str = "a") -> str:
     as a second condition (2026-11-26: every tripped chiller read as two).
     The alias of the inner alarm is fixed (`rs`) so the text can be pasted
     into f-strings and plain strings alike."""
-    return (f"({alias}.is_symptom AND EXISTS (SELECT 1 FROM alarm rs "
+    return (f"(({alias}.is_symptom AND EXISTS (SELECT 1 FROM alarm rs "
             f"WHERE rs.id = {alias}.root_cause_alarm_id "
-            f"AND rs.device_id = {alias}.device_id AND rs.alarm_type = {alias}.alarm_type))")
+            f"AND rs.device_id = {alias}.device_id AND rs.alarm_type = {alias}.alarm_type))"
+            # Or it WAS such a copy and is over. A copy is released when its
+            # named alarm clears first, so that an open alarm is never hidden
+            # under a finished one; once it has cleared too it is the same
+            # condition again, not a second row of history. While it is open
+            # and released it is listed: it is all that says the condition
+            # is still true.
+            f" OR ({alias}.state = 'CLEARED' "
+            f"AND coalesce({alias}.attributes, '{{}}'::jsonb) ? 'restates'))")
 
 
 def under_cause_sql(alias: str = "a") -> str:

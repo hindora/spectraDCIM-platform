@@ -356,6 +356,13 @@ def test_a_restatement_is_folded_under_the_same_type_on_the_same_device():
     sql = restatement_sql("a")
     assert "a.is_symptom" in sql
     assert "rs.device_id = a.device_id" in sql and "rs.alarm_type = a.alarm_type" in sql
+    # A copy that was released (its named alarm cleared first) and has since
+    # cleared is still a copy: the mark set when it was folded says so.
+    assert "a.state = 'CLEARED' AND coalesce(a.attributes, '{}'::jsonb) ? 'restates'" in sql
+    import inspect as _inspect
+
+    from app.alarms import correlation
+    assert "jsonb_build_object('restates'" in _inspect.getsource(correlation._restate)
 
 
 def test_counters_panels_and_lists_leave_restatements_out():

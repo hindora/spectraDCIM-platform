@@ -810,15 +810,15 @@ function Timeline({ inc, root, onAlarm }: {
 
   const rows = useMemo(() => {
     const ev: Ev[] = [];
+    // The platform saying "this is an incident": its own summary alarm, sent
+    // apart from the conditions because it is not one of them.
+    if (inc.declared) {
+      ev.push({ t: ms(inc.declared.at), kind: 'declared', title: 'Incident declared',
+                sub: 'three or more devices affected; the consequences are folded under one alarm',
+                alarmId: inc.declared.alarm_id });
+    }
     for (const a of inc.alarms) {
-      // The incident's own summary alarm is the platform saying "this is a
-      // cascade", not something the cause did. It read as a consequence.
-      if (a.alarm_type === 'cascade_incident') {
-        ev.push({ t: ms(a.first_seen), kind: 'declared', title: 'Incident declared',
-                  sub: 'three or more devices affected; the consequences are folded under one alarm',
-                  alarmId: a.id });
-        continue;
-      }
+      if (a.alarm_type === 'cascade_incident') continue;
       const cause = a.role === 'root' || a.role === 'peer';
       // What it let go of was a consequence while it was here.
       ev.push({ t: ms(a.first_seen), kind: a.role === 'released' ? 'member' : a.role,

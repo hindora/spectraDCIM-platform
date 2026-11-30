@@ -699,12 +699,20 @@ async def _restate(session: AsyncSession, *, alarm_id: str, root_alarm_id: str) 
     the named alarm carries for both. Left with its own tie it stayed a
     second consequence of the same cause."""
     await mark_symptom(session, alarm_id=alarm_id, root_alarm_id=root_alarm_id)
+    # `restates` outlives the fold. When the named alarm clears first the
+    # part-less one is released, so that an alarm still open is never hidden
+    # under one that is over - and it then cleared, a second later, as a row
+    # of its own. Which copies showed in an incident's history depended on
+    # which of a pair happened to clear first (2026-11-30: three chillers,
+    # four high-pressure rows). The mark is what says it was a copy
+    # (alert_taxonomy.restatement_sql).
     await session.execute(text("""
         UPDATE alarm
-           SET attributes = coalesce(attributes, '{}'::jsonb) - 'l5',
+           SET attributes = (coalesce(attributes, '{}'::jsonb) - 'l5')
+                            || jsonb_build_object('restates', CAST(:root AS text)),
                incident_id = NULL, incident_lead = false
          WHERE id = CAST(:id AS uuid)
-    """), {"id": alarm_id})
+    """), {"id": alarm_id, "root": root_alarm_id})
 
 
 async def collapse_unqualified(session: AsyncSession, *, alarm_id: str,

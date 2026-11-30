@@ -4725,6 +4725,9 @@ export interface IncidentFailed {
 }
 
 export interface AnomalyIncidentDetail extends AnomalyIncident {
+  /** When the platform declared it an incident (its summary alarm), if it
+   *  did: a moment on the timeline, not one of the conditions. */
+  declared?: { alarm_id: string; at: string } | null;
   /** The machines that failed, as equals, the lead first. */
   failed?: IncidentFailed[];
   /** What is still open, in the alarm panel's two classes. */
