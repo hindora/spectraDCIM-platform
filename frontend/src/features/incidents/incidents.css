@@ -299,3 +299,6 @@ button.ip-ev-title:hover { text-decoration: underline; }
 .ip-tl-controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 12px; }
 .ip-tl-controls .seg button { height: 28px; padding: 0 9px; font-size: 10.5px; }
 .ip-shape { margin-top: 8px; }
+
+/* A machine that tripped more than once inside one incident. */
+.ip-trips { color: var(--warn); font-weight: 600; }

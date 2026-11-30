@@ -479,9 +479,11 @@ function CauseCard({ inc, root, peers, folded, onAlarm }: {
               <span className="sev">{f.down ? sevWord(f.severity) : 'back'}</span>
               <span className="type">
                 <b>{f.device_name}</b> {humanise(f.alarm_type)}{f.instance ? ` · ${f.instance}` : ''}
+                {(f.trips ?? 1) > 1 && <span className="ip-trips"> · tripped {f.trips} times</span>}
               </span>
               <span className="when">
-                since {clock(f.first_seen)}{f.cleared_at ? ` · cleared ${clock(f.cleared_at)}` : ' · still down'}
+                {(f.trips ?? 1) > 1 ? 'first at' : 'since'} {clock(f.first_seen)}
+                {f.cleared_at ? ` · ${(f.trips ?? 1) > 1 ? 'last back' : 'cleared'} ${clock(f.cleared_at)}` : ' · still down'}
               </span>
             </button>
           </li>
@@ -689,6 +691,8 @@ type Ev = { t: number; kind: EvKind; title: string; sub?: string; severity?: str
             alarmId?: string; deviceId?: string;
             /** Who did it, on an action. */
             by?: string;
+            /** Said in place of the role's own word. */
+            roleText?: string;
             /** What alike events share, when it is not the sub itself: a
              *  detector id, so thirty findings with thirty summaries fold. */
             group?: string; label?: string };
@@ -823,6 +827,8 @@ function Timeline({ inc, root, onAlarm }: {
       // What it let go of was a consequence while it was here.
       ev.push({ t: ms(a.first_seen), kind: a.role === 'released' ? 'member' : a.role,
                 title: a.device_name, sub: humanise(a.alarm_type),
+                // A second trip of the same machine is that, not another cause.
+                roleText: a.again ? 'tripped again' : undefined,
                 severity: a.severity, alarmId: a.id, deviceId: a.device_id });
       if (a.role === 'released' && a.released_at) {
         ev.push({ t: ms(a.released_at), kind: 'released', title: a.device_name,
@@ -986,7 +992,9 @@ function Timeline({ inc, root, onAlarm }: {
                       : <span className="ip-ev-title">{one.title}</span>}
                     {one.sub && <span className="ip-ev-sub">{one.sub}</span>}
                     <span className="ip-ev-role">
-                      {r.kind === 'action' ? `by ${one.by ?? 'an operator'}` : roleWord(r.kind, r.severity)}
+                      {r.kind === 'action' ? `by ${one.by ?? 'an operator'}`
+                        : one.roleText ? `${one.roleText}${r.severity ? ` · ${sevWord(r.severity)}` : ''}`
+                          : roleWord(r.kind, r.severity)}
                     </span>
                   </>
                 )}
@@ -1044,6 +1052,10 @@ const alarmState = (a: AnomalyIncidentAlarm) =>
 const STATE_WORD: Record<string, string> = {
   unacknowledged: 'Unacknowledged', acknowledged: 'Acknowledged', cleared: 'Returned to normal',
 };
+
+/** A row's part in the incident, in words: a machine's second trip is
+ *  "tripped again", not a second cause. */
+const partOf = (a: AnomalyIncidentAlarm) => (a.again ? 'tripped again' : (ROLE_WORD[a.role] ?? a.role));
 
 type AlarmSort = 'severity' | 'device' | 'alarm' | 'room' | 'raised' | 'lasted';
 
@@ -1121,7 +1133,7 @@ function AlarmTable({ inc, onAlarm }: {
                     'Part', 'Raised', 'Cleared', 'Lasted (s)'].join(',')];
     for (const a of items) {
       lines.push([a.device_name, a.device_type, a.room_name ?? '', humanise(a.alarm_type), a.instance,
-                  cls(a), a.severity, STATE_WORD[alarmState(a)], ROLE_WORD[a.role] ?? a.role,
+                  cls(a), a.severity, STATE_WORD[alarmState(a)], partOf(a),
                   a.first_seen, a.cleared_at ?? '', Math.round(lasted(a) / 1000)].map(cell).join(','));
     }
     const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
@@ -1189,7 +1201,7 @@ function AlarmTable({ inc, onAlarm }: {
                     {STATE_WORD[alarmState(a)]}
                     {a.state === 'ACKNOWLEDGED' && a.acknowledged_by && <span className="muted"> by {a.acknowledged_by}</span>}
                   </td>
-                  <td><span className={`ip-role is-${a.role}`}>{ROLE_WORD[a.role] ?? a.role}</span></td>
+                  <td><span className={`ip-role is-${a.again ? 'again' : a.role}`}>{partOf(a)}</span></td>
                   <td className="num">{stamp(a.first_seen)}</td>
                   <td className="num">{duration(ms(a.first_seen), a.cleared_at ? ms(a.cleared_at) : now)}{a.cleared_at ? '' : ' so far'}</td>
                 </tr>

@@ -4710,6 +4710,9 @@ export interface AnomalyIncidentAlarm {
   is_symptom: boolean; root_cause_alarm_id: string | null;
   /** `released`: the incident let go of it; it is in the history only. */
   role: 'root' | 'peer' | 'folded' | 'member' | 'released'; tier: string | null;
+  /** A cause alarm that is not this machine's first in the incident: it
+   *  failed, came back and failed again. */
+  again?: boolean;
   /** Role `released`: when it left, and the cause that took it (none: it stands alone). */
   released_at?: string | null; released_to?: string | null;
   response_class?: 'alarm' | 'alert' | null; room_name?: string | null;
@@ -4722,6 +4725,8 @@ export interface IncidentFailed {
   first_seen: string; cleared_at: string | null;
   /** Its cause alarm is still open. */
   down: boolean;
+  /** How many times it tripped inside this incident. */
+  trips?: number;
 }
 
 export interface AnomalyIncidentDetail extends AnomalyIncident {

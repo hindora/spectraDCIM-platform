@@ -827,22 +827,29 @@ async def _operator_view(session: AsyncSession, incident_id: str,
     ev = inc.get("evidence") or {}
     alarms = inc["alarms"]
     cause = next((a for a in alarms if a["role"] == "root"), None)
-    by_dev: dict[str, dict[str, Any]] = {}
+    # One line per machine, over every time it tripped: the first alarm is
+    # what it failed on, it is down while any of them is open, and it is back
+    # when the last one cleared.
+    trips: dict[str, list[dict[str, Any]]] = {}
     for a in alarms:
         if a["role"] in ("root", "peer"):
-            cur = by_dev.get(a["device_id"])
-            # The one still open, else the latest: a machine is "down" while
-            # any of its cause alarms is.
-            if cur is None or (cur["state"] == "CLEARED" and a["state"] != "CLEARED"):
-                by_dev[a["device_id"]] = a
-    order = [d for d in (ev.get("machines") or []) if d in by_dev]
-    order += [d for d in by_dev if d not in order]
-    failed = [{"device_id": d, "device_name": by_dev[d]["device_name"],
-               "device_type": by_dev[d]["device_type"], "alarm_id": by_dev[d]["id"],
-               "alarm_type": by_dev[d]["alarm_type"], "instance": by_dev[d]["instance"],
-               "severity": by_dev[d]["severity"], "first_seen": by_dev[d]["first_seen"],
-               "cleared_at": by_dev[d]["cleared_at"],
-               "down": by_dev[d]["state"] != "CLEARED"} for d in order]
+            mine = trips.setdefault(a["device_id"], [])
+            if not mine or a["alarm_type"] == mine[0]["alarm_type"]:
+                mine.append(a)
+    order = [d for d in (ev.get("machines") or []) if d in trips]
+    order += [d for d in trips if d not in order]
+    failed = []
+    for d in order:
+        mine = trips[d]
+        live = [a for a in mine if a["state"] != "CLEARED"]
+        shown = live[0] if live else mine[-1]
+        failed.append({
+            "device_id": d, "device_name": mine[0]["device_name"],
+            "device_type": mine[0]["device_type"], "alarm_id": shown["id"],
+            "alarm_type": mine[0]["alarm_type"], "instance": mine[0]["instance"],
+            "severity": mine[0]["severity"], "first_seen": mine[0]["first_seen"],
+            "cleared_at": None if live else max(a["cleared_at"] for a in mine),
+            "down": bool(live), "trips": len(mine)})
 
     # What it has let go of is open, and no longer its to count.
     live = [a for a in alarms if a["state"] != "CLEARED" and a["role"] != "released"]
@@ -1014,6 +1021,9 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
     ev0 = out.get("evidence") or {}
     lead_type = next((a["alarm_type"] for a in alarms if a["id"] == out["root_alarm_id"]), None)
     with_it = set(ev0.get("machines") or []) - {out.get("root_device_id")}
+    lead_on_device = any(a["device_id"] == out.get("root_device_id")
+                         and a["alarm_type"] == lead_type for a in alarms)
+    tripped: set[tuple[str, str]] = set()
     for a in alarms:
         a = dict(a)
         peers = set(ev0.get("peer_alarm_ids") or []) - set(ev0.get("follower_alarm_ids") or [])
@@ -1026,11 +1036,26 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
         # happening "before the cause".
         lead_again = (a["device_id"] == out.get("root_device_id")
                       and a["alarm_type"] == lead_type)
+        # ONE machine is the cause: the one the incident is named for. The
+        # `root_alarm_id` pointer follows the latest open cause alarm, so when
+        # another machine tripped again during recovery ITS alarm was labelled
+        # the cause too - two CAUSE rows, on two chillers (2026-11-30).
+        is_lead = lead_again if lead_on_device else a["id"] == out["root_alarm_id"]
+        if a["id"] == out["root_alarm_id"] and not is_lead:
+            peers.add(a["id"])
         a["role"] = ("released" if a.pop("released", None)
-                     else "root" if a["id"] == out["root_alarm_id"] or lead_again
+                     else "root" if is_lead
                      else "peer" if a["id"] in peers
                      else "folded" if a["is_symptom"] else "member")
         a["tier"] = cc.device_tier(a["device_type"])
+        # A machine that failed, came back and failed again inside one
+        # incident: each trip is a row, and every one after the first says so.
+        # Unmarked, three trips of one chiller read as duplicates.
+        a["again"] = False
+        if a["role"] in ("root", "peer"):
+            trip = (a["device_id"], a["alarm_type"])
+            a["again"] = trip in tripped
+            tripped.add(trip)
         out["alarms"].append(a)
     # Reach over the incident's whole life, from the same rows: the stored
     # one is the last pass's, and a resolved incident's last pass is one room.
