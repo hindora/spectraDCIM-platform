@@ -12,6 +12,7 @@ import { ActionGlyph } from '../../components/ActionGlyph';
 import { Notice } from '../../components/Notice';
 import { RecordNotFound, isNotFound, isUuid } from '../../components/PageState';
 import { TimeChart, type ChartMark } from '../../components/TimeChart';
+import { MaxGlyph, MaxModal } from '../../components/MaxModal';
 import { usePaged } from '../../components/Pagination';
 import { AlarmDetailModal } from '../alarms/AlarmDetail';
 import { CoolingTrace } from '../devices/CoolingTrace';
@@ -249,6 +250,8 @@ export function IncidentPage() {
         <Band inc={inc} open={open} devices={devices} rooms={rooms.length} />
       </header>
       {ack.error && <Notice tone="error">{String((ack.error as Error).message)}</Notice>}
+
+      <ShapeCard inc={inc} />
 
       <div className="ip-grid">
         <div className="dv-col">
@@ -648,9 +651,11 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
             <p className="dv-empty">No {humanise(rootMetricsList[0]).toLowerCase()} history for this window.</p>
           )}
           {rootSeries.length > 0 && rootHist.data && (
-            <TimeChart series={rootSeries} unit={rootSeries[0].unit}
-                       bucketMs={BUCKET_MS[rootHist.data.interval] ?? 60_000}
-                       marks={rootMarks} window={[start, end]} />
+            <Maxable title={`${root.device_name}: its own readings`}>
+              <TimeChart series={rootSeries} unit={rootSeries[0].unit}
+                         bucketMs={BUCKET_MS[rootHist.data.interval] ?? 60_000}
+                         marks={rootMarks} window={[start, end]} />
+            </Maxable>
           )}
         </div>
       )}
@@ -660,11 +665,13 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
           {hotHist.isLoading && <p className="dv-empty">Reading…</p>}
           {!hotHist.isLoading && hotSeries.length === 0 && <p className="dv-empty">No intake history for this window.</p>}
           {hotSeries.length > 0 && (
-            <TimeChart series={hotSeries} unit={hotSeries[0].unit}
-                       bucketMs={BUCKET_MS[hotInterval] ?? 60_000}
-                       marks={root ? [{ start: ms(root.first_seen), end: root.cleared_at ? ms(root.cleared_at) : null,
-                                        severity: root.severity, label: `${root.device_name} ${humanise(root.alarm_type)}` }] : []}
-                       window={[start, end]} />
+            <Maxable title="Intake air at the first devices to go hot">
+              <TimeChart series={hotSeries} unit={hotSeries[0].unit}
+                         bucketMs={BUCKET_MS[hotInterval] ?? 60_000}
+                         marks={root ? [{ start: ms(root.first_seen), end: root.cleared_at ? ms(root.cleared_at) : null,
+                                          severity: root.severity, label: `${root.device_name} ${humanise(root.alarm_type)}` }] : []}
+                         window={[start, end]} />
+            </Maxable>
           )}
         </div>
       )}
@@ -770,6 +777,65 @@ function incidentShape(inc: AnomalyIncidentDetail, tEnd: number) {
     points.push([t, Math.max(0, open)]);
   }
   return { points, peak, peakAt, from, bucket: span / N, now: Math.max(0, open) };
+}
+
+/** A chart with the maximize glyph every chart here carries: inline by
+ *  default, big on demand, the same children in both places. */
+function Maxable({ title, children }: { title: string; children: React.ReactNode }) {
+  const [max, setMax] = useState(false);
+  return (
+    <div className="ip-maxable">
+      <button type="button" className="asset-max ip-max" aria-label={`Maximize ${title}`}
+              title="Maximize" onClick={() => setMax(true)}><MaxGlyph /></button>
+      {children}
+      {max && <MaxModal title={title} onClose={() => setMax(false)}>{children}</MaxModal>}
+    </div>
+  );
+}
+
+/** The incident's shape, across the page above everything else: how many
+ *  conditions were open at each moment, with the phases under the axis.
+ *
+ *  It sat in the timeline rail, which is 400 px wide, and the chart is drawn
+ *  on a 720-unit canvas and scaled to its container: at 55 % its axis and
+ *  its tooltip were five-pixel type. Here it is at its own size, and it is
+ *  what it always was - the summary of the whole incident, not one of the
+ *  rows of its history. */
+function ShapeCard({ inc }: { inc: AnomalyIncidentDetail }) {
+  const open = inc.state === 'open';
+  const tEnd = inc.resolved_at ? ms(inc.resolved_at) : Date.now();
+  const shape = useMemo(() => incidentShape(inc, tEnd), [inc, tEnd]);
+  if (shape.peak <= 1) return null;
+  // The phases, as the bars under the axis every time chart draws its
+  // episodes with: the cause down, then the recovery after it.
+  const causes = inc.alarms.filter((a) => (a.role === 'root' || a.role === 'peer'));
+  const restored = causes.length > 0 && causes.every((a) => a.cleared_at)
+    ? Math.max(...causes.map((a) => ms(a.cleared_at))) : null;
+  const marks: ChartMark[] = [{
+    start: ms(inc.opened_at), end: restored, severity: 'CRITICAL', label: 'Cause down',
+  }];
+  if (restored != null) {
+    marks.push({ start: restored, end: inc.resolved_at ? ms(inc.resolved_at) : null,
+                 severity: 'WARNING', label: 'Recovering' });
+  }
+  return (
+    <section className="dv-card ip-shape-card">
+      <h3>Shape of the incident
+        <span className="lead">
+          peak {shape.peak.toLocaleString()} conditions open at {clock(new Date(shape.peakAt).toISOString()).slice(0, 5)}
+          {open ? `, ${shape.now.toLocaleString()} now` : ''}
+        </span>
+      </h3>
+      <Maxable title="Shape of the incident: conditions open over time">
+        <TimeChart series={[{ metric: 'Conditions open', instance: '', unit: '', points: shape.points }]}
+                   unit="" bucketMs={shape.bucket} window={[shape.from, tEnd]} marks={marks} />
+      </Maxable>
+      <p className="ip-chart-cap">
+        Conditions open at each moment. Under the axis: the cause down
+        {restored != null ? ', then the recovery after it was restored' : ' (not yet restored)'}.
+      </p>
+    </section>
+  );
 }
 
 type TlView = 'all' | 'causes' | 'actions' | 'noclears';
@@ -923,17 +989,6 @@ function Timeline({ inc, root, onAlarm }: {
       <h3>Timeline<span className="lead">{rows.length} {rows.length === 1 ? 'row' : 'rows'}, {total.toLocaleString()} conditions</span></h3>
       {total > inc.alarms.length && (
         <p className="ip-hint">Built from the first {inc.alarms.length.toLocaleString()} of {total.toLocaleString()} conditions: later ones are not on it.</p>
-      )}
-
-      {shape.peak > 1 && (
-        <div className="ip-chart ip-shape">
-          <p className="ip-chart-cap">
-            Conditions open: peak <b>{shape.peak.toLocaleString()}</b> at {clock(new Date(shape.peakAt).toISOString()).slice(0, 5)}
-            {inc.state === 'open' ? <>, <b>{shape.now.toLocaleString()}</b> now</> : null}
-          </p>
-          <TimeChart series={[{ metric: 'Open conditions', instance: '', unit: '', points: shape.points }]}
-                     unit="" bucketMs={shape.bucket} window={[shape.from, tEnd]} />
-        </div>
       )}
 
       <div className="ip-tl-controls">
