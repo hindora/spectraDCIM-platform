@@ -1130,6 +1130,13 @@ button.danger:disabled { color: inherit; border-color: var(--border); }
   overflow: auto;
   padding: 20px 24px;
 }
+/* A time chart is capped at 45rem inline so it never outgrows a column. In
+   the maximize modal the cap is the point of the modal: lifted, so the same
+   chart fills the width it was opened for. It was the same 720 px in both
+   places, and maximizing changed nothing. */
+.max-modal-body .chart-wrap,
+.max-modal-body .chart { max-width: none; }
+.max-modal-body .chart { display: block; }
 
 /* The ghost maximize glyph a panel heading carries. */
 .asset-max {
