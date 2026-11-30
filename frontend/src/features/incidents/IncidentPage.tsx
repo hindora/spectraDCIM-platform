@@ -5,6 +5,7 @@ import {
   api, atLeast, type AnomalyIncidentAlarm, type AnomalyIncidentDetail, type Series,
 } from '../../api/client';
 import { StatusChip } from '../../components/StatusChip';
+import { Seg } from '../../components/estate';
 import { TicketChip } from '../alarms/TicketChip';
 import { CategoryGlyph } from '../../components/CategoryGlyph';
 import { ActionGlyph } from '../../components/ActionGlyph';
@@ -326,7 +327,7 @@ function IncidentSkeleton() {
  *  console, or folded under the cause and off it. */
 const ROLE_WORD: Record<string, string> = {
   root: 'cause', peer: 'failed with it', member: 'consequence', folded: 'consequence, folded',
-  released: 'released', declared: 'platform', restored: 'cause', 
+  released: 'released', declared: 'platform', restored: 'cause', action: 'operator', phase: '',
 };
 
 // ------------------------------------------------------------- response
@@ -680,9 +681,13 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
 type EvKind = 'root' | 'peer' | 'member' | 'folded' | 'finding' | 'clear' | 'resolved'
   /** The platform declaring the incident; a failed machine coming back; a
    *  condition the incident let go of. Never grouped: each is a moment. */
-  | 'declared' | 'restored' | 'released';
+  | 'declared' | 'restored' | 'released'
+  /** Something a person did; a turn of the incident itself. */
+  | 'action' | 'phase';
 type Ev = { t: number; kind: EvKind; title: string; sub?: string; severity?: string;
             alarmId?: string; deviceId?: string;
+            /** Who did it, on an action. */
+            by?: string;
             /** What alike events share, when it is not the sub itself: a
              *  detector id, so thirty findings with thirty summaries fold. */
             group?: string; label?: string };
@@ -723,16 +728,76 @@ function buildRows(events: Ev[]): Row[] {
   return out.sort((x, y) => x.t - y.t || (x.kind === 'root' ? -1 : y.kind === 'root' ? 1 : 0));
 }
 
-/** The spine. Every alarm as it was raised, in role, clears as they came,
- *  findings between them, the resolution at the end. Alike consequences
- *  inside a few minutes collapse to one wave row that opens. The lead
- *  between the root and the first thing after it is labelled: that gap is
- *  the proof the root is right. */
+/** The spine. What happened, in order: the cause, what failed with it, the
+ *  waves of consequences, what people did, and the moments the incident
+ *  itself turned - started, peaked, cause restored, resolved. Alike
+ *  consequences inside a few minutes collapse to one row that opens.
+ *
+ *  Above it, the incident's shape: how many conditions were open at each
+ *  moment. A reader sees at a glance whether it is still climbing. */
+type TlView = 'all' | 'causes' | 'actions' | 'noclears';
+const TL_VIEWS: { key: TlView; label: string }[] = [
+  { key: 'all', label: 'All' }, { key: 'causes', label: 'Causes' },
+  { key: 'actions', label: 'Actions' }, { key: 'noclears', label: 'No clears' },
+];
+const CAUSE_KINDS = new Set<EvKind>(['root', 'peer', 'restored', 'phase', 'declared']);
+const ACTION_KINDS = new Set<EvKind>(['action', 'phase', 'declared', 'released']);
+
+/** What a person did to the alarms that stand for the incident. The record
+ *  also holds every raise; those are on the spine already as alarms. */
+function actionOf(e: NonNullable<AnomalyIncidentDetail['record']>['log'][number]): string | null {
+  const person = Boolean(e.actor) && !['system', 'device', 'correlation'].includes(e.actor!);
+  switch (e.action) {
+    case 'acknowledged': return 'Acknowledged';
+    case 'shelved': return 'Shelved';
+    case 'unshelved': return 'Returned from the shelf';
+    case 'cleared': return person ? 'Cleared by hand' : null;
+    case 'escalated': return `Escalated to ${(e.severity ?? '').toLowerCase()}`;
+    case 'deescalated': return `Lowered to ${(e.severity ?? '').toLowerCase()}`;
+    default: return null;
+  }
+}
+
 function Timeline({ inc, root, onAlarm }: {
   inc: AnomalyIncidentDetail; root: AnomalyIncidentAlarm | null; onAlarm: (id: string) => void;
 }) {
   const [showAll, setShowAll] = useState(false);
   const [opened, setOpened] = useState<Set<string>>(() => new Set());
+  // Newest first while it is open - what is happening now is the question -
+  // and from the start once it is over, when it is read as a story.
+  const [order, setOrder] = useState<'oldest' | 'newest'>(inc.state === 'open' ? 'newest' : 'oldest');
+  const [view, setView] = useState<TlView>('all');
+  const t0 = ms(inc.opened_at);
+  const tEnd = inc.resolved_at ? ms(inc.resolved_at) : Date.now();
+
+  // How many conditions were open at each moment: +1 when one was raised,
+  // -1 when it cleared or the incident let go of it.
+  const shape = useMemo(() => {
+    const steps: [number, number][] = [];
+    for (const a of inc.alarms) {
+      if (a.alarm_type === 'cascade_incident') continue;
+      steps.push([ms(a.first_seen), 1]);
+      const end = a.role === 'released' ? a.released_at : a.cleared_at;
+      if (end) steps.push([ms(end), -1]);
+    }
+    steps.sort((x, y) => x[0] - y[0]);
+    const N = 48;
+    const from = Math.min(t0, steps[0]?.[0] ?? t0);
+    const span = Math.max(1, tEnd - from);
+    const points: [number, number][] = [];
+    let i = 0; let open = 0; let peak = 0; let peakAt = from;
+    for (let k = 0; k <= N; k++) {
+      const t = from + (span * k) / N;
+      while (i < steps.length && steps[i][0] <= t) {
+        open += steps[i][1];
+        if (open > peak) { peak = open; peakAt = steps[i][0]; }
+        i++;
+      }
+      points.push([t, Math.max(0, open)]);
+    }
+    return { points, peak, peakAt, from, bucket: span / N, now: Math.max(0, open) };
+  }, [inc, t0, tEnd]);
+
   const rows = useMemo(() => {
     const ev: Ev[] = [];
     for (const a of inc.alarms) {
@@ -764,44 +829,75 @@ function Timeline({ inc, root, onAlarm }: {
                   alarmId: a.id, deviceId: a.device_id });
       }
     }
+    // The incident's own turns, as markers down the spine.
+    ev.push({ t: Math.min(t0, shape.from) - 1, kind: 'phase', title: 'Started' });
+    if (shape.peak > 1) {
+      ev.push({ t: shape.peakAt + 1, kind: 'phase', title: 'Peak',
+                sub: `${shape.peak.toLocaleString()} conditions open at once` });
+    }
     const failed = inc.failed ?? [];
     // Restored when the LAST cause alarm cleared: a machine's alarm that
     // cleared, came back and cleared again is not restored at the first.
     const causes = inc.alarms.filter((a) => (a.role === 'root' || a.role === 'peer')
       && a.alarm_type !== 'cascade_incident');
-    if (failed.length > 0 && causes.length > 0 && causes.every((a) => a.cleared_at)) {
+    const restored = failed.length > 0 && causes.length > 0 && causes.every((a) => a.cleared_at);
+    if (restored) {
       const at = Math.max(...causes.map((a) => ms(a.cleared_at)));
-      ev.push({ t: at + 1, kind: 'restored', title: 'Cause restored',
-                sub: `${failed.length === 1 ? 'the failed machine is' : `all ${failed.length} failed machines are`} back, `
-                  + `${duration(ms(inc.opened_at), at)} after it began` });
+      ev.push({ t: at + 1, kind: 'phase', title: 'Cause restored',
+                sub: `${failed.length === 1 ? 'the failed machine is' : `all ${failed.length} failed machines are`} back` });
+    } else if (inc.evidence.recovering_since) {
+      ev.push({ t: ms(inc.evidence.recovering_since), kind: 'phase', title: 'Recovering',
+                sub: 'every cause alarm has cleared; consequences remain' });
+    }
+    // What people did.
+    for (const e of inc.record?.log ?? []) {
+      const what = actionOf(e);
+      if (!what) continue;
+      const d = (e.detail ?? {}) as Record<string, unknown>;
+      ev.push({ t: ms(e.ts), kind: 'action', title: what,
+                sub: `${e.device_name ?? 'platform'} ${humanise(e.alarm_type)}${d.note ? ` · “${String(d.note)}”` : ''}`,
+                by: e.actor ?? undefined });
+    }
+    if (inc.closing_note_at) {
+      ev.push({ t: ms(inc.closing_note_at), kind: 'action', title: 'Closing note written',
+                by: inc.closing_note_by ?? undefined });
     }
     for (const f of inc.findings) {
       ev.push({ t: ms(f.first_seen), kind: 'finding', title: f.device_name, sub: f.summary,
-                group: f.detector_id, label: `${f.detector_id} findings` });
+                group: f.detector_id, label: `${f.detector_name ?? f.detector_id} anomalies` });
     }
     if (inc.resolved_at) {
-      ev.push({ t: ms(inc.resolved_at), kind: 'resolved', title: 'Resolved',
-                sub: `after ${duration(ms(inc.opened_at), ms(inc.resolved_at))}` });
+      ev.push({ t: ms(inc.resolved_at), kind: 'phase', title: 'Resolved',
+                sub: `after ${duration(t0, ms(inc.resolved_at))}` });
     }
     ev.sort((x, y) => x.t - y.t);
     return buildRows(ev);
-  }, [inc]);
+  }, [inc, t0, shape]);
 
-  const LIMIT = 40;
-  const shown = showAll ? rows : rows.slice(0, LIMIT);
   const rootT = root ? ms(root.first_seen) : NaN;
   // Cause to FIRST CONSEQUENCE. It was cause to whatever came next, which on
   // a plant failure is the second chiller five seconds later.
   const firstAfter = root ? rows.find((r) => r.t > rootT && (r.kind === 'member' || r.kind === 'folded')) : undefined;
   const total = inc.alarm_total ?? inc.alarms.length;
+
+  const LIMIT = 40;
+  const seen = rows.filter((r) => (
+    view === 'causes' ? CAUSE_KINDS.has(r.kind)
+      : view === 'actions' ? ACTION_KINDS.has(r.kind)
+        : view === 'noclears' ? r.kind !== 'clear'
+          : true));
+  const ordered = order === 'newest' ? [...seen].reverse() : seen;
+  const shown = showAll ? ordered : ordered.slice(0, LIMIT);
   const toggle = (k: string) => setOpened((prev) => {
     const n = new Set(prev);
     if (n.has(k)) n.delete(k); else n.add(k);
     return n;
   });
   const roleWord = (kind: EvKind, sev?: string) =>
-    (kind === 'clear' ? 'cleared' : kind === 'resolved' ? '' : (ROLE_WORD[kind] ?? kind))
+    (kind === 'clear' ? 'cleared' : kind === 'phase' ? '' : (ROLE_WORD[kind] ?? kind))
     + (sev && kind !== 'clear' ? ` · ${sevWord(sev)}` : '');
+  // How long into the incident: what shows how fast it spread.
+  const into = (t: number) => (t - t0 >= 1000 ? `+${duration(t0, t)}` : '');
 
   let lastDay = '';
   return (
@@ -809,6 +905,29 @@ function Timeline({ inc, root, onAlarm }: {
       <h3>Timeline<span className="lead">{rows.length} {rows.length === 1 ? 'row' : 'rows'}, {total.toLocaleString()} conditions</span></h3>
       {total > inc.alarms.length && (
         <p className="ip-hint">Built from the first {inc.alarms.length.toLocaleString()} of {total.toLocaleString()} conditions: later ones are not on it.</p>
+      )}
+
+      {shape.peak > 1 && (
+        <div className="ip-chart ip-shape">
+          <p className="ip-chart-cap">
+            Conditions open: peak <b>{shape.peak.toLocaleString()}</b> at {clock(new Date(shape.peakAt).toISOString()).slice(0, 5)}
+            {inc.state === 'open' ? <>, <b>{shape.now.toLocaleString()}</b> now</> : null}
+          </p>
+          <TimeChart series={[{ metric: 'Open conditions', instance: '', unit: '', points: shape.points }]}
+                     unit="" bucketMs={shape.bucket} window={[shape.from, tEnd]} />
+        </div>
+      )}
+
+      <div className="ip-tl-controls">
+        <Seg label="Timeline order" value={order} onChange={(v) => { setOrder(v); setShowAll(false); }}
+             options={[{ key: 'newest', label: 'Newest' }, { key: 'oldest', label: 'Oldest' }]} />
+        <Seg label="Timeline rows" value={view} onChange={(v) => { setView(v); setShowAll(false); }} options={TL_VIEWS} />
+      </div>
+
+      {shown.length === 0 && (
+        <p className="dv-empty">
+          {view === 'actions' ? 'Nobody has acted on this incident yet.' : 'Nothing of this kind on the timeline.'}
+        </p>
       )}
       <ol className="ip-tl">
         {shown.map((r) => {
@@ -823,7 +942,7 @@ function Timeline({ inc, root, onAlarm }: {
             <li key={r.key} className={`ip-ev is-${r.kind}${r.severity ? ` sev-${sevWord(r.severity)}` : ''}${r.wave ? ' is-wave' : ''}`}>
               {dayRow && <span className="ip-day">{day}</span>}
               {leadHere && <span className="ip-lead">first consequence {duration(rootT, r.t)} after the cause</span>}
-              <span className="ip-ev-t">{clock(iso)}</span>
+              <span className="ip-ev-t">{clock(iso)}{into(r.t) && <span className="ip-ev-into">{into(r.t)}</span>}</span>
               <span className="ip-ev-dot" aria-hidden />
               <span className="ip-ev-body">
                 {r.wave ? (
@@ -854,7 +973,9 @@ function Timeline({ inc, root, onAlarm }: {
                       ? <button type="button" className="linklike ip-ev-title" onClick={() => onAlarm(one.alarmId!)}>{one.title}</button>
                       : <span className="ip-ev-title">{one.title}</span>}
                     {one.sub && <span className="ip-ev-sub">{one.sub}</span>}
-                    <span className="ip-ev-role">{roleWord(r.kind, r.severity)}</span>
+                    <span className="ip-ev-role">
+                      {r.kind === 'action' ? `by ${one.by ?? 'an operator'}` : roleWord(r.kind, r.severity)}
+                    </span>
                   </>
                 )}
               </span>
@@ -862,10 +983,10 @@ function Timeline({ inc, root, onAlarm }: {
           );
         })}
       </ol>
-      {rows.length > LIMIT && (
+      {ordered.length > LIMIT && (
         <div className="ip-tl-foot">
           <button type="button" className="linklike" onClick={() => setShowAll((v) => !v)}>
-            {showAll ? 'Show fewer' : `Show all ${rows.length} rows`}
+            {showAll ? 'Show fewer' : `Show all ${ordered.length} rows`}
           </button>
         </div>
       )}
