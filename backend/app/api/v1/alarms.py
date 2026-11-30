@@ -21,6 +21,7 @@ from app.core.alert_taxonomy import CATEGORIES, DETECTIONS, RELATIONS, RESPONSE_
 from app.core.config import get_settings
 from app.core.security import Principal, current_principal, require_role
 from app.db.session import get_session
+from app.ingest.fanout import Fanout
 from app.repositories import alarms as repo
 from app.repositories.estate import STANDINGS
 
@@ -195,6 +196,27 @@ async def alarm_context(
     })
 
 
+async def _ring(row: dict[str, Any], change: str, *, cleared: bool = False) -> None:
+    """Tell every open console an operator changed this alarm.
+
+    The browser that pressed the button refreshes itself; this is for the
+    others, and for the wall display, which waited on the 30 s poll. Called
+    after the commit and never allowed to fail the request: the frame only
+    says "go and look", and the poll is still there if it is lost.
+    """
+    try:
+        redis = Redis.from_url(get_settings().redis_url)
+        try:
+            await Fanout(redis).alarm(
+                "alarm_cleared" if cleared else "alarm_updated",
+                {"id": row["id"], "device_id": row.get("device_id"),
+                 "severity": row.get("severity"), "change": change})
+        finally:
+            await redis.aclose()
+    except Exception:  # a doorbell, not the record
+        pass
+
+
 @router.post("/alarms/{alarm_id}/acknowledge", summary="Acknowledge an alarm")
 async def acknowledge(
     alarm_id: str,
@@ -220,6 +242,7 @@ async def acknowledge(
                        before={"state": "ACTIVE", "severity": row["severity"]},
                        after={"state": "ACKNOWLEDGED", "note": body.note})
     await session.commit()
+    await _ring(row, "acknowledged")
     return {"ok": True, "alarm_id": alarm_id, "acknowledged_by": principal.username}
 
 
@@ -254,6 +277,7 @@ async def shelve(
                        after={"minutes": body.minutes, "note": body.note.strip(),
                               "until": row["shelved_until"].isoformat()})
     await session.commit()
+    await _ring(row, "shelved")
     return jsonable_encoder({"ok": True, "alarm_id": alarm_id,
                              "shelved_until": row["shelved_until"]})
 
@@ -280,6 +304,7 @@ async def unshelve(
                        before={"shelved_by": row["shelved_by"], "note": row["shelve_note"]},
                        after={"shelved": False})
     await session.commit()
+    await _ring(row, "unshelved")
     return {"ok": True, "alarm_id": alarm_id}
 
 
@@ -326,6 +351,7 @@ async def clear(
                                "device_id": row["device_id"]},
                        after={"state": "CLEARED"})
     await session.commit()
+    await _ring(row, "cleared", cleared=True)
     return {"ok": True, "alarm_id": alarm_id, "cleared_by": principal.username}
 
 

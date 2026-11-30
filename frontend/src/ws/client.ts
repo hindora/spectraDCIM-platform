@@ -16,7 +16,11 @@ const MAX_BACKOFF_MS = 30_000;
 
 export class DcimSocket {
   private ws: WebSocket | null = null;
-  private topics = new Set<string>();
+  // How many mounted components want each topic. It was a plain set, so the
+  // first one to unmount took the topic away from every other: closing the
+  // alarm panel unsubscribed the home page behind it from `alarms`, and its
+  // counters fell back to the 30 s poll until the page was reloaded.
+  private topics = new Map<string, number>();
   private listeners = new Set<Listener>();
   private statusListeners = new Set<(s: SocketStatus) => void>();
   private attempt = 0;
@@ -43,7 +47,7 @@ export class DcimSocket {
           this.attempt = 0;
           this.setStatus('open');
           if (this.topics.size) {
-            ws.send(JSON.stringify({ op: 'subscribe', topics: [...this.topics] }));
+            ws.send(JSON.stringify({ op: 'subscribe', topics: [...this.topics.keys()] }));
           }
           this.pingTimer = window.setInterval(() => {
             if (ws.readyState === WebSocket.OPEN) {
@@ -85,16 +89,26 @@ export class DcimSocket {
   }
 
   subscribe(topics: string[]): void {
-    topics.forEach((t) => this.topics.add(t));
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ op: 'subscribe', topics }));
+    // Only a topic nobody held yet is news to the server.
+    const fresh = topics.filter((t) => {
+      const held = this.topics.get(t) ?? 0;
+      this.topics.set(t, held + 1);
+      return held === 0;
+    });
+    if (fresh.length && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ op: 'subscribe', topics: fresh }));
     }
   }
 
   unsubscribe(topics: string[]): void {
-    topics.forEach((t) => this.topics.delete(t));
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ op: 'unsubscribe', topics }));
+    // And only the last holder letting go ends it.
+    const gone = topics.filter((t) => {
+      const left = (this.topics.get(t) ?? 0) - 1;
+      if (left > 0) { this.topics.set(t, left); return false; }
+      return this.topics.delete(t);
+    });
+    if (gone.length && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ op: 'unsubscribe', topics: gone }));
     }
   }
 

@@ -243,3 +243,41 @@ def test_a_batch_that_loses_a_deadlock_is_run_again_at_once():
     # Acked only after the handler has succeeded, on whichever attempt.
     assert src.index("await self._handle(name, payloads)") < src.index("xack")
     assert worker.DEADLOCK_ATTEMPTS == 3
+
+
+def test_what_an_operator_does_reaches_every_console():
+    """Acknowledge, shelve, unshelve and clear-by-hand each ring the `alarms`
+    topic after their commit, and so does a shelf that runs out. None of them
+    did: the browser that pressed the button refreshed itself, and every other
+    console - the wall display among them - showed it up to 30 s late."""
+    import inspect
+
+    from app.api.v1 import alarms as api
+    from app.ingest import fanout, worker
+
+    for handler, change in ((api.acknowledge, '"acknowledged"'), (api.shelve, '"shelved"'),
+                            (api.unshelve, '"unshelved"'), (api.clear, '"cleared"')):
+        src = inspect.getsource(handler)
+        assert f"await _ring(row, {change}" in src, handler.__name__
+        # A frame for a row that rolls back is the dashboard lying.
+        assert src.index("await session.commit()") < src.index("await _ring("), handler.__name__
+
+    tick = inspect.getsource(worker.IngestWorker._maybe_advance_maintenance)
+    assert '"change": "unshelved"' in tick
+    assert tick.index("expire_operator_shelves") < tick.index("self.fanout.alarm(")
+
+    class Redis:
+        def __init__(self):
+            self.sent = []
+
+        async def publish(self, channel, body):
+            self.sent.append((channel, body))
+
+    # A cleared alarm rings as one, the rest as updates; a publish that fails
+    # is swallowed by the fanout, never raised into the request.
+    r = Redis()
+    asyncio.run(fanout.Fanout(r).alarm("alarm_updated", {
+        "id": "a1", "device_id": "d1", "severity": "CRITICAL", "change": "shelved"}))
+    assert [c for c, _ in r.sent] == [
+        "dcim:ws:alarms", "dcim:ws:alarms:critical", "dcim:ws:device:d1"]
+    assert '"event": "alarm_updated"' in r.sent[0][1] or '"event":"alarm_updated"' in r.sent[0][1]

@@ -885,7 +885,11 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
   // for a frame that never arrived. Live tab only - history is a closed
   // population, and refetching it on every raise would be work for nothing.
   useTopics(history ? [] : ['alarms']);
-  useInvalidateOn(history ? [] : ALARM_EVENTS, [['estate-alarms']]);
+  // The board's rows and the shelved list with them: they were left to the
+  // poll, so a shelf running out put the headline, the list and the shelf
+  // line out of step with each other for up to half a minute.
+  useInvalidateOn(history ? [] : ALARM_EVENTS,
+                  [['estate-alarms'], ['alarm-board'], ['alarms', 'shelved']]);
 
   // Escape closes. A surface that covers the page and can only be dismissed
   // with the mouse traps a keyboard user.

@@ -762,6 +762,13 @@ class IngestWorker:
                         detail={"reason": "its time was up"})
                 await repo_alarms.refresh_device_alarm_state(
                     session, sorted({a["device_id"] for a in back if a["device_id"]}))
+            # After the commit, like every other frame. Nothing else will
+            # ever announce this: the alarm did not change, the clock did, and
+            # without a frame the console showed it 30 s late (2026-11-30).
+            for a in back:
+                await self.fanout.alarm("alarm_updated", {
+                    "id": a["id"], "device_id": a["device_id"],
+                    "severity": a["severity"], "change": "unshelved"})
             if back:
                 log.info("operator shelves expired", alarms=len(back))
             if moved["activated"] or moved["completed"]:
