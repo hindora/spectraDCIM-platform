@@ -957,8 +957,15 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
         peers = set(ev0.get("peer_alarm_ids") or [])
         if a["device_id"] in with_it and a["alarm_type"] == lead_type:
             peers.add(a["id"])
+        # The lead machine's own alarm of that kind is the cause each time it
+        # was raised. `root_alarm_id` names only the latest: when a chiller's
+        # alarm cleared and came back, the first one - the start of the whole
+        # incident - was listed as a consequence, and everything after it as
+        # happening "before the cause".
+        lead_again = (a["device_id"] == out.get("root_device_id")
+                      and a["alarm_type"] == lead_type)
         a["role"] = ("released" if a.pop("released", None)
-                     else "root" if a["id"] == out["root_alarm_id"]
+                     else "root" if a["id"] == out["root_alarm_id"] or lead_again
                      else "peer" if a["id"] in peers
                      else "folded" if a["is_symptom"] else "member")
         a["tier"] = cc.device_tier(a["device_type"])
