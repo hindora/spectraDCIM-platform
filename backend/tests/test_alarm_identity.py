@@ -94,7 +94,12 @@ def test_a_partless_alarm_folds_under_the_one_that_names_the_part():
     src = inspect.getsource(__import__(
         "app.alarms.correlation", fromlist=["x"]).collapse_unqualified)
     assert "instance <> ''" in src or "_QUALIFIED_SIBLING" in src
-    assert "mark_symptom" in src
+    # Folded as ONE condition: marked a symptom of the named alarm, and its
+    # own tie to a cooling incident given up (_restate).
+    assert "_restate" in src
+    restate = inspect.getsource(__import__(
+        "app.alarms.correlation", fromlist=["x"])._restate)
+    assert "mark_symptom" in restate and "- 'l5'" in restate
 
 
 def test_the_fold_works_in_both_arrival_orders():

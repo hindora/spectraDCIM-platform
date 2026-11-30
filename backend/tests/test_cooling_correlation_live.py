@@ -479,3 +479,51 @@ async def test_an_incident_stays_open_while_its_cause_is(session):
     await _clear(s, root["id"], 5)
     await correlator.refresh_incidents(s)
     assert await correlator.list_incidents(s, states=["open"], device_id=None, limit=10) == []
+
+
+async def _raise_on(s, device_id, alarm_type, instance, ago_s):
+    row = (await s.execute(text("""
+        INSERT INTO alarm (device_id, alarm_type, instance, severity, state, message,
+                           source, first_seen, last_seen, category)
+        VALUES (CAST(:d AS uuid), :t, :i, 'CRITICAL', 'ACTIVE', 'test', 'test',
+                now() - make_interval(secs => :ago), now(), 'it_equipment')
+        RETURNING id::text"""), {"d": device_id, "t": alarm_type, "i": instance,
+                                 "ago": ago_s})).scalar()
+    return row
+
+
+async def test_one_condition_is_one_consequence_inside_an_incident(session):
+    """A trap says "CPU hot" with no instance; the rule on the same reading
+    says "CPU Temp hot". Outside an incident the part-less one folds under
+    the named one. Inside one, whichever arrived first was already folded
+    under the chiller, the fold could not find it, and every hot CPU was two
+    consequences (2,104 of 2,116 pairs in the week to 2026-11-30)."""
+    from app.alarms import correlation
+    s = session
+    h = await _hall(s)
+    servers = (await s.execute(text("""
+        SELECT id::text FROM device WHERE room_id = CAST(:r AS uuid) AND device_type = 'server'
+         ORDER BY name LIMIT 2"""), {"r": h["room"]})).scalars().all()
+    root = await _raise(s, h["crah"], "plant_unit_stopped", ago_s=400)
+    folded = {"id": root["id"], "tier": "unit", "suppress": True}
+
+    # Trap first: it is under the cause when the named alarm arrives.
+    trap = await _raise_on(s, servers[0], "cpu_temp_critical", "", 300)
+    await cc.mark(s, alarm_id=trap, root=folded)
+    named = await _raise_on(s, servers[0], "cpu_temp_critical", "CPU Temp", 200)
+    await correlation.collapse_unqualified(s, alarm_id=named, device_id=servers[0],
+                                           alarm_type="cpu_temp_critical", instance="CPU Temp")
+    r = await _row(s, trap)
+    assert r["is_symptom"] and r["root"] == named and r["l5"] is None
+
+    # Named first: it is under the cause when the trap arrives.
+    named2 = await _raise_on(s, servers[1], "cpu_temp_critical", "CPU Temp", 300)
+    await cc.mark(s, alarm_id=named2, root=folded)
+    trap2 = await _raise_on(s, servers[1], "cpu_temp_critical", "", 200)
+    got = await correlation.collapse_unqualified(s, alarm_id=trap2, device_id=servers[1],
+                                                 alarm_type="cpu_temp_critical", instance="")
+    assert got and got["id"] == named2
+    r = await _row(s, trap2)
+    assert r["is_symptom"] and r["root"] == named2 and r["l5"] is None
+    # The named alarm is still the cause's consequence, once.
+    assert (await _row(s, named2))["l5"] is not None

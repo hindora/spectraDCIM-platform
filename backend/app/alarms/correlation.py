@@ -660,7 +660,12 @@ _QUALIFIED_SIBLING = text("""
        AND alarm_type = CAST(:alarm_type AS text)
        AND instance <> ''
        AND state <> 'CLEARED'
-       AND NOT is_symptom
+       -- Whether or not it is itself folded under a cause. During a cooling
+       -- incident the named alarm is already a consequence of the chiller by
+       -- the time the trap for the same reading arrives, and asking for an
+       -- unfolded sibling found none: both became consequences, and every
+       -- hot CPU in the incident was counted twice (2,104 of 2,116 pairs in
+       -- the week to 2026-11-30).
      -- Worst first: _SEV_RANK numbers CRITICAL 0, so ASC is most severe.
      -- Imported rather than rewritten, because a severity ranked one way here
      -- and another way in the alarm list is how a console starts disagreeing
@@ -678,8 +683,28 @@ _UNQUALIFIED_SIBLINGS = text("""
        AND instance = ''
        AND id <> CAST(:alarm_id AS uuid)
        AND state <> 'CLEARED'
-       AND NOT is_symptom
+       -- Folded under a cause or not (see _QUALIFIED_SIBLING) - but not one
+       -- that already sits under a named alarm of this type: with two CPU
+       -- sensors hot, the trap stays where it was first put.
+       AND NOT (is_symptom AND root_cause_alarm_id IN (
+                 SELECT q.id FROM alarm q
+                  WHERE q.device_id = CAST(:device_id AS uuid)
+                    AND q.alarm_type = CAST(:alarm_type AS text) AND q.instance <> ''))
 """)
+
+
+async def _restate(session: AsyncSession, *, alarm_id: str, root_alarm_id: str) -> None:
+    """Fold a part-less alarm under the one that names the part, as ONE
+    condition: it gives up any tie of its own to a cooling incident, which
+    the named alarm carries for both. Left with its own tie it stayed a
+    second consequence of the same cause."""
+    await mark_symptom(session, alarm_id=alarm_id, root_alarm_id=root_alarm_id)
+    await session.execute(text("""
+        UPDATE alarm
+           SET attributes = coalesce(attributes, '{}'::jsonb) - 'l5',
+               incident_id = NULL, incident_lead = false
+         WHERE id = CAST(:id AS uuid)
+    """), {"id": alarm_id})
 
 
 async def collapse_unqualified(session: AsyncSession, *, alarm_id: str,
@@ -701,8 +726,7 @@ async def collapse_unqualified(session: AsyncSession, *, alarm_id: str,
             "device_id": device_id, "alarm_type": alarm_type,
             "alarm_id": alarm_id})).mappings().all()
         for row in rows:
-            await mark_symptom(session, alarm_id=row["id"],
-                               root_alarm_id=alarm_id)
+            await _restate(session, alarm_id=row["id"], root_alarm_id=alarm_id)
             log.info("unqualified alarm folded under a named instance",
                      alarm_id=row["id"], alarm_type=alarm_type,
                      root_alarm=alarm_id, instance=instance)
@@ -711,7 +735,7 @@ async def collapse_unqualified(session: AsyncSession, *, alarm_id: str,
     root = (await session.execute(_QUALIFIED_SIBLING, {
         "device_id": device_id, "alarm_type": alarm_type})).mappings().first()
     if root:
-        await mark_symptom(session, alarm_id=alarm_id, root_alarm_id=root["id"])
+        await _restate(session, alarm_id=alarm_id, root_alarm_id=root["id"])
         log.info("unqualified alarm folded under a named instance",
                  alarm_id=alarm_id, alarm_type=alarm_type,
                  root_alarm=root["id"], instance=root["instance"])
