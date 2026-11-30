@@ -262,6 +262,13 @@ def test_what_an_operator_does_reaches_every_console():
         # A frame for a row that rolls back is the dashboard lying.
         assert src.index("await session.commit()") < src.index("await _ring("), handler.__name__
 
+    # And the frame has to be one a browser can read: a JSON frame sent as
+    # bytes arrives as a Blob, which is how every data frame was lost.
+    from app.api.v1 import ws
+    assert "send_text(payload.decode())" in inspect.getsource(ws.websocket_endpoint)
+    client = (BACKEND.parent / "frontend/src/ws/client.ts").read_text(encoding="utf-8")
+    assert "ws.binaryType = 'arraybuffer'" in client and "TextDecoder" in client
+
     tick = inspect.getsource(worker.IngestWorker._maybe_advance_maintenance)
     assert '"change": "unshelved"' in tick
     assert tick.index("expire_operator_shelves") < tick.index("self.fanout.alarm(")

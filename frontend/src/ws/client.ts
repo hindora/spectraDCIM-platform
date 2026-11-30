@@ -42,6 +42,13 @@ export class DcimSocket {
           `${proto}://${location.host}/api/v1/ws?ticket=${encodeURIComponent(ticket)}`,
         );
         this.ws = ws;
+        // Data frames arrive BINARY (the server pumps the hub's encoded bytes),
+        // control frames as text. Left at the default a binary frame is a
+        // Blob, `JSON.parse` of a Blob throws, and the catch below swallowed
+        // it: from the first release no alarm, room or anomaly frame ever
+        // reached a listener, and every "live" view ran on its poll alone
+        // while the footer said the feed was connected (found 2026-11-30).
+        ws.binaryType = 'arraybuffer';
 
         ws.onopen = () => {
           this.attempt = 0;
@@ -58,7 +65,9 @@ export class DcimSocket {
 
         ws.onmessage = (e) => {
           try {
-            const frame = JSON.parse(e.data as string) as Frame;
+            const text = typeof e.data === 'string'
+              ? e.data : new TextDecoder().decode(e.data as ArrayBuffer);
+            const frame = JSON.parse(text) as Frame;
             this.listeners.forEach((fn) => fn(frame));
           } catch {
             /* a malformed frame must not kill the socket */

@@ -53,6 +53,11 @@ export const ALARM_EVENTS = ['alarm_created', 'alarm_updated', 'alarm_cleared'];
 
 /** How long a doorbell waits for the crowd before it rings once. */
 const SETTLE_MS = 1_500;
+/** And how soon it may ring again. The first change still shows within the
+ *  settle; through a flood the recount runs every few seconds, not every one
+ *  and a half - these are the heaviest queries in the app, on every open
+ *  console at once. */
+const REST_MS = 5_000;
 
 /**
  * Invalidate query keys when matching frames arrive.
@@ -72,12 +77,15 @@ export function useInvalidateOn(events: string[], queryKeys: string[][],
                                 settle: number = SETTLE_MS): void {
   const qc = useQueryClient();
   const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rang = useRef(0);
   useFrames(events, () => {
     if (pending.current) return;
+    const wait = Math.max(settle, rang.current + REST_MS - Date.now());
     pending.current = setTimeout(() => {
       pending.current = null;
+      rang.current = Date.now();
       queryKeys.forEach((k) => qc.invalidateQueries({ queryKey: k }));
-    }, settle);
+    }, wait);
   });
   // A bell still wound up when the page goes should not ring into an
   // unmounted cache.

@@ -87,7 +87,9 @@ async def websocket_endpoint(ws: WebSocket, ticket: str = "") -> None:
         """Drain the session queue to the socket."""
         while True:
             payload = await session.queue.get()
-            await ws.send_bytes(payload)
+            # Text, like the control frames: the payload is JSON. Sent as
+            # bytes it reached the browser as a Blob no listener could read.
+            await ws.send_text(payload.decode())
 
     pump_task = asyncio.create_task(pump())
     try:
