@@ -607,8 +607,11 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
   });
   const rooms = data?.rooms ?? [];
   const drawn = rooms.slice(0, IMPACT_LINES);
+  // Named by the room alone: the caption already says what is measured, and
+  // "Hottest intake · Server Hall B" at a line's end took a quarter of the
+  // chart's width to say it again.
   const series: Series[] = drawn.map((r) => ({
-    metric: 'Hottest intake', instance: r.room_name ?? 'No room', unit: '°C',
+    metric: r.room_name ?? 'No room', instance: '', unit: '°C',
     points: r.points.map(([t, v]) => [ms(t), v]),
   }));
   const win: [number, number] | undefined = data ? [ms(data.since), ms(data.until)] : undefined;
