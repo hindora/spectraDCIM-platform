@@ -64,6 +64,9 @@ def device_summary(root_name: str, root_type: str, members: list[dict[str, Any]]
     parts = [f"{n} {_TIER_WORDS.get(t, t)}" for t, n in
              sorted(by_tier.items(), key=lambda kv: -cc.TIER_RANK.get(kv[0], 0))]
     title = f"{root_name}: {_label(root_type)}"
+    if not members:
+        return title, (f"{root_name}'s {_label(root_type)} is still open. Everything it "
+                       "caused has cleared; the incident stays open until the cause does.")
     summary = (f"{len(members)} downstream alarm{'s' if len(members) != 1 else ''} "
                f"({', '.join(parts)}) follow{'s' if len(members) == 1 else ''} "
                f"{root_name}'s {_label(root_type)}.")
@@ -210,6 +213,30 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
     # failure read WARNING / ALERT while its last servers cooled).
     open_peak = {r["root_key"]: r for r in open_rows}
     open_since = {r["root_key"]: r["opened_at"] for r in open_rows}
+    # An incident is open while its CAUSE is, whether or not anything it
+    # caused is still open. Groups come from open consequences, so once the
+    # last of them cleared the incident resolved with the machine that
+    # started it still down: a tripped chiller's incident read "Resolved"
+    # above "1 of 2 still down" (2026-11-30, one DC1 chiller). The cause
+    # alarms of an open incident - on the machines it names, standing on
+    # their own, not shelved - keep it open with nothing beneath it.
+    lost = [r["root_key"] for r in open_rows if r["root_key"].split(":", 1)[1] not in groups]
+    if lost:
+        for a in (await session.execute(text("""
+            SELECT a.id::text AS id, a.device_id::text AS device_id, a.alarm_type,
+                   a.severity::text AS severity, a.state::text AS state, a.first_seen,
+                   i.root_key
+              FROM alarm a JOIN anomaly_incident i ON i.id = a.incident_id
+             WHERE i.state = 'open' AND i.root_key = ANY(:keys)
+               AND a.state <> 'CLEARED' AND NOT a.is_symptom
+               AND NOT (coalesce(a.attributes, '{}'::jsonb) ? 'l5')
+               AND a.alarm_type <> 'cascade_incident' AND a.shelved_reason IS NULL
+        """), {"keys": lost})).mappings().all():
+            rdev = a["root_key"].split(":", 1)[1]
+            if a["device_id"] in (open_machines.get(a["root_key"], set()) | {rdev}):
+                g = groups.setdefault(rdev, {"roots": {}, "members": []})
+                g["roots"][a["id"]] = {k: a[k] for k in (
+                    "id", "device_id", "alarm_type", "severity", "state", "first_seen")}
     groups = _merge_by_scope(graph, groups, [dict(r) for r in open_rows])
 
     # Open, visible cooling alarms on units and plant: candidate peers.
@@ -296,10 +323,29 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
             root_devices={r["device_id"] for r in g["roots"].values()},
             opened_at=began.timestamp())
         held = {d for d in open_machines.get(key, ()) if d in graph.nodes} - {rdev}
-        other_plant = ({r["device_id"] for r in merged}
+        # A machine "failed with" the cause if it is the same kind of machine,
+        # or was already in trouble before the cause began. A different kind
+        # of plant machine whose condition began AFTER it is following it: a
+        # condenser pump that stops proving flow three minutes after its
+        # chiller trips has not failed, it has lost its job. Counting it made
+        # one tripped chiller "and 1 more plant machine failed" (2026-11-30).
+        # It stays in the incident, as a consequence.
+        kind0 = rnode.device_type if rnode else None
+        t_cause = _at(root["first_seen"])
+
+        def _with_it(a: dict[str, Any], kind0: str | None = kind0,
+                     t_cause: float = t_cause) -> bool:
+            n = graph.nodes.get(a["device_id"])
+            return n is not None and (n.device_type == kind0 or _at(a["first_seen"]) < t_cause)
+
+        followers = [a for a in (*merged, *also)
+                     if a["device_id"] != rdev and a["device_id"] in graph.nodes
+                     and graph.nodes[a["device_id"]].tier == "plant" and not _with_it(a)]
+        following = {a["device_id"] for a in followers}
+        other_plant = ({r["device_id"] for r in merged if _with_it(r)}
                        | {a["device_id"] for a in also
-                          if graph.nodes[a["device_id"]].tier == "plant"}
-                       | (held if tier in ("plant", "power") else set())) - {rdev}
+                          if graph.nodes[a["device_id"]].tier == "plant" and _with_it(a)}
+                       | ((held - following) if tier in ("plant", "power") else set())) - {rdev}
         if other_plant and tier in ("plant", "power"):
             n = len(other_plant) + 1
             # Name the machines when they are all of one kind: "2 more
@@ -338,6 +384,9 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
             "air_side": "room" if air else None,
             "finding_ids": [f["id"] for f in linked],
             "peer_alarm_ids": [p["id"] for p in peers],
+            # Plant machines that followed the cause rather than failing with
+            # it: in the incident, read as consequences.
+            "follower_alarm_ids": [a["id"] for a in followers],
             # The machines the title counts, the anchor first: what the alarm
             # panel lists in the incident row's Device column.
             "machines": [rdev, *sorted(
@@ -954,7 +1003,7 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
     with_it = set(ev0.get("machines") or []) - {out.get("root_device_id")}
     for a in alarms:
         a = dict(a)
-        peers = set(ev0.get("peer_alarm_ids") or [])
+        peers = set(ev0.get("peer_alarm_ids") or []) - set(ev0.get("follower_alarm_ids") or [])
         if a["device_id"] in with_it and a["alarm_type"] == lead_type:
             peers.add(a["id"])
         # The lead machine's own alarm of that kind is the cause each time it

@@ -450,3 +450,32 @@ async def test_a_recovered_incident_lets_go_of_what_it_no_longer_explains(sessio
     assert await cc.let_go(s) == {"refolded": 0, "alone": 1}
     r = await _row(s, lone["id"])
     assert not r["is_symptom"] and r["root"] is None and r["l5"] is None
+
+
+async def test_an_incident_stays_open_while_its_cause_is(session):
+    """One DC1 chiller, 2026-11-30: the incident resolved when the last thing
+    the chiller had caused cleared, with the chiller still tripped, and read
+    "Resolved" above "still down". The cause's alarm keeps it open."""
+    s = session
+    h = await _hall(s)
+    root = await _raise(s, h["crah"], "plant_unit_stopped", ago_s=300)
+    a = await _raise(s, h["probes"][0], "ambient_temp_high", ago_s=200, category="environmental")
+    got = await cc.correlate(s, alarm=a, device_id=h["probes"][0], alarm_type="ambient_temp_high")
+    assert got and got["id"] == root["id"]
+    await correlator.refresh_incidents(s)
+    first = await correlator.list_incidents(s, states=["open"], device_id=None, limit=10)
+    assert len(first) == 1
+
+    # The consequence clears; the cause has not.
+    await _clear(s, a["id"], 10)
+    await cc.sweep(s)
+    await correlator.refresh_incidents(s)
+    still = await correlator.list_incidents(s, states=["open"], device_id=None, limit=10)
+    assert len(still) == 1 and still[0]["id"] == first[0]["id"]
+    assert still[0]["member_count"] == 0
+    assert "stays open until the cause does" in still[0]["summary"]
+
+    # The cause clears: now it is over.
+    await _clear(s, root["id"], 5)
+    await correlator.refresh_incidents(s)
+    assert await correlator.list_incidents(s, states=["open"], device_id=None, limit=10) == []
