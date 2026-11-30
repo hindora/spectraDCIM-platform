@@ -920,7 +920,9 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
                a.attributes->'l5_was'->>'at' AS released_at,
                (SELECT d2.name || ': ' || replace(r2.alarm_type, '_', ' ')
                   FROM alarm r2 JOIN device d2 ON d2.id = r2.device_id
-                 WHERE r2.id::text = a.attributes->'l5_was'->>'to') AS released_to,
+                 -- By primary key: compared as text this scanned the alarm
+                 -- table once for every row of the incident (69 s for 857).
+                 WHERE r2.id = CAST(a.attributes->'l5_was'->>'to' AS uuid)) AS released_to,
                a.root_cause_alarm_id::text AS root_cause_alarm_id,
                COALESCE(rr.room_id, d.room_id)::text AS room_id, rm.name AS room_name
           FROM alarm a JOIN device d ON d.id = a.device_id
