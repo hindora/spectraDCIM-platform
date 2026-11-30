@@ -1057,6 +1057,26 @@ const STATE_WORD: Record<string, string> = {
  *  "tripped again", not a second cause. */
 const partOf = (a: AnomalyIncidentAlarm) => (a.again ? 'tripped again' : (ROLE_WORD[a.role] ?? a.role));
 
+/** A row's state, with the time that goes with it and what a bare word
+ *  drops. On a resolved incident every row read "Returned to normal": true,
+ *  the same on every line, and silent about when it ended, whether anybody
+ *  had acknowledged it, and - for a condition the incident let go of while
+ *  it was still open - where it went. */
+function stateOf(a: AnomalyIncidentAlarm): { what: string; more?: string } {
+  // The clock alone when it ended the day it began; the date too otherwise.
+  const at = (iso: string) => (dayOf(iso) === dayOf(a.first_seen) ? clock(iso) : stamp(iso));
+  const acked = a.acknowledged_at
+    ? `acknowledged${a.acknowledged_by ? ` by ${a.acknowledged_by}` : ''}` : undefined;
+  if (a.role === 'released') {
+    const to = a.released_to ? `to ${a.released_to}` : 'to stand on its own';
+    return { what: `Released${a.released_at ? ` ${at(a.released_at)}` : ''}`,
+             more: a.cleared_at ? `${to}; returned to normal ${at(a.cleared_at)}` : `${to}; still open` };
+  }
+  if (a.cleared_at) return { what: `Returned to normal ${at(a.cleared_at)}`, more: acked };
+  return { what: STATE_WORD[alarmState(a)],
+           more: a.state === 'ACKNOWLEDGED' && a.acknowledged_by ? `by ${a.acknowledged_by}` : undefined };
+}
+
 type AlarmSort = 'severity' | 'device' | 'alarm' | 'room' | 'raised' | 'lasted';
 
 function AlarmTable({ inc, onAlarm }: {
@@ -1133,7 +1153,8 @@ function AlarmTable({ inc, onAlarm }: {
                     'Part', 'Raised', 'Cleared', 'Lasted (s)'].join(',')];
     for (const a of items) {
       lines.push([a.device_name, a.device_type, a.room_name ?? '', humanise(a.alarm_type), a.instance,
-                  cls(a), a.severity, STATE_WORD[alarmState(a)], partOf(a),
+                  cls(a), a.severity,
+                  [stateOf(a).what, stateOf(a).more].filter(Boolean).join(' - '), partOf(a),
                   a.first_seen, a.cleared_at ?? '', Math.round(lasted(a) / 1000)].map(cell).join(','));
     }
     const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
@@ -1198,8 +1219,8 @@ function AlarmTable({ inc, onAlarm }: {
                   <td className="muted">{a.room_name ?? '—'}</td>
                   <td><button type="button" className="linklike" onClick={() => onAlarm(a.id)}>{humanise(a.alarm_type)}</button>{a.instance && <span className="muted"> · {a.instance}</span>}</td>
                   <td>
-                    {STATE_WORD[alarmState(a)]}
-                    {a.state === 'ACKNOWLEDGED' && a.acknowledged_by && <span className="muted"> by {a.acknowledged_by}</span>}
+                    {stateOf(a).what}
+                    {stateOf(a).more && <span className="muted"> · {stateOf(a).more}</span>}
                   </td>
                   <td><span className={`ip-role is-${a.again ? 'again' : a.role}`}>{partOf(a)}</span></td>
                   <td className="num">{stamp(a.first_seen)}</td>
