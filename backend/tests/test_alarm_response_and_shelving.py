@@ -206,3 +206,39 @@ def test_a_lost_boolean_change_cannot_clear_a_live_alarm():
     worker = (BACKEND / "app" / "ingest" / "worker.py").read_text(encoding="utf-8")
     assert "await changelog.forget(self.redis, admitted)" in worker
     assert "self._admitted.extend(bool_written)" in worker
+
+
+def test_a_batch_that_loses_a_deadlock_is_run_again_at_once():
+    """Nine deadlocks on 2026-11-30: two workers updating the same alarms in
+    opposite orders. The batch Postgres ended was fine; left to fail, it came
+    back a minute later through the reclaim."""
+    import inspect
+
+    from app.ingest import worker
+
+    class _PgError(Exception):
+        sqlstate = "40P01"
+
+    class _WrappedError(Exception):
+        def __init__(self, orig):
+            super().__init__("(sqlalchemy.dialects.postgresql.asyncpg.Error) wrapped")
+            self.orig = orig
+
+    assert worker.is_deadlock(_PgError("deadlock detected"))
+    assert worker.is_deadlock(_WrappedError(_PgError("x")))                  # by SQLSTATE, through .orig
+    assert worker.is_deadlock(RuntimeError("... deadlock detected\nDETAIL: ..."))
+    try:
+        try:
+            raise _PgError("x")
+        except _PgError as inner:
+            raise ValueError("outer") from inner
+    except ValueError as chained:
+        assert worker.is_deadlock(chained)                         # through __cause__
+    assert not worker.is_deadlock(TimeoutError("Timeout reading from 127.0.0.1:6379"))
+    assert not worker.is_deadlock(ValueError("bad payload"))
+
+    src = inspect.getsource(worker.IngestWorker._dispatch)
+    assert "is_deadlock(exc)" in src and "DEADLOCK_ATTEMPTS" in src
+    # Acked only after the handler has succeeded, on whichever attempt.
+    assert src.index("await self._handle(name, payloads)") < src.index("xack")
+    assert worker.DEADLOCK_ATTEMPTS == 3

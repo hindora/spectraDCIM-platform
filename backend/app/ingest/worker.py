@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import json
 import os
+import random
 import signal
 import socket
 import time
@@ -109,6 +110,25 @@ def dew_point_c(temp_c: float, rh_pct: float) -> float:
 # the smallest grace period, so an endpoint crosses its threshold and is
 # alarmed within about a minute of doing so.
 MAINTENANCE_TICK_S = 30.0
+
+#: How many times a batch is run when Postgres ends its transaction as a
+#: deadlock victim (SQLSTATE 40P01): the first try and two more.
+DEADLOCK_ATTEMPTS = 3
+
+
+def is_deadlock(exc: BaseException) -> bool:
+    """Whether this failure, or anything it was raised from, is Postgres
+    choosing the transaction as a deadlock victim. By SQLSTATE where the
+    driver carries one, by the server's own words otherwise: SQLAlchemy and
+    asyncpg each wrap it once."""
+    seen: set[int] = set()
+    e: BaseException | None = exc
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if getattr(e, "sqlstate", None) == "40P01" or "deadlock detected" in str(e):
+            return True
+        e = getattr(e, "orig", None) or e.__cause__ or e.__context__
+    return False
 SNAPSHOT_CHECK_S = 3600.0
 STALENESS_SWEEP_S = 60.0
 
@@ -388,6 +408,33 @@ class IngestWorker:
             if measure_lag:
                 self._measure_lag(payloads)
             self._trace(payloads, name)
+
+        # A deadlock is retried here, at once. Two workers touch the same
+        # alarms in opposite orders - one releasing a folded alarm while the
+        # other clears that device's alarms - and Postgres ends one of the two
+        # transactions: nine times on 2026-11-30. Nothing was wrong with the
+        # batch; it was the one chosen. Left to fail it went unacked and came
+        # back a minute later through the reclaim, and its readings and alarms
+        # with it. The handler runs in one transaction that was rolled back
+        # whole, so running it again is the same as the redelivery, sooner.
+        for attempt in range(1, DEADLOCK_ATTEMPTS + 1):
+            try:
+                await self._handle(name, payloads)
+                break
+            except Exception as exc:
+                if attempt == DEADLOCK_ATTEMPTS or not is_deadlock(exc):
+                    raise
+                metrics.ingest_messages.labels(stream=name, result="deadlock_retry").inc()
+                log.warning("batch lost a database deadlock; running it again",
+                            stream=name, attempt=attempt, batches=len(payloads))
+                # Brief and uneven, so the two workers do not meet again in step.
+                await asyncio.sleep(0.05 * attempt + random.random() * 0.1)
+
+        await self.redis.xack(name, self.settings.ingest_group, *ids)
+
+    async def _handle(self, name: str, payloads: list[dict]) -> None:
+        """One stream's batch to its handler."""
+        if name == Stream.TELEMETRY:
             await self._telemetry_or_take_back(payloads)
         elif name == Stream.EVENTS:
             await self._handle_events(payloads)
@@ -395,8 +442,6 @@ class IngestWorker:
             await self._handle_endpoint_state(payloads)
         elif name == Stream.HEARTBEAT:
             await self._handle_heartbeat(payloads)
-
-        await self.redis.xack(name, self.settings.ingest_group, *ids)
 
     def _trace(self, payloads: list[dict], stream: str) -> None:
         """Carry the batch's trace id into this stage's logs.
