@@ -328,6 +328,7 @@ function IncidentSkeleton() {
 const ROLE_WORD: Record<string, string> = {
   root: 'cause', peer: 'failed with it', member: 'consequence', folded: 'consequence, folded',
   released: 'released', declared: 'platform', restored: 'cause', action: 'operator', phase: '',
+  finding: 'anomaly',
 };
 
 // ------------------------------------------------------------- response
@@ -746,7 +747,10 @@ const ACTION_KINDS = new Set<EvKind>(['action', 'phase', 'declared', 'released']
 /** What a person did to the alarms that stand for the incident. The record
  *  also holds every raise; those are on the spine already as alarms. */
 function actionOf(e: NonNullable<AnomalyIncidentDetail['record']>['log'][number]): string | null {
-  const person = Boolean(e.actor) && !['system', 'device', 'correlation'].includes(e.actor!);
+  // The platform's own hands are not a person's: a detector or the
+  // reconciler clearing an alarm was listed as "Cleared by hand by analytics".
+  const person = Boolean(e.actor)
+    && !['system', 'device', 'correlation', 'analytics', 'reconciliation', 'platform'].includes(e.actor!);
   switch (e.action) {
     case 'acknowledged': return 'Acknowledged';
     case 'shelved': return 'Shelved';
