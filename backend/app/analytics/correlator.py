@@ -943,9 +943,20 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
            AND NOT {restatement_sql('a')}
     """), {"ids": [str(i) for i in ids], "inc": incident_id})
     out["alarms"] = []
+    # The machines that failed with the cause, for the life of the incident.
+    # `peer_alarm_ids` is the last pass's, and by the time an incident has
+    # resolved the last pass saw none: a resolved three-chiller incident
+    # showed one chiller as what failed (2026-11-30). `machines` is kept
+    # until it closes, so an alarm of the cause's kind on one of them is a
+    # machine failing with it, whenever it cleared.
+    ev0 = out.get("evidence") or {}
+    lead_type = next((a["alarm_type"] for a in alarms if a["id"] == out["root_alarm_id"]), None)
+    with_it = set(ev0.get("machines") or []) - {out.get("root_device_id")}
     for a in alarms:
         a = dict(a)
-        peers = set((out.get("evidence") or {}).get("peer_alarm_ids") or [])
+        peers = set(ev0.get("peer_alarm_ids") or [])
+        if a["device_id"] in with_it and a["alarm_type"] == lead_type:
+            peers.add(a["id"])
         a["role"] = ("released" if a.pop("released", None)
                      else "root" if a["id"] == out["root_alarm_id"]
                      else "peer" if a["id"] in peers
