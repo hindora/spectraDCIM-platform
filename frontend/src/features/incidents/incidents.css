@@ -280,3 +280,10 @@ button.ip-ev-title:hover { text-decoration: underline; }
 .ip-log time { color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .ip-log-by { color: var(--text-muted); }
 .ip-log-more { grid-column: 2 / -1; color: var(--text-muted); }
+
+/* Moments on the timeline that are not an alarm being raised: the platform
+   declaring the incident, a failed machine back, a condition let go. */
+.ip-ev.is-restored .ip-ev-dot { background: var(--ok); border-color: var(--ok); }
+.ip-ev.is-restored .ip-ev-title { color: var(--ok); }
+.ip-ev.is-declared .ip-ev-dot, .ip-ev.is-released .ip-ev-dot { background: transparent; border-color: var(--border-strong); }
+.ip-ev.is-declared .ip-ev-title, .ip-ev.is-released .ip-ev-title { color: var(--text); }

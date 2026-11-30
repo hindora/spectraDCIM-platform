@@ -151,3 +151,23 @@ def test_an_incidents_closing_note_is_a_column_a_sweep_cannot_overwrite():
                  / "0138_an_incident_has_a_closing_note.py").read_text(encoding="utf-8")
     for col in ("closing_note", "closing_note_by", "closing_note_at"):
         assert f'"{col}"' in migration and f"i.{col}" in correlator._INCIDENT_COLS
+
+
+def test_a_released_condition_stays_in_its_incidents_history():
+    """let_go cleared incident_id and the condition vanished from the
+    incident's page after three hours inside it (2026-11-27). Where it was is
+    kept in a column the page reads (migration 0139)."""
+    cc_src = (BACKEND / "app" / "alarms" / "cooling_correlation.py").read_text(encoding="utf-8")
+    # Both ways of letting go record where the condition was, when, and to what.
+    assert cc_src.count("released_from_incident = incident_id") == 2
+    assert cc_src.count("jsonb_build_object('l5_was'") == 2
+    corr = (BACKEND / "app" / "analytics" / "correlator.py").read_text(encoding="utf-8")
+    # The page's list and its total both include what was released...
+    assert corr.count("OR a.released_from_incident = CAST(:inc AS uuid))") == 2
+    # ...as its own part, and not among what is still open.
+    assert '"released" if a.pop("released", None)' in corr
+    assert 'a["role"] != "released"' in corr
+    migration = (BACKEND / "alembic" / "versions"
+                 / "0139_a_released_condition_stays_in_its_incidents_history.py"
+                 ).read_text(encoding="utf-8")
+    assert "WHERE released_from_incident IS NOT NULL" in migration

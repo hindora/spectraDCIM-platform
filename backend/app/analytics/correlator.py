@@ -795,7 +795,8 @@ async def _operator_view(session: AsyncSession, incident_id: str,
                "cleared_at": by_dev[d]["cleared_at"],
                "down": by_dev[d]["state"] != "CLEARED"} for d in order]
 
-    live = [a for a in alarms if a["state"] != "CLEARED"]
+    # What it has let go of is open, and no longer its to count.
+    live = [a for a in alarms if a["state"] != "CLEARED" and a["role"] != "released"]
     counts = {"open_alarms": sum(1 for a in live if a.get("response_class") != "alert"),
               "open_alerts": sum(1 for a in live if a.get("response_class") == "alert")}
 
@@ -913,13 +914,21 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
                a.severity::text AS severity, a.state::text AS state, a.message,
                a.first_seen, a.cleared_at, a.is_symptom, a.response_class, a.category,
                a.acknowledged_at, a.acknowledged_by,
+               -- Let go by this incident (cooling_correlation.let_go): still
+               -- part of its history, with when it left and what took it.
+               (a.released_from_incident = CAST(:inc AS uuid)) AS released,
+               a.attributes->'l5_was'->>'at' AS released_at,
+               (SELECT d2.name || ': ' || replace(r2.alarm_type, '_', ' ')
+                  FROM alarm r2 JOIN device d2 ON d2.id = r2.device_id
+                 WHERE r2.id::text = a.attributes->'l5_was'->>'to') AS released_to,
                a.root_cause_alarm_id::text AS root_cause_alarm_id,
                COALESCE(rr.room_id, d.room_id)::text AS room_id, rm.name AS room_name
           FROM alarm a JOIN device d ON d.id = a.device_id
           LEFT JOIN rack rk ON rk.id = d.rack_id
           LEFT JOIN rack_row rr ON rr.id = rk.row_id
           LEFT JOIN room rm ON rm.id = COALESCE(rr.room_id, d.room_id)
-         WHERE (a.id = ANY(CAST(:ids AS uuid[])) OR a.incident_id = CAST(:inc AS uuid))
+         WHERE (a.id = ANY(CAST(:ids AS uuid[])) OR a.incident_id = CAST(:inc AS uuid)
+                OR a.released_from_incident = CAST(:inc AS uuid))
            AND NOT {restatement_sql('a')}
          ORDER BY a.first_seen
          LIMIT :cap
@@ -927,14 +936,16 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
            "cap": INCIDENT_ALARM_CAP})).mappings().all()
     out["alarm_total"] = await session.scalar(text(f"""
         SELECT count(*) FROM alarm a
-         WHERE (a.id = ANY(CAST(:ids AS uuid[])) OR a.incident_id = CAST(:inc AS uuid))
+         WHERE (a.id = ANY(CAST(:ids AS uuid[])) OR a.incident_id = CAST(:inc AS uuid)
+                OR a.released_from_incident = CAST(:inc AS uuid))
            AND NOT {restatement_sql('a')}
     """), {"ids": [str(i) for i in ids], "inc": incident_id})
     out["alarms"] = []
     for a in alarms:
         a = dict(a)
         peers = set((out.get("evidence") or {}).get("peer_alarm_ids") or [])
-        a["role"] = ("root" if a["id"] == out["root_alarm_id"]
+        a["role"] = ("released" if a.pop("released", None)
+                     else "root" if a["id"] == out["root_alarm_id"]
                      else "peer" if a["id"] in peers
                      else "folded" if a["is_symptom"] else "member")
         a["tier"] = cc.device_tier(a["device_type"])

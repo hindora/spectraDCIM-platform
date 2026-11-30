@@ -326,6 +326,7 @@ function IncidentSkeleton() {
  *  console, or folded under the cause and off it. */
 const ROLE_WORD: Record<string, string> = {
   root: 'cause', peer: 'failed with it', member: 'consequence', folded: 'consequence, folded',
+  released: 'released', declared: 'platform', restored: 'cause', 
 };
 
 // ------------------------------------------------------------- response
@@ -676,7 +677,10 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
 
 // ------------------------------------------------------------- timeline
 
-type EvKind = 'root' | 'peer' | 'member' | 'folded' | 'finding' | 'clear' | 'resolved';
+type EvKind = 'root' | 'peer' | 'member' | 'folded' | 'finding' | 'clear' | 'resolved'
+  /** The platform declaring the incident; a failed machine coming back; a
+   *  condition the incident let go of. Never grouped: each is a moment. */
+  | 'declared' | 'restored' | 'released';
 type Ev = { t: number; kind: EvKind; title: string; sub?: string; severity?: string;
             alarmId?: string; deviceId?: string;
             /** What alike events share, when it is not the sub itself: a
@@ -688,6 +692,14 @@ type Ev = { t: number; kind: EvKind; title: string; sub?: string; severity?: str
 type Row = { key: string; t: number; kind: EvKind; severity?: string; one?: Ev; wave?: Ev[]; sub?: string };
 
 const WAVE_GAP_MS = 180_000;
+/** A wave in devices, which is what it says - and in conditions too when a
+ *  device raised more than one (a PDU's two probes): "36 devices" used to
+ *  count the conditions. */
+function waveCount(wave: Ev[]): string {
+  const devices = new Set(wave.map((e) => e.deviceId ?? e.title)).size;
+  const d = `${devices} ${devices === 1 ? 'device' : 'devices'}`;
+  return wave.length > devices ? `${d}, ${wave.length} conditions` : d;
+}
 const GROUPABLE = new Set<EvKind>(['member', 'folded', 'clear', 'finding']);
 
 function buildRows(events: Ev[]): Row[] {
@@ -724,12 +736,40 @@ function Timeline({ inc, root, onAlarm }: {
   const rows = useMemo(() => {
     const ev: Ev[] = [];
     for (const a of inc.alarms) {
-      ev.push({ t: ms(a.first_seen), kind: a.role, title: a.device_name, sub: humanise(a.alarm_type),
-                severity: a.severity, alarmId: a.id, deviceId: a.device_id });
-      if (a.cleared_at) {
-        ev.push({ t: ms(a.cleared_at), kind: 'clear', title: a.device_name,
-                  sub: humanise(a.alarm_type), alarmId: a.id, deviceId: a.device_id });
+      // The incident's own summary alarm is the platform saying "this is a
+      // cascade", not something the cause did. It read as a consequence.
+      if (a.alarm_type === 'cascade_incident') {
+        ev.push({ t: ms(a.first_seen), kind: 'declared', title: 'Incident declared',
+                  sub: 'three or more devices affected; the consequences are folded under one alarm',
+                  alarmId: a.id });
+        continue;
       }
+      const cause = a.role === 'root' || a.role === 'peer';
+      // What it let go of was a consequence while it was here.
+      ev.push({ t: ms(a.first_seen), kind: a.role === 'released' ? 'member' : a.role,
+                title: a.device_name, sub: humanise(a.alarm_type),
+                severity: a.severity, alarmId: a.id, deviceId: a.device_id });
+      if (a.role === 'released' && a.released_at) {
+        ev.push({ t: ms(a.released_at), kind: 'released', title: a.device_name,
+                  sub: `${humanise(a.alarm_type)} is still open, and no longer this incident's: `
+                    + (a.released_to ? `now under ${a.released_to}` : 'it stands on its own'),
+                  alarmId: a.id, deviceId: a.device_id });
+        continue;
+      }
+      if (a.cleared_at) {
+        // A failed machine coming back is the turning point of the
+        // incident, not one more clear among seven hundred.
+        ev.push({ t: ms(a.cleared_at), kind: cause ? 'restored' : 'clear', title: a.device_name,
+                  sub: cause ? `${humanise(a.alarm_type)} cleared: back in service` : humanise(a.alarm_type),
+                  alarmId: a.id, deviceId: a.device_id });
+      }
+    }
+    const failed = inc.failed ?? [];
+    if (failed.length > 0 && failed.every((f) => f.cleared_at)) {
+      const at = Math.max(...failed.map((f) => ms(f.cleared_at)));
+      ev.push({ t: at + 1, kind: 'restored', title: 'Cause restored',
+                sub: `${failed.length === 1 ? 'the failed machine is' : `all ${failed.length} failed machines are`} back, `
+                  + `${duration(ms(inc.opened_at), at)} after it began` });
     }
     for (const f of inc.findings) {
       ev.push({ t: ms(f.first_seen), kind: 'finding', title: f.device_name, sub: f.summary,
@@ -746,7 +786,10 @@ function Timeline({ inc, root, onAlarm }: {
   const LIMIT = 40;
   const shown = showAll ? rows : rows.slice(0, LIMIT);
   const rootT = root ? ms(root.first_seen) : NaN;
-  const firstAfter = root ? rows.find((r) => r.t > rootT && r.kind !== 'clear' && r.kind !== 'resolved') : undefined;
+  // Cause to FIRST CONSEQUENCE. It was cause to whatever came next, which on
+  // a plant failure is the second chiller five seconds later.
+  const firstAfter = root ? rows.find((r) => r.t > rootT && (r.kind === 'member' || r.kind === 'folded')) : undefined;
+  const total = inc.alarm_total ?? inc.alarms.length;
   const toggle = (k: string) => setOpened((prev) => {
     const n = new Set(prev);
     if (n.has(k)) n.delete(k); else n.add(k);
@@ -759,7 +802,10 @@ function Timeline({ inc, root, onAlarm }: {
   let lastDay = '';
   return (
     <aside className="dv-card ip-rail" aria-label="Timeline">
-      <h3>Timeline<span className="lead">{rows.length} {rows.length === 1 ? 'row' : 'rows'}, {inc.alarms.length} alarms</span></h3>
+      <h3>Timeline<span className="lead">{rows.length} {rows.length === 1 ? 'row' : 'rows'}, {total.toLocaleString()} conditions</span></h3>
+      {total > inc.alarms.length && (
+        <p className="ip-hint">Built from the first {inc.alarms.length.toLocaleString()} of {total.toLocaleString()} conditions: later ones are not on it.</p>
+      )}
       <ol className="ip-tl">
         {shown.map((r) => {
           const iso = new Date(r.t).toISOString();
@@ -772,18 +818,18 @@ function Timeline({ inc, root, onAlarm }: {
           return (
             <li key={r.key} className={`ip-ev is-${r.kind}${r.severity ? ` sev-${sevWord(r.severity)}` : ''}${r.wave ? ' is-wave' : ''}`}>
               {dayRow && <span className="ip-day">{day}</span>}
-              {leadHere && <span className="ip-lead">lead {duration(rootT, r.t)}</span>}
+              {leadHere && <span className="ip-lead">first consequence {duration(rootT, r.t)} after the cause</span>}
               <span className="ip-ev-t">{clock(iso)}</span>
               <span className="ip-ev-dot" aria-hidden />
               <span className="ip-ev-body">
                 {r.wave ? (
                   <>
                     <button type="button" className="linklike ip-ev-title" aria-expanded={isOpen} onClick={() => toggle(r.key)}>
-                      {r.wave.length} {r.kind === 'finding' ? 'findings' : 'devices'}{r.kind === 'clear' ? ' cleared' : ''}
+                      {r.kind === 'finding' ? `${r.wave.length} anomalies` : waveCount(r.wave)}{r.kind === 'clear' ? ' cleared' : ''}
                       <span className="ip-ev-span"> over {duration(r.wave[0].t, r.wave[r.wave.length - 1].t)}</span>
                     </button>
                     {r.sub && <span className="ip-ev-sub">{r.sub}</span>}
-                    <span className="ip-ev-role">{roleWord(r.kind, r.severity)}</span>
+                    <span className="ip-ev-role">{r.t < rootT && r.kind !== 'clear' ? 'before the cause · ' : ''}{roleWord(r.kind, r.severity)}</span>
                     {isOpen && (
                       <ul className="ip-wave">
                         {r.wave.map((e) => (
@@ -963,7 +1009,7 @@ function AlarmTable({ inc, onAlarm }: {
         <FacetStrip label="Severity" on={sevs} onChange={setSevs}
                     entries={Object.keys(nSev).sort((a, b) => (SEV_RANK[a] ?? 9) - (SEV_RANK[b] ?? 9)).map((k) => ({ key: k, label: sevWord(k), n: nSev[k] }))} />
         <FacetStrip label="Part" on={roles} onChange={setRoles}
-                    entries={['root', 'peer', 'member', 'folded'].map((k) => ({ key: k, label: ROLE_WORD[k], n: nRole[k] ?? 0 }))} />
+                    entries={['root', 'peer', 'member', 'folded', 'released'].map((k) => ({ key: k, label: ROLE_WORD[k], n: nRole[k] ?? 0 }))} />
       </div>
       <div className="asset-panel-filters ip-selects">
         {roomsIn.length > 1 && (

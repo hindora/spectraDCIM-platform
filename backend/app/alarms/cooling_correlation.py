@@ -851,13 +851,20 @@ async def let_go(session: AsyncSession) -> dict[str, int]:
         "hold_s": RESTORE_HOLD_S, "air_types": sorted(AIR_TYPES),
         "air_metrics": sorted(AIR_METRICS)})).mappings().all()
     moved = alone = 0
+    stamp = datetime.now(UTC).isoformat()
     for a in rows:
         if a["other"]:
             await session.execute(text("""
                 UPDATE alarm SET is_symptom = true,
                        root_cause_alarm_id = CAST(:root AS uuid), incident_id = NULL,
-                       incident_lead = false, attributes = attributes - 'l5'
-                 WHERE id = CAST(:id AS uuid)"""), {"id": a["id"], "root": a["other"]})
+                       incident_lead = false,
+                       -- Where it was, and when and to what it went: the
+                       -- incident's history keeps it (migration 0139).
+                       released_from_incident = incident_id,
+                       attributes = (attributes - 'l5') || jsonb_build_object('l5_was',
+                           jsonb_build_object('at', CAST(:at AS text), 'to', CAST(:to AS text)))
+                 WHERE id = CAST(:id AS uuid)"""),
+                {"id": a["id"], "root": a["other"], "to": a["other"], "at": stamp})
             detail = {"reason": "its incident has recovered and the room has cooled; "
                                 "this device has a cause of its own", "root": a["other"]}
             moved += 1
@@ -865,8 +872,10 @@ async def let_go(session: AsyncSession) -> dict[str, int]:
             await session.execute(text("""
                 UPDATE alarm SET is_symptom = false, root_cause_alarm_id = NULL,
                        incident_id = NULL, incident_lead = false,
-                       attributes = attributes - 'l5'
-                 WHERE id = CAST(:id AS uuid)"""), {"id": a["id"]})
+                       released_from_incident = incident_id,
+                       attributes = (attributes - 'l5') || jsonb_build_object('l5_was',
+                           jsonb_build_object('at', CAST(:at AS text), 'to', CAST(:to AS text)))
+                 WHERE id = CAST(:id AS uuid)"""), {"id": a["id"], "to": None, "at": stamp})
             detail = {"reason": f"its cause cleared {int(float(a['since_s']) // 60)} min ago "
                                 "and the room has cooled; it stands on its own"}
             alone += 1
