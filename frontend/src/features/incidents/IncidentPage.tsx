@@ -765,8 +765,12 @@ function Timeline({ inc, root, onAlarm }: {
       }
     }
     const failed = inc.failed ?? [];
-    if (failed.length > 0 && failed.every((f) => f.cleared_at)) {
-      const at = Math.max(...failed.map((f) => ms(f.cleared_at)));
+    // Restored when the LAST cause alarm cleared: a machine's alarm that
+    // cleared, came back and cleared again is not restored at the first.
+    const causes = inc.alarms.filter((a) => (a.role === 'root' || a.role === 'peer')
+      && a.alarm_type !== 'cascade_incident');
+    if (failed.length > 0 && causes.length > 0 && causes.every((a) => a.cleared_at)) {
+      const at = Math.max(...causes.map((a) => ms(a.cleared_at)));
       ev.push({ t: at + 1, kind: 'restored', title: 'Cause restored',
                 sub: `${failed.length === 1 ? 'the failed machine is' : `all ${failed.length} failed machines are`} back, `
                   + `${duration(ms(inc.opened_at), at)} after it began` });
