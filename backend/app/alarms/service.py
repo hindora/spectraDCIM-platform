@@ -428,6 +428,10 @@ class AlarmService:
             await self._collapse_bands(
                 session, alarm, device_id=device_id,
                 alarm_type=alarm_type, instance=instance, actor="device")
+        else:
+            await self._same_condition(session, alarm, device_id=device_id,
+                                       alarm_type=alarm_type, instance=instance,
+                                       actor="device")
         await self._pair_link_ends(
             session, alarm, device_id=device_id,
             alarm_type=alert_taxonomy.canonical_alarm_type(ev["event_type"]),
@@ -516,6 +520,31 @@ class AlarmService:
 
         await repo.refresh_device_alarm_state(session, [device_id])
         return AlarmAction("alarm_created", alarm)
+
+    async def _same_condition(self, session, alarm: dict, *, device_id: str,
+                              alarm_type: str, instance: str, actor: str) -> None:
+        """An alarm already folded under a cause may still be ONE condition
+        with a sibling: the trap that names no part and the rule that names
+        it. Being under an upstream root settles what caused it, not whether
+        it has been said twice. Skipping this left every hot CPU of a cooling
+        incident as two consequences of the chiller - the first tie made the
+        alarm a symptom, and a symptom was "not folded again" (35 of 35 pairs
+        in the all-chillers run of 2026-11-30, after the sibling lookup itself
+        had been fixed).
+        """
+        root = await correlation.collapse_unqualified(
+            session, alarm_id=alarm["id"], device_id=device_id,
+            alarm_type=alarm_type, instance=instance)
+        if not root:
+            return                # it names the part (its siblings fold under it), or has none
+        alarm["is_symptom"] = True
+        alarm["root_cause_alarm_id"] = root["id"]
+        await repo.record_history(
+            session, alarm_id=alarm["id"], device_id=device_id,
+            action="suppressed", severity=alarm["severity"], actor=actor,
+            detail={"root": root["id"],
+                    "reason": (f"{root['alarm_type']} on {root['instance']}, "
+                               "reported without naming the part")})
 
     async def _collapse_bands(self, session, alarm: dict, *, device_id: str,
                               alarm_type: str, instance: str,
@@ -689,6 +718,10 @@ class AlarmService:
                 session, alarm, device_id=c.key.device_id,
                 alarm_type=c.key.alarm_type, instance=c.key.instance,
                 actor="system")
+        else:
+            await self._same_condition(session, alarm, device_id=c.key.device_id,
+                                       alarm_type=c.key.alarm_type,
+                                       instance=c.key.instance, actor="system")
         await self._pair_link_ends(
             session, alarm, device_id=c.key.device_id,
             alarm_type=c.key.alarm_type, instance=c.key.instance,

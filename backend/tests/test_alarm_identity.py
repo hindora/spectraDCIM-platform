@@ -129,3 +129,17 @@ def test_the_root_is_the_worst_of_the_named_alarms():
     sql = str(correlation._QUALIFIED_SIBLING)
     assert "ASC" in sql          # _SEV_RANK numbers CRITICAL 0
     assert "CRITICAL' THEN 0" in sql
+
+
+def test_an_alarm_under_a_cause_is_still_checked_for_being_said_twice():
+    """Being folded under an upstream root settles what caused an alarm, not
+    whether a sibling already says the same thing. Both raise paths - a trap
+    and a rule - run the same-condition check on an alarm the cooling
+    correlation has just made a symptom (2026-11-30: 35 of 35 hot-CPU pairs
+    in a chiller incident were two consequences each)."""
+    from app.alarms import service
+
+    src = inspect.getsource(service)
+    assert src.count("await self._same_condition(session, alarm") == 2
+    body = inspect.getsource(service.AlarmService._same_condition)
+    assert "collapse_unqualified" in body and '"suppressed"' in body
