@@ -653,7 +653,7 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
             </p>
             <Maxable title="Hottest intake air per room">
               <TimeChart series={series} unit="°C" bucketMs={data.bucket_s * 1000}
-                         reference={reference} marks={marks} window={win} />
+                         reference={reference} marks={marks} window={win} fit />
             </Maxable>
           </div>
           <div className="table-frame">
@@ -781,7 +781,7 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
             <Maxable title={`${root.device_name}: its own readings`}>
               <TimeChart series={rootSeries} unit={rootSeries[0].unit}
                          bucketMs={BUCKET_MS[rootHist.data.interval] ?? 60_000}
-                         marks={rootMarks} window={[start, end]} />
+                         marks={rootMarks} window={[start, end]} fit />
             </Maxable>
           )}
         </div>
@@ -797,7 +797,7 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
                          bucketMs={BUCKET_MS[hotInterval] ?? 60_000}
                          marks={root ? [{ start: ms(root.first_seen), end: root.cleared_at ? ms(root.cleared_at) : null,
                                           severity: root.severity, label: `${root.device_name} ${humanise(root.alarm_type)}` }] : []}
-                         window={[start, end]} />
+                         window={[start, end]} fit />
             </Maxable>
           )}
         </div>

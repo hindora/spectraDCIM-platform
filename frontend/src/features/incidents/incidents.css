@@ -306,14 +306,17 @@ button.ip-ev-title:hover { text-decoration: underline; }
 /* The shape of the incident, full width above the two columns, and the
    maximize glyph each chart on the page carries at its top-right. */
 .ip-shape-card { margin-bottom: 0; }
-/* The chart is the card's width, as it is when maximized: capped at its
-   drawn size it left a third of the card empty. */
-.ip-shape-card .chart-wrap,
-.ip-shape-card .chart { max-width: none; }
-.ip-shape-card .chart { display: block; }
+/* Every chart on this page is its card's width, drawn at that width
+   (TimeChart's `fit`): capped at the 720 canvas it left a third of the
+   card empty. */
+.ip-maxable .chart-wrap,
+.ip-maxable .chart { max-width: none; }
+.ip-maxable .chart { display: block; }
 .ip-shape-card .ip-chart-cap { margin: 6px 0 0; }
 .ip-maxable { position: relative; min-width: 0; }
-.ip-maxable > .ip-max { position: absolute; top: 2px; right: 2px; z-index: 1; }
+/* The maximize glyph sits on the caption's line, above the frame's right
+   end. Inside the frame it lay over the plot once the chart was full width. */
+.ip-maxable > .ip-max { position: absolute; top: -22px; right: 0; z-index: 1; padding: 4px; }
 
 /* Impact on the air: one chart of the hottest rooms, and every room in the
    table under it. */
