@@ -19,6 +19,7 @@ can act on, because that sentence is the feature.
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -41,6 +42,10 @@ MAX_BODY_BYTES = 1_000_000
 
 #: How many models a list shows. A gateway can front hundreds.
 MAX_MODELS = 300
+
+#: Parts of a Gemini model code that mean it is not a text chat model.
+_NOT_CHAT = re.compile(r"(tts|image|audio|live|embedding|transcribe|translate|"
+                       r"computer-use|video|robotics)")
 
 _SDK_MISSING = ("The Claude SDK is not installed on this server "
                 "(the Python package 'anthropic').")
@@ -287,4 +292,8 @@ async def _openai_models(p: Provider) -> list[str]:
         # same model "gemini-4-argon" in every request. The name offered is
         # the one the documentation uses.
         ids = [i.removeprefix("models/") for i in ids]
+        # And it lists everything the key can reach: speech, image, video,
+        # embedding and live-audio models beside the ones that can hold a
+        # conversation. A list to choose a chat model from has only those.
+        ids = [i for i in ids if i.startswith("gemini-") and not _NOT_CHAT.search(i)]
     return ids

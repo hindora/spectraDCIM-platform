@@ -60,7 +60,8 @@ KINDS: dict[str, Kind] = {k.id: k for k in (
          "https://generativelanguage.googleapis.com/v1beta/openai", True, True,
          # Model codes as Google's models page writes them (2026-12-01).
          ("gemini-4-hydrogen", "gemini-4-argon", "gemini-4-neon", "gemini-4-carbon",
-          "gemini-3.8-flash"),
+          "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
+          "gemini-3.1-flash-lite"),
          "Gemini through its OpenAI-compatible API. Use a paid key: Google "
          "uses free-tier requests to improve its products."),
     Kind("openai_compatible", "Self-hosted or other", "that server", "", False, False, (),
@@ -281,6 +282,38 @@ def clean(raw: dict[str, Any], current: Provider) -> Provider:
     lo, hi = TIMEOUT_RANGE
     if not lo <= p.timeout_s <= hi:
         raise ProviderError(f"the timeout must be between {lo} and {hi} seconds")
+    return p
+
+
+def clean_connection(raw: dict[str, Any], current: Provider) -> Provider:
+    """Validate only what reaching a provider needs - its kind, address and
+    key - for a form that is not saved yet.
+
+    The model field's list is asked of the provider while the form is still
+    being filled in, so there is no name or model to validate. The address
+    and key are checked exactly as a save checks them: this is the same
+    outbound call with the same secret.
+    """
+    kind_id = raw.get("kind", current.kind)
+    if kind_id not in KINDS:
+        raise ProviderError("choose one of the provider types listed")
+    if current.id is not None and kind_id != current.kind:
+        raise ProviderError("a provider's type cannot be changed; add a new one")
+    kind = KINDS[kind_id]
+    p = Provider(id=current.id, kind=kind_id, base_url=current.base_url,
+                 api_key=current.api_key, api_key_hint=current.api_key_hint,
+                 timeout_s=min(current.timeout_s, 30))
+    key = raw.get("api_key")
+    if key not in (None, ""):
+        key = str(key).strip()
+        if not key or len(key) > MAX_KEY or any(ord(c) < 33 or ord(c) > 126 for c in key):
+            raise ProviderError("that is not an API key: no spaces, "
+                                f"at most {MAX_KEY} characters")
+        p.api_key, p.api_key_hint = key, _hint(key)
+    if kind.needs_key and not p.api_key:
+        raise ProviderError(f"enter the {kind.label} API key to see its models")
+    p.base_url = clean_base_url(str(raw.get("base_url", p.base_url) or ""),
+                                kind=kind, has_key=bool(p.api_key))
     return p
 
 

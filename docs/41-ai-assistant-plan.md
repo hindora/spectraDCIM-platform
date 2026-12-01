@@ -156,7 +156,7 @@ characters.
 | GET, POST | `/settings/llm/providers` | Admin |
 | PATCH, DELETE | `/settings/llm/providers/{id}` | Admin |
 | POST | `/settings/llm/providers/{id}/test` | Admin |
-| GET | `/settings/llm/providers/{id}/models` | Admin |
+| POST | `/settings/llm/models` | Admin: the models for a form's type, address and key, saved or not |
 | POST | `/settings/llm/providers/{id}/activate` | Admin |
 | POST | `/settings/llm/deactivate` | Admin |
 
@@ -521,8 +521,13 @@ Behaviour:
   of use because its settings changed. Test it and make it active again."
 - **Test** shows progress in the row ("Testing…"), then the result in place:
   "Passed in 840 ms. It replied: OK." or "Failed: the key was not accepted."
-- **List models** fills the model field's suggestions. It needs a saved
-  provider; before that the button reads "Save first to list models".
+- **Model** is a dropdown that fills by itself. Choosing a type shows that
+  type's usual models at once; as soon as the form has the key (or, for a
+  self-hosted server, the address) it asks the provider and lists every chat
+  model the key can use. There is no List models button. The last entry,
+  "Another model, typed by name…", is for a name the list does not have.
+  The field sits after the key and the address, since they are what the
+  list is asked with.
 - **Delete** is inside Edit, in two steps: "Delete", then "Delete Claude
   production". A provider in use cannot be deleted, and the button says why.
 - **Turn assistant off** asks once: "Turn the assistant off for everyone?"

@@ -6150,8 +6150,11 @@ export const api = {
   testLlmProvider: (id: string) =>
     request<{ ok: boolean; detail: string; ms: number; provider: LlmProvider }>(
       `/settings/llm/providers/${id}/test`, { method: 'POST' }),
-  llmProviderModels: (id: string) =>
-    request<{ models: string[] }>(`/settings/llm/providers/${id}/models`),
+  /** The models a provider offers, asked with a form's key and address
+   *  before it is saved. `provider_id` makes an empty key mean the saved
+   *  one. A POST: the key travels in the body, never in a URL. */
+  llmModels: (body: { kind: string; base_url?: string; api_key?: string; provider_id?: string }) =>
+    request<{ models: string[] }>('/settings/llm/models', { method: 'POST', body: JSON.stringify(body) }),
   activateLlmProvider: (id: string) =>
     request<LlmProvider>(`/settings/llm/providers/${id}/activate`, { method: 'POST' }),
   deactivateLlm: () => request<{ enabled: false }>('/settings/llm/deactivate', { method: 'POST' }),

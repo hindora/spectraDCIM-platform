@@ -249,11 +249,14 @@ def test_models_are_listed_sorted_and_a_silent_provider_says_so(monkeypatch):
     # Gemini lists "models/x" and documents "x": the documented name is offered.
     gemini = saved({"kind": "gemini", "name": "Gemini", "model": "gemini-4-argon",
                     "api_key": "AIza-test-0123456789abcd"})
-    fake_server(monkeypatch, lambda r: httpx.Response(
-        200, json={"data": [{"id": "models/gemini-4-argon"}, {"id": "models/gemini-3.8-flash"}]}))
+    listed = [{"id": f"models/{m}"} for m in (
+        "gemini-4-argon", "gemini-3.8-flash", "gemini-3.8-flash-tts", "gemini-3-pro-image",
+        "gemini-3.8-live", "gemini-embedding-001", "gemini-3.5-transcribe", "veo-4", "imagen-5")]
+    fake_server(monkeypatch, lambda r: httpx.Response(200, json={"data": listed}))
+    # Only what can hold a conversation: not speech, image, video or embedding.
     assert asyncio.run(client.list_models(gemini)) == ["gemini-3.8-flash", "gemini-4-argon"]
-    assert asyncio.run(client.list_models(saved(LOCAL))) == [
-        "models/gemini-3.8-flash", "models/gemini-4-argon"]
+    # Another server's list is left exactly as it gave it.
+    assert len(asyncio.run(client.list_models(saved(LOCAL)))) == 9
     assert "gemini-4-argon" in store.KINDS["gemini"].models
     fake_server(monkeypatch, lambda r: httpx.Response(200, json={"object": "list"}))
     with pytest.raises(client.ProviderUnavailableError, match="does not list its models"):
@@ -321,3 +324,29 @@ def test_nothing_that_decides_an_alarm_imports_the_model():
     # And the SDK is loaded only inside the functions that use it.
     top = client.__dict__
     assert "anthropic" not in top
+
+
+def test_the_model_list_is_asked_for_a_form_that_is_not_saved_yet():
+    """The model field lists the provider's models as the form is filled in.
+    That is the same outbound call with the same secret as a save, so the
+    address and key are checked the same way."""
+    d = store.clean_connection({"kind": "gemini", "api_key": "AIza-test-0123456789abcd"},
+                               store.Provider())
+    assert d.api_key and d.effective_base_url.endswith("/v1beta/openai") and d.timeout_s <= 30
+    with pytest.raises(store.ProviderError, match="API key to see its models"):
+        store.clean_connection({"kind": "openai"}, store.Provider())
+    with pytest.raises(store.ProviderError, match="model server"):
+        store.clean_connection({"kind": "openai_compatible",
+                                "base_url": "http://169.254.169.254/v1"}, store.Provider())
+    with pytest.raises(store.ProviderError, match="plain http"):
+        store.clean_connection({"kind": "openai_compatible", "api_key": "abcdefghijklmnop",
+                                "base_url": "http://models.example.com/v1"}, store.Provider())
+    # An edit's key field is empty unless the key is being replaced: the
+    # saved one is used, and it is never sent back to the browser.
+    kept = store.clean_connection({"api_key": ""}, saved(CLAUDE))
+    assert kept.api_key == CLAUDE["api_key"]
+    src = inspect.getsource(api.provider_models)
+    assert "with_key=True" in src and "clean_connection" in src
+    # The key travels in a body, never in a URL.
+    assert any(r.path.endswith("/models") and "POST" in r.methods for r in api.router.routes)
+    assert not any("GET" in r.methods and r.path.endswith("/models") for r in api.router.routes)

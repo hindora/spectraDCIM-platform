@@ -21,6 +21,9 @@ type Draft = {
   api_key: string; on_site: boolean; timeout_s: string;
 };
 
+/** The model list's last entry: type a name the list does not have. */
+const OTHER = '__other__';
+
 const blank = (kind: string, timeout: number): Draft => ({
   kind, name: '', model: '', base_url: '', api_key: '', on_site: false,
   timeout_s: String(timeout),
@@ -62,7 +65,10 @@ export function AiProviders() {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(blank('anthropic', 60));
   const [note, setNote] = useState<{ tone: 'ok' | 'info' | 'warn'; text: string } | null>(null);
-  const [models, setModels] = useState<Record<string, string[]>>({});
+  /** The key and address as last left, which is what the model list is asked with. */
+  const [conn, setConn] = useState({ api_key: '', base_url: '', v: 0 });
+  /** The model is being typed by hand instead of chosen from the list. */
+  const [custom, setCustom] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmOff, setConfirmOff] = useState(false);
 
@@ -75,16 +81,22 @@ export function AiProviders() {
   const kind: LlmKind | undefined = kinds.find((k) => k.id === draft.kind);
 
   const open = (p: LlmProvider | null) => {
-    setNote(null); setConfirmDelete(false);
+    setNote(null); setConfirmDelete(false); setCustom(false);
     if (p) {
       setEditing(p.id);
       setDraft({ kind: p.kind, name: p.name, model: p.model, base_url: p.base_url,
                  api_key: '', on_site: p.on_site, timeout_s: String(p.timeout_s) });
+      setConn((c) => ({ api_key: '', base_url: p.base_url, v: c.v + 1 }));
     } else {
       setEditing('new');
       setDraft(blank(kinds[0]?.id ?? 'anthropic', defaultTimeout));
+      setConn((c) => ({ api_key: '', base_url: '', v: c.v + 1 }));
     }
   };
+  /** Take the key and address as they now stand, if either changed. */
+  const commitConn = () => setConn((c) => (
+    c.api_key === draft.api_key && c.base_url === draft.base_url ? c
+      : { api_key: draft.api_key, base_url: draft.base_url, v: c.v + 1 }));
   // A provider deleted or renamed elsewhere must not leave its form open.
   useEffect(() => {
     if (editing && editing !== 'new' && listQ.data && !current) setEditing(null);
@@ -156,15 +168,31 @@ export function AiProviders() {
     mutationFn: (id: string) => api.deleteLlmProvider(id),
     onSuccess: () => { refresh(); setEditing(null); setNote({ tone: 'info', text: 'Provider deleted.' }); },
   });
-  const listModels = useMutation({
-    mutationFn: (id: string) => api.llmProviderModels(id),
-    onSuccess: (r, id) => setModels((m) => ({ ...m, [id]: r.models })),
-  });
 
-  const suggestions = useMemo(() => {
-    const listed = current ? models[current.id] : undefined;
-    return listed ?? kind?.models ?? [];
-  }, [current, models, kind]);
+  // The model field lists what the provider offers, by itself, as soon as
+  // the form has enough to ask: a key for a vendor, an address for a server
+  // of your own. `conn` is the key and address as last left (on blur), so a
+  // key being typed is not sent to the provider a character at a time.
+  const needsAddress = !!kind && !kind.vendor && !kind.default_base_url;
+  const canList = editing !== null && !!kind
+    && (!kind.needs_key || !!conn.api_key || !!current?.api_key_set)
+    && (!needsAddress || !!conn.base_url.trim());
+  const modelsQ = useQuery({
+    // The key itself stays out of the cache key: `conn.v` changes when it does.
+    queryKey: ['llm-models', draft.kind, current?.id ?? 'new', conn.base_url, conn.v],
+    queryFn: () => api.llmModels({
+      kind: draft.kind, base_url: conn.base_url,
+      ...(conn.api_key ? { api_key: conn.api_key } : {}),
+      ...(current ? { provider_id: current.id } : {}),
+    }),
+    enabled: canList, retry: false, staleTime: 5 * 60_000, gcTime: 0,
+  });
+  const options = useMemo(() => {
+    const listed = canList ? modelsQ.data?.models : undefined;
+    const base = listed ?? kind?.models ?? [];
+    // The saved model stays choosable even when the provider no longer lists it.
+    return draft.model && !custom && !base.includes(draft.model) ? [draft.model, ...base] : base;
+  }, [canList, modelsQ.data, kind, draft.model, custom]);
 
   const problem = (() => {
     if (!draft.name.trim()) return 'Give it a name.';
@@ -174,7 +202,7 @@ export function AiProviders() {
     return null;
   })();
 
-  const failure = save.error ?? activate.error ?? turnOff.error ?? remove.error ?? test.error ?? listModels.error;
+  const failure = save.error ?? activate.error ?? turnOff.error ?? remove.error ?? test.error;
 
   return (
     <div className="stack">
@@ -260,7 +288,12 @@ export function AiProviders() {
             <label>
               <span>Type</span>
               <select value={draft.kind} disabled={editing !== 'new'}
-                      onChange={(e) => setDraft({ ...blank(e.target.value, defaultTimeout), name: draft.name })}>
+                      onChange={(e) => {
+                        // Another type is another provider's key, address and models.
+                        setDraft({ ...blank(e.target.value, defaultTimeout), name: draft.name });
+                        setConn((c) => ({ api_key: '', base_url: '', v: c.v + 1 }));
+                        setCustom(false);
+                      }}>
                 {kinds.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
               </select>
               <em className="hint">
@@ -275,33 +308,10 @@ export function AiProviders() {
             </label>
 
             <label>
-              <span>Model</span>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input value={draft.model} list="llm-models" maxLength={120} style={{ flex: 1 }}
-                       placeholder={kind.models[0] ?? 'The model name the provider uses'}
-                       onChange={(e) => setDraft({ ...draft, model: e.target.value })} />
-                <button type="button" disabled={!current || listModels.isPending}
-                        title={current ? 'Ask the provider which models this key can use'
-                          : 'Save first to list models'}
-                        onClick={() => current && listModels.mutate(current.id)}>
-                  {listModels.isPending ? 'Listing…' : current ? 'List models' : 'Save first to list models'}
-                </button>
-              </div>
-              <datalist id="llm-models">
-                {suggestions.map((m) => <option key={m} value={m} />)}
-              </datalist>
-              {current && models[current.id] && (
-                <em className="hint">
-                  {models[current.id].length === 0 ? 'The provider listed no models.'
-                    : `${models[current.id].length} models listed. Start typing to choose one.`}
-                </em>
-              )}
-            </label>
-
-            <label>
               <span>API key{kind.needs_key ? '' : ' (optional)'}</span>
               <input type="password" autoComplete="new-password" value={draft.api_key}
-                     onChange={(e) => setDraft({ ...draft, api_key: e.target.value })} />
+                     onChange={(e) => setDraft({ ...draft, api_key: e.target.value })}
+                     onBlur={commitConn} />
               <em className="hint">
                 {current?.api_key_set
                   ? `Saved${current.api_key_hint && current.api_key_hint !== 'saved' ? `, ends ${current.api_key_hint}` : ''}. Leave empty to keep it.`
@@ -314,11 +324,51 @@ export function AiProviders() {
               <span>Address{kind.vendor ? ' (optional)' : ''}</span>
               <input value={draft.base_url} maxLength={300}
                      placeholder={kind.default_base_url || 'http://10.0.0.5:11434/v1'}
-                     onChange={(e) => setDraft({ ...draft, base_url: e.target.value })} />
+                     onChange={(e) => setDraft({ ...draft, base_url: e.target.value })}
+                     onBlur={commitConn} />
               <em className="hint">
                 {kind.vendor
                   ? `Leave empty to use ${kind.default_base_url || `${kind.recipient}’s own address`}. Set it only when requests go through a gateway.`
                   : 'Where your model server answers. It usually ends in /v1.'}
+              </em>
+            </label>
+
+            {/* After the key and the address, because they are what the list
+                is asked with. Chosen from the provider's own list, which
+                loads by itself; typed only when the list cannot be had. */}
+            <label>
+              <span>Model</span>
+              {options.length > 0 && !custom ? (
+                <select value={options.includes(draft.model) ? draft.model : ''}
+                        onChange={(e) => {
+                          if (e.target.value === OTHER) { setCustom(true); setDraft({ ...draft, model: '' }); }
+                          else setDraft({ ...draft, model: e.target.value });
+                        }}>
+                  <option value="" disabled>Choose a model</option>
+                  {options.map((m) => <option key={m} value={m}>{m}</option>)}
+                  <option value={OTHER}>Another model, typed by name…</option>
+                </select>
+              ) : (
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input value={draft.model} maxLength={120} style={{ flex: 1 }}
+                         placeholder="The model name, exactly as the provider writes it"
+                         onChange={(e) => setDraft({ ...draft, model: e.target.value })} />
+                  {options.length > 0 && (
+                    <button type="button" onClick={() => { setCustom(false); setDraft({ ...draft, model: '' }); }}>
+                      Choose from the list
+                    </button>
+                  )}
+                </div>
+              )}
+              <em className={`hint${canList && modelsQ.error ? ' bad' : ''}`}>
+                {!canList
+                  ? (kind.needs_key && !current?.api_key_set && !conn.api_key
+                    ? `Enter the API key and every model it can use is listed here.${kind.models.length ? ' Until then, the usual ones.' : ''}`
+                    : 'Enter the address and the models it serves are listed here.')
+                  : modelsQ.isFetching ? `Asking ${kind.vendor ? kind.recipient : 'the server'} for its models…`
+                    : modelsQ.error
+                      ? `${errText(modelsQ.error)}${kind.models.length ? ' Showing the usual ones.' : ' Type the model name.'}`
+                      : `${(modelsQ.data?.models.length ?? 0).toLocaleString()} models ${kind.vendor ? 'this key can use' : 'on this server'}.`}
               </em>
             </label>
 

@@ -186,16 +186,30 @@ async def test_provider(
             "provider": (await _must_get(session, provider_id)).public()}
 
 
-@router.get("/providers/{provider_id}/models",
-            summary="The models this provider offers the saved key (admin)")
+@router.post("/models",
+             summary="The models a provider offers, for a form being filled in (admin)")
 async def provider_models(
-    provider_id: str,
+    body: dict[str, Any],
     session: AsyncSession = Depends(get_session),
     _: Principal = Depends(require_role("admin")),
 ) -> dict[str, Any]:
-    p = await _must_get(session, provider_id, with_key=True)
+    """What fills the model field: asked of the provider as soon as the form
+    has enough to reach it, saved or not.
+
+    The body is the form's kind, address and key. With `provider_id`, an
+    empty key means the saved one - the key field of an edit is empty unless
+    it is being replaced. A POST because the key travels in the body, never
+    in a URL. Nothing is stored and nothing is audited: it reads a list.
+    """
+    current = store.Provider()
+    if body.get("provider_id"):
+        current = await _must_get(session, str(body["provider_id"]), with_key=True)
     try:
-        return {"models": await llm_client.list_models(p)}
+        draft = store.clean_connection(body, current)
+    except store.ProviderError as exc:
+        raise _bad(str(exc)) from exc
+    try:
+        return {"models": await llm_client.list_models(draft)}
     except llm_client.ProviderUnavailableError as exc:
         raise _bad(str(exc), status.HTTP_502_BAD_GATEWAY) from exc
 
