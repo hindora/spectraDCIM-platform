@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.assistant import actions
 from app.assistant.loop import Reply
 from app.llm.providers import Provider
 
@@ -89,7 +90,10 @@ async def shown(session: AsyncSession, conversation_id: str) -> list[dict[str, A
          WHERE m.conversation_id = CAST(:id AS uuid) AND m.text IS NOT NULL
          ORDER BY m.id
     """), {"id": conversation_id})).mappings().all()
-    return [dict(r) for r in rows]
+    cards: dict[int, list[dict[str, Any]]] = {}
+    for p in await actions.for_conversation(session, conversation_id):
+        cards.setdefault(p.pop("message_id"), []).append(p)
+    return [{**dict(r), "proposals": cards.get(r["id"], [])} for r in rows]
 
 
 async def history(session: AsyncSession, conversation_id: str) -> list[dict[str, Any]]:

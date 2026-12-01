@@ -15,15 +15,19 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1 import alarms as alarms_api
+from app.api.v1 import anomalies as anomalies_api
+from app.api.v1 import integrations as integrations_api
 from app.api.v1.anomalies import get_redis
-from app.assistant import loop, store, tools
+from app.assistant import actions, loop, store, tools
 from app.assistant import summary as summ
+from app.core import audit
 from app.core.logging import get_logger
 from app.core.security import Principal, require_role
 from app.db.session import get_session
@@ -233,6 +237,7 @@ async def ask(
     try:
         scope = _scope(conv["incident_id"], session, principal, redis)
         scope.tz = body.tz
+        scope.conversation_id = conversation_id
         history = await store.history(session, conversation_id)
         try:
             reply = await loop.answer(scope, provider, history, question)
@@ -253,7 +258,15 @@ async def ask(
         if reply.status != "unavailable":
             # Nothing is kept of a question the model never received.
             message_id = await store.append(session, conversation_id, question, reply)
-            await session.commit()
+        if reply.status == "answered" and message_id is not None:
+            await actions.attach(session, scope.proposed, message_id)
+        else:
+            # A card belongs to an answer the operator can read. One whose
+            # answer was rejected or never arrived is not left waiting unseen.
+            await actions.withdraw(session, scope.proposed)
+        await session.commit()
+        shown_cards = [p for p in await actions.for_conversation(session, conversation_id)
+                       if p["message_id"] == message_id] if message_id else []
     finally:
         await redis.delete(busy_key)
     return jsonable_encoder({
@@ -265,6 +278,8 @@ async def ask(
         "cited": reply.cited, "data_age_s": reply.data_age_s, "read_at": reply.read_at,
         "lookups": [{"tool": lk.tool, "ok": lk.ok, "ms": lk.ms, "ids": lk.ids}
                     for lk in reply.lookups],
+        "proposals": [{k: v for k, v in p.items() if k != "message_id"}
+                      for p in shown_cards],
         "requests": reply.requests, "model_ms": reply.model_ms,
         "total_ms": reply.total_ms,
         "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out,
@@ -303,3 +318,110 @@ async def usage(
     took. Who asked is shown; what was asked is not - a conversation is its
     owner's, and this is a meter, not a transcript."""
     return jsonable_encoder(await store.usage(session, days=max(1, min(days, 90))))
+
+
+# ---------------------------------------------------------------- proposals
+#
+# The only place an action the assistant suggested turns into an action. It
+# is a person's click: their login, their role, and the page's own handler -
+# the same function the page's own button calls, so the same checks, the same
+# history row and the same audit row. Nothing here is reachable from a model.
+
+def _why(exc: HTTPException) -> str:
+    """A refusal from a handler, as one sentence."""
+    d = exc.detail
+    if isinstance(d, dict):
+        d = d.get("message") or d.get("detail") or d.get("title") or str(d)
+    text = str(d or "it was refused").strip()
+    return text[:1].upper() + text[1:] + ("" if text.endswith((".", "!", "?")) else ".")
+
+
+async def _proposal(session: AsyncSession, proposal_id: str,
+                    principal: Principal) -> dict[str, Any]:
+    try:
+        uuid.UUID(proposal_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "proposal not found") from None
+    row = await actions.get(session, proposal_id, principal.username)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "proposal not found")
+    return row
+
+
+class Confirm(BaseModel):
+    model_config = {"extra": "forbid"}
+    #: The closing note as the operator left it after editing. Only read for
+    #: a closing-note proposal.
+    note: str | None = Field(None, max_length=actions.MAX_NOTE)
+
+
+@router.post("/proposals/{proposal_id}/confirm",
+             summary="Confirm an action the assistant proposed, and carry it out")
+async def confirm_proposal(
+    proposal_id: str,
+    body: Confirm,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require_role("operator")),
+) -> dict[str, Any]:
+    """Carry out a proposal as the person confirming it.
+
+    Always 200 once the proposal is theirs: an action that was refused comes
+    back as a proposal in state `failed` with the reason, because that is
+    what the card then says. It can be confirmed once.
+    """
+    existing = await _proposal(session, proposal_id, principal)
+    claimed = await actions.claim(session, proposal_id, principal.username)
+    if claimed is None:
+        # Already decided, or out of time: say which, and change nothing.
+        return jsonable_encoder({"proposal": actions.public(existing), "acted": False})
+    await session.commit()
+
+    kind, alarm_id = claimed["kind"], claimed["alarm_id"]
+    payload = claimed["payload"] if isinstance(claimed["payload"], dict) else {}
+    state, detail, result, note = "succeeded", None, None, None
+    try:
+        if kind == "acknowledge":
+            result = await alarms_api.acknowledge(
+                alarm_id, alarms_api.AckRequest(note=payload.get("note")),
+                request, session, principal)
+        elif kind == "create_ticket":
+            result = await integrations_api.ticket_alarm(
+                alarm_id, request, None, session, principal)
+            # A ticket is queued, not created: it is on its way, and the card
+            # says so until the alarm shows its number.
+            state = "succeeded" if result.get("already") else "requested"
+        else:
+            note = " ".join((body.note if body.note is not None
+                             else payload.get("note") or "").split())
+            if len(note) < 3:
+                raise HTTPException(422, {"message": "the closing note is empty"})
+            result = await anomalies_api.put_incident_note(
+                claimed["incident_id"], anomalies_api.ClosingNote(note=note),
+                request, session, principal)
+    except HTTPException as exc:
+        await session.rollback()
+        state, detail, result = "failed", _why(exc), None
+    done = await actions.finish(session, proposal_id, state, detail=detail,
+                                result=result, note=note)
+    ip, agent = audit.client_of(request)
+    await audit.record(session, actor=audit.actor_of(principal),
+                       action="assistant.proposal.confirm", target_type="ai_action_proposal",
+                       target_id=proposal_id, ip=ip, user_agent=agent,
+                       before={"kind": kind, "label": claimed["label"], "alarm_id": alarm_id},
+                       after={"state": state, "detail": detail},
+                       outcome="ok" if state != "failed" else "failed")
+    await session.commit()
+    return jsonable_encoder({"proposal": actions.public(done), "acted": state != "failed"})
+
+
+@router.post("/proposals/{proposal_id}/dismiss", summary="Say no to a proposed action")
+async def dismiss_proposal(
+    proposal_id: str,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require_role("operator")),
+) -> dict[str, Any]:
+    existing = await _proposal(session, proposal_id, principal)
+    done = await actions.dismiss(session, proposal_id, principal.username)
+    await session.commit()
+    return jsonable_encoder({"proposal": actions.public(done or existing)})
