@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
@@ -245,6 +246,8 @@ export function IncidentPage() {
                 <ActionGlyph kind="cube" />Room in 3D
               </Link>
             )}
+            {/* Where the rail puts "Ask the assistant" on a narrow screen. */}
+            <span id="ip-assistant-slot" className="ip-assistant-slot" />
             <CopyLink />
           </div>
         </div>
@@ -987,6 +990,20 @@ function actionOf(e: NonNullable<AnomalyIncidentDetail['record']>['log'][number]
   }
 }
 
+/** Whether the page is at the width where it becomes one column: the same
+ *  breakpoint the stylesheet stacks the rail at. */
+function useNarrow(): boolean {
+  const query = '(max-width: 1400px)';
+  const [narrow, setNarrow] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const m = window.matchMedia(query);
+    const on = () => setNarrow(m.matches);
+    m.addEventListener('change', on);
+    return () => m.removeEventListener('change', on);
+  }, []);
+  return narrow;
+}
+
 /** The page's right rail: the timeline, and beside it the assistant when
  *  one is switched on and the reader may use it (operators and above).
  *
@@ -999,9 +1016,46 @@ function Rail(props: {
   const status = useQuery({ queryKey: ['llm-status'], queryFn: api.llmStatus,
                             staleTime: 60_000, retry: false });
   const [which, setWhich] = useState<'timeline' | 'assistant'>('timeline');
+  // Below the width at which the page becomes one column the rail drops
+  // under everything else, and a tab down there is a tab nobody finds. The
+  // assistant is then a button in the page's header and a sheet from the
+  // right edge - the same panel, the same conversation.
+  const narrow = useNarrow();
+  const [sheet, setSheet] = useState(false);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => { setSlot(document.getElementById('ip-assistant-slot')); }, [narrow]);
+  useEffect(() => {
+    if (!sheet) return;
+    const onKey = (e: KeyboardEvent) => {
+      // Not while something is open on top of the sheet: that Escape is its.
+      if (e.key === 'Escape' && !document.querySelector('.modal-scrim, .max-modal')) setSheet(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sheet]);
   const data = status.data;
   if (!data || data.enabled !== true || !atLeast('operator')) return <Timeline {...props} />;
   const on = data as Extract<LlmStatus, { enabled: true }>;
+  if (narrow) {
+    return (
+      <>
+        <Timeline {...props} />
+        {slot && createPortal(
+          <button type="button" className="dv-act" aria-haspopup="dialog" aria-expanded={sheet}
+                  onClick={() => setSheet(true)}>
+            Ask the assistant
+          </button>, slot)}
+        {sheet && createPortal(
+          <div className="as-sheet-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) setSheet(false); }}>
+            <div className="as-sheet" role="dialog" aria-label="Assistant">
+              <button type="button" className="as-sheet-close" aria-label="Close the assistant"
+                      onClick={() => setSheet(false)}>Close</button>
+              <AssistantPanel inc={props.inc} status={on} onAlarm={props.onAlarm} />
+            </div>
+          </div>, document.body)}
+      </>
+    );
+  }
   return (
     <div className="ip-railwrap">
       <div className="dv-tabs" role="tablist" aria-label="Timeline or assistant">

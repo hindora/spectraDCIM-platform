@@ -104,3 +104,15 @@
 .as-card-outcome { margin: 0; color: var(--text-muted); }
 .as-card.is-done .as-card-outcome { color: var(--text); }
 .as-card-outcome.is-error { color: var(--critical); margin-top: 6px; }
+
+/* On a narrow screen: a button in the page's header, and the panel as a
+   sheet from the right edge. Under the alarm modal, which a source opens. */
+.ip-assistant-slot:empty { display: none; }
+.as-sheet-scrim { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .45); display: flex; justify-content: flex-end; }
+.as-sheet {
+  width: min(440px, 100%); height: 100%; overflow-y: auto;
+  background: var(--bg); border-left: 1px solid var(--border-strong);
+  padding: 12px; display: flex; flex-direction: column; gap: 8px;
+}
+.as-sheet-close { align-self: flex-end; }
+.as-sheet .ip-rail { position: static; max-height: none; overflow: visible; }
