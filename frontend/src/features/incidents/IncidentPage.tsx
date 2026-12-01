@@ -66,13 +66,6 @@ const CAUSE: Record<string, { glyph: 'cooling' | 'power'; word: string }> = {
   room: { glyph: 'cooling', word: 'airflow' },
 };
 
-/** The air a device breathes, by class: a PDU's probe is ambient, a
- *  server's is its inlet. */
-function intakeMetric(deviceType: string | null | undefined): string {
-  const t = (deviceType ?? '').toLowerCase();
-  return t.includes('pdu') || t.includes('rpp') || t.includes('sensor') ? 'ambient_temperature' : 'inlet_temperature';
-}
-
 /** The one reading that says whether the root is doing its job, by class.
  *  A chiller is its chilled-water supply, a CRAH its supply air, a UPS its
  *  load, a PDU its current. Unknown classes fall back to intake air. */
@@ -654,16 +647,16 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
     start: ms(root.first_seen), end: root.cleared_at ? ms(root.cleared_at) : null,
     severity: root.severity, label: `${root.device_name} ${humanise(root.alarm_type)}`,
   }] : [];
-  // Rooms the incident reached that the table cannot speak for, and rooms
-  // that were hot before it started.
-  const list = (names: string[]) => (names.length < 2 ? names.join('')
-    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+  // Rooms the incident reached that have no intake reading to give: rows
+  // of their own in the table, so four rooms reached is four rows.
   const measured = new Set(rooms.map((r) => r.room_id));
   const unmeasured = !data || data.rooms_total > rooms.length ? []
     : (inc.evidence.by_room ?? []).filter((b) => b.room_id && !measured.has(b.room_id))
         .map((b) => b.room_name ?? 'a room');
-  const alreadyHot = !data ? [] : rooms.filter((r) => r.before_c != null && r.before_c > data.limit_c)
-    .map((r) => r.room_name ?? 'a room');
+  // One scale for every room's chart, the limit included.
+  const drawnValues = drawn.flatMap((r) => r.points.map((p) => p[1])).filter((v) => Number.isFinite(v));
+  const shared: [number, number] | undefined = data && drawnValues.length
+    ? [Math.min(...drawnValues, data.limit_c), Math.max(...drawnValues, data.limit_c)] : undefined;
   const hottest = rooms[0];
   const lead = !data ? '' : rooms.length === 0 ? 'no intake readings'
     : `hottest ${degC(hottest.peak_c ?? hottest.before_c)} in ${hottest.room_name ?? 'a room'}`;
@@ -680,16 +673,25 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
       )}
       {data && rooms.length > 0 && (
         <>
-          <div className="ip-chart">
-            <p className="ip-chart-cap">
-              Hottest intake air per room
-              {rooms.length > IMPACT_LINES ? `, the ${IMPACT_LINES} hottest of ${data.rooms_total}` : ''}
-              {drawn.length === 1 ? `: ${drawn[0].room_name ?? 'No room'}` : ''}
-            </p>
-            <Maxable title="Hottest intake air per room">
-              <TimeChart series={series} unit="°C" bucketMs={data.bucket_s * 1000}
-                         reference={reference} marks={marks} window={win} fit />
-            </Maxable>
+          {/* A chart for each room, on one scale. On one frame two halls that
+              ran alike were one line: the second drawn exactly over the first. */}
+          <p className="ip-chart-cap">
+            Hottest intake air, room by room
+            {rooms.length > IMPACT_LINES ? `: the ${IMPACT_LINES} hottest of ${data.rooms_total}` : ''}
+          </p>
+          <div className="ip-rooms-grid">
+            {drawn.map((r, i) => (
+              <div key={r.room_id ?? i} className="ip-chart">
+                <p className="ip-facet-cap">
+                  <b>{r.room_name ?? 'No room'}</b> peak {degC(r.peak_c)}
+                  {r.peak_at ? ` at ${clock(r.peak_at).slice(0, 5)}` : ''}
+                </p>
+                <Maxable title={`Hottest intake air in ${r.room_name ?? 'a room'}`}>
+                  <TimeChart series={[series[i]]} unit="°C" bucketMs={data.bucket_s * 1000}
+                             reference={reference} marks={marks} window={win} range={shared} fit />
+                </Maxable>
+              </div>
+            ))}
           </div>
           <div className="table-frame">
             <table className="ip-table ip-impact-table">
@@ -710,7 +712,11 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
                       <Link to={`/?room=${r.room_id}`} title="This room’s alarms">{r.room_name ?? 'No room'}</Link>
                       <span className="ip-impact-n"> {r.sensors} {r.sensors === 1 ? 'sensor' : 'sensors'}</span>
                     </td>
-                    <td className={`num${r.before_c != null && r.before_c > data.limit_c ? ' is-rising' : ''}`}>{degC(r.before_c)}</td>
+                    {r.before_c != null && r.before_c > data.limit_c ? (
+                      <td className="num is-rising" title="Already above the limit in the half hour before this incident">
+                        {degC(r.before_c)}<span className="ip-impact-n"> already hot</span>
+                      </td>
+                    ) : <td className="num">{degC(r.before_c)}</td>}
                     <td className={`num${r.peak_c != null && r.peak_c > data.allowable_c ? ' is-over' : ''}`}>
                       {degC(r.peak_c)}{r.peak_at ? <span className="ip-impact-n"> {clock(r.peak_at).slice(0, 5)}</span> : null}
                     </td>
@@ -728,15 +734,18 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
                     </td>
                   </tr>
                 ))}
+                {unmeasured.map((name) => (
+                  <tr key={name} className="is-none">
+                    <td>{name}</td>
+                    <td colSpan={open ? 5 : 4}>no intake-air sensors</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
           <p className="ip-chart-note">
-            The hottest reading among each room's rack probes and server inlets, per {data.interval === '1m' ? 'minute' : data.interval}.
-            {' '}Before is the half hour ahead of the incident.
+            Each room's hottest rack probe or server inlet. Before is the half hour ahead of the incident.
             {data.rooms_total > rooms.length ? ` ${data.rooms_total - rooms.length} cooler rooms are not listed.` : ''}
-            {alreadyHot.length > 0 && ` ${list(alreadyHot)} ${alreadyHot.length === 1 ? 'was' : 'were'} already above ${data.limit_c} °C before it began: the earlier rise on the chart is not this incident.`}
-            {unmeasured.length > 0 && ` ${list(unmeasured)} ${unmeasured.length === 1 ? 'has' : 'have'} no intake-air sensors, so ${unmeasured.length === 1 ? 'it is' : 'they are'} not here.`}
           </p>
         </>
       )}
@@ -752,95 +761,142 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
  *  quarter hour after the resolution, or to now. */
 function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIncidentAlarm | null }) {
   const [openTrace, setOpenTrace] = useState(false);
+  const open = inc.state === 'open';
   const start = ms(inc.opened_at) - 3600_000;
   const end = inc.resolved_at ? ms(inc.resolved_at) + 900_000 : Date.now();
   const startIso = new Date(start).toISOString();
   const endIso = new Date(end).toISOString();
+  const span = `${startIso.slice(0, 16)}|${endIso.slice(0, 16)}`;
+  const isChiller = (t?: string | null) => /chiller/i.test(t ?? '');
+  const isUnit = (t?: string | null) => /crah|crac|ahu/i.test(t ?? '');
 
+  /** One reading from several devices, a line each, named by the device. */
+  const many = (devices: { device_id: string; device_name: string }[], metric: string) => async () => {
+    const got = await Promise.allSettled(devices.map((d) => api.history(d.device_id, [metric], startIso, endIso)));
+    return devices.map((d, i) => ({ ...d, out: got[i].status === 'fulfilled' ? got[i].value : null }));
+  };
+  type Many = Awaited<ReturnType<ReturnType<typeof many>>>;
+  const lines = (data: Many | undefined, keep: (x: Series) => boolean = () => true): Series[] =>
+    (data ?? []).flatMap((d) => (d.out?.series ?? []).filter((x) => x.points.length > 0 && keep(x))
+      .map((x) => ({ ...x, instance: d.device_name })));
+  const grain = (data: Many | undefined) => BUCKET_MS[(data ?? []).find((d) => d.out)?.out?.interval ?? '1m'] ?? 60_000;
+
+  // 1. The machines that failed, doing what they failed at. A chiller that
+  //    trips stops compressing: its load falls to nothing, and comes back.
+  const failedChillers = useMemo(() => {
+    if (!root || !isChiller(root.device_type)) return [];
+    const all = inc.failed?.length ? inc.failed
+      : [{ device_id: root.device_id, device_name: root.device_name, device_type: root.device_type }];
+    return all.filter((f) => isChiller(f.device_type)).slice(0, 4)
+      .map((f) => ({ device_id: f.device_id, device_name: f.device_name }));
+  }, [inc, root]);
+  const loadHist = useQuery({
+    queryKey: ['incident-load-history', inc.id, failedChillers.map((f) => f.device_id).join(','), span],
+    queryFn: many(failedChillers, 'compressor_load_pct'),
+    enabled: failedChillers.length > 0, retry: false,
+  });
+  const loadSeries = lines(loadHist.data);
+
+  // 2. The cause's own readings. For a chiller, the chilled water it sends
+  //    out and takes back - not the condenser side, which says nothing here.
   const rootMetricsList = rootMetrics(root?.device_type);
   const rootHist = useQuery({
-    queryKey: ['incident-root-history', inc.id, root?.device_id, startIso.slice(0, 16), endIso.slice(0, 16)],
+    queryKey: ['incident-root-history', inc.id, root?.device_id, span],
     queryFn: () => api.history(root!.device_id, rootMetricsList, startIso, endIso),
-    enabled: Boolean(root),
-    retry: false,
+    enabled: Boolean(root), retry: false,
   });
+  const rootSeries = (rootHist.data?.series ?? []).filter((s) => s.points.length > 0
+    && !(isChiller(root?.device_type) && /cond/i.test(s.instance ?? '')));
+  const rootCaption = !root ? '' : isChiller(root.device_type)
+    ? `${root.device_name}: chilled water, supply and return`
+    : `${root.device_name}: ${rootSeries.length
+      ? [...new Set(rootSeries.map((s) => humanise(s.metric)))].join(', ')
+      : humanise(rootMetricsList[0])}`;
 
-  // The first four servers to go hot, one line each. The alarm rows carry
-  // no room, so they are named by device, not placed in a room they might
-  // not be in.
-  const hot = useMemo(() => {
-    const picks: { device_id: string; device_name: string; device_type: string }[] = [];
-    // Servers first: a server's inlet is the reading the ASHRAE band is
-    // about, and its history is the one kept at a minute's grain.
-    const isServer = (x: AnomalyIncidentAlarm) => /server/i.test(x.device_type) ? 0 : 1;
-    for (const a of [...inc.alarms]
-      .filter((x) => x.role !== 'root' && x.role !== 'peer' && /temp|inlet|ambient|hot|heat/i.test(x.alarm_type))
-      .sort((x, y) => isServer(x) - isServer(y) || x.first_seen.localeCompare(y.first_seen))) {
-      if (picks.some((p) => p.device_id === a.device_id)) continue;
-      picks.push({ device_id: a.device_id, device_name: a.device_name, device_type: a.device_type });
-      if (picks.length >= 4) break;
+  // 3. The link between the plant and the halls: the air the cooling units
+  //    were blowing. One unit from each room first, four lines at most.
+  const units = useMemo(() => {
+    const seen = new Set<string>();
+    const all: { device_id: string; device_name: string; room: string }[] = [];
+    for (const a of [...inc.alarms].sort((x, y) => x.first_seen.localeCompare(y.first_seen))) {
+      if (!isUnit(a.device_type) || a.device_id === root?.device_id || seen.has(a.device_id)) continue;
+      seen.add(a.device_id);
+      all.push({ device_id: a.device_id, device_name: a.device_name,
+                 room: (a as { room_name?: string | null }).room_name ?? '' });
     }
-    return picks;
-  }, [inc]);
-  const hotHist = useQuery({
-    queryKey: ['incident-hot-history', inc.id, hot.map((h) => h.device_id).join(','), startIso.slice(0, 16), endIso.slice(0, 16)],
-    queryFn: async () => {
-      const got = await Promise.allSettled(hot.map((h) => api.history(h.device_id, [intakeMetric(h.device_type)], startIso, endIso)));
-      return hot.map((h, i) => ({ ...h, out: got[i].status === 'fulfilled' ? got[i].value : null }));
-    },
-    enabled: hot.length > 0,
-    retry: false,
+    const rooms = new Set<string>();
+    const first = all.filter((u) => (rooms.has(u.room) ? false : (rooms.add(u.room), true)));
+    return [...first, ...all.filter((u) => !first.includes(u))].slice(0, 4);
+  }, [inc, root]);
+  const airHist = useQuery({
+    queryKey: ['incident-air-history', inc.id, units.map((u) => u.device_id).join(','), span],
+    queryFn: many(units, 'supply_air_temp'),
+    enabled: units.length > 0, retry: false,
   });
+  const airSeries = lines(airHist.data);
 
   const rootMarks: ChartMark[] = root ? inc.alarms
     .filter((a) => a.device_id === root.device_id)
     .map((a) => ({ start: ms(a.first_seen), end: a.cleared_at ? ms(a.cleared_at) : null,
                    severity: a.severity, label: humanise(a.alarm_type) })) : [];
-  const rootSeries = (rootHist.data?.series ?? []).filter((s) => s.points.length > 0);
-  const hotSeries: Series[] = (hotHist.data ?? []).flatMap((h) =>
-    (h.out?.series ?? []).filter((x) => x.points.length > 0).map((x) => ({ ...x, instance: h.device_name })));
-  const hotInterval = (hotHist.data ?? []).find((h) => h.out)?.out?.interval ?? '1m';
+  const causeMark: ChartMark[] = root ? [{
+    start: ms(root.first_seen), end: root.cleared_at ? ms(root.cleared_at) : null,
+    severity: root.severity, label: `${root.device_name} ${humanise(root.alarm_type)}`,
+  }] : [];
   const coolingRoot = root && /chiller|crah|crac|cdu|ahu|pump|cooling/i.test(root.device_type);
+  const win: [number, number] = [start, end];
 
   return (
     <section className="dv-card ip-evidence">
       <h3>Evidence<span className="lead">{dayOf(startIso)} {clock(startIso).slice(0, 5)} to {inc.resolved_at ? clock(endIso).slice(0, 5) : 'now'}</span></h3>
+      {failedChillers.length > 0 && (
+        <div className="ip-chart">
+          <p className="ip-chart-cap">
+            {failedChillers.length === 1 ? 'The failed chiller' : `The ${failedChillers.length} failed chillers`}: compressor load
+          </p>
+          {loadHist.isLoading && <p className="dv-empty">Reading…</p>}
+          {!loadHist.isLoading && loadSeries.length === 0 && <p className="dv-empty">No compressor load was recorded for this window.</p>}
+          {loadSeries.length > 0 && (
+            <Maxable title="The failed chillers: compressor load">
+              <TimeChart series={loadSeries} unit={loadSeries[0].unit} bucketMs={grain(loadHist.data)}
+                         marks={causeMark} window={win} fit />
+            </Maxable>
+          )}
+        </div>
+      )}
       {root && (
         <div className="ip-chart">
-          <p className="ip-chart-cap">{root.device_name}: {rootSeries.length
-            ? [...new Set(rootSeries.map((s) => humanise(s.metric)))].join(', ')
-            : humanise(rootMetricsList[0])}</p>
+          <p className="ip-chart-cap">{rootCaption}</p>
           {rootHist.isLoading && <p className="dv-empty">Reading…</p>}
           {!rootHist.isLoading && rootSeries.length === 0 && (
             <p className="dv-empty">No {humanise(rootMetricsList[0]).toLowerCase()} history for this window.</p>
           )}
           {rootSeries.length > 0 && rootHist.data && (
-            <Maxable title={`${root.device_name}: its own readings`}>
+            <Maxable title={rootCaption}>
               <TimeChart series={rootSeries} unit={rootSeries[0].unit}
                          bucketMs={BUCKET_MS[rootHist.data.interval] ?? 60_000}
-                         marks={rootMarks} window={[start, end]} fit />
+                         marks={rootMarks} window={win} fit />
             </Maxable>
           )}
         </div>
       )}
-      {hot.length > 0 && (
+      {units.length > 0 && (
         <div className="ip-chart">
-          <p className="ip-chart-cap">Intake air at the first {hot.length === 1 ? 'device' : `${hot.length} devices`} to go hot</p>
-          {hotHist.isLoading && <p className="dv-empty">Reading…</p>}
-          {!hotHist.isLoading && hotSeries.length === 0 && <p className="dv-empty">No intake history for this window.</p>}
-          {hotSeries.length > 0 && (
-            <Maxable title="Intake air at the first devices to go hot">
-              <TimeChart series={hotSeries} unit={hotSeries[0].unit}
-                         bucketMs={BUCKET_MS[hotInterval] ?? 60_000}
-                         marks={root ? [{ start: ms(root.first_seen), end: root.cleared_at ? ms(root.cleared_at) : null,
-                                          severity: root.severity, label: `${root.device_name} ${humanise(root.alarm_type)}` }] : []}
-                         window={[start, end]} fit />
+          <p className="ip-chart-cap">Supply air from cooling units in the rooms it reached</p>
+          {airHist.isLoading && <p className="dv-empty">Reading…</p>}
+          {!airHist.isLoading && airSeries.length === 0 && <p className="dv-empty">No supply-air history for this window.</p>}
+          {airSeries.length > 0 && (
+            <Maxable title="Supply air from cooling units in the rooms it reached">
+              <TimeChart series={airSeries} unit={airSeries[0].unit} bucketMs={grain(airHist.data)}
+                         marks={causeMark} window={win} fit />
             </Maxable>
           )}
         </div>
       )}
-      {!root && hot.length === 0 && <p className="dv-empty">Nothing to draw: no root device and no hot device named.</p>}
-      {coolingRoot && (
+      {!root && units.length === 0 && <p className="dv-empty">Nothing to draw: this incident names no cause device.</p>}
+      {/* The plant as it is this minute: worth having while it is happening,
+          and the wrong moment once it is over - the charts above are that. */}
+      {coolingRoot && open && (
         <details className="ip-fold" open={openTrace} onToggle={(e) => setOpenTrace((e.target as HTMLDetailsElement).open)}>
           <summary>The chilled-water plant now</summary>
           {openTrace && <CoolingTrace deviceId={root!.device_id} plantOnly />}

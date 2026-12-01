@@ -177,7 +177,7 @@ function placeEnds(H: number, ends: EndLabel[]): EndLabel[] {
   return out;
 }
 
-export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMarks, window, reference: rawRef, expected: rawExp, fit }: {
+export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMarks, window, reference: rawRef, expected: rawExp, fit, range }: {
   series: Series[];
   /** Draw at the container's own width instead of on the 720-unit canvas.
    *  For a chart given a wide card to itself: stretched, the fixed canvas
@@ -186,6 +186,10 @@ export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMark
    *  ink is the weight it is everywhere else. Narrower than the canvas, it
    *  is the canvas, scaled down as before. */
   fit?: boolean;
+  /** Values the y-axis must include, [low, high]. For charts drawn side by
+   *  side to be compared: each would otherwise take its own range, and the
+   *  same height would mean a different temperature in each. */
+  range?: [number, number];
   unit: string;
   /** Reference series: a setpoint, a limit. Drawn thin and muted, named at
    *  the end like the rest, in the frame and under the hover, but taking no
@@ -219,8 +223,12 @@ export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMark
     ro.observe(wrap);
     return () => ro.disconnect();
   }, [fit, wrap]);
-  const W = fit && wide > W0 ? wide : W0;
-  const H = fit && wide > W0 ? Math.min(260, Math.max(H0, Math.round(wide * 0.2))) : H0;
+  // Fitted down to 420: a chart in half a card is drawn at that width, not
+  // shrunk from 720 with its ticks at half size. Narrower than that there is
+  // no room for the frame's own gutters, and the canvas scales as before.
+  const fitted = Boolean(fit) && wide >= 420;
+  const W = fitted ? wide : W0;
+  const H = fitted && wide > W0 ? Math.min(260, Math.max(H0, Math.round(wide * 0.2))) : H0;
   const { series, refs, unit, exp } = useMemo(() => {
     const all = [...raw, ...(rawRef ?? [])];
     const sc = scaleFor(rawUnit, all);
@@ -279,6 +287,7 @@ export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMark
     });
     const x0 = Math.min(...xs, ...markXs);
     const x1 = Math.max(...xs, ...markXs);
+    if (range) ys.push(range[0], range[1]);
     let y0 = Math.min(...ys);
     let y1 = Math.max(...ys);
     if (y0 === y1) { y0 -= 1; y1 += 1; }          // a flat line still needs a band
@@ -396,7 +405,7 @@ export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMark
       new Date(x0).toDateString() !== new Date(x1).toDateString();
 
     return { paths, refPaths, ends, bands, expBands, marks, padR, x0, x1, y0, y1, sx, sy, span: x1 - x0, times, spansDays };
-  }, [series, refs, exp, bucketMs, rawMarks, window, W, H]);
+  }, [series, refs, exp, bucketMs, rawMarks, window, W, H, range?.[0], range?.[1]]);
 
   /** The readings at the hovered time, one per series that has one there. */
   const hover = useMemo(() => {

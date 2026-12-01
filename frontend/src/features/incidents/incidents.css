@@ -134,6 +134,12 @@ main:has(.ip-page) { overflow: visible; }
 
 .ip-chart + .ip-chart { margin-top: 16px; }
 .ip-chart-cap { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; }
+/* A chart for each room, side by side while there is room for two. */
+.ip-rooms-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); gap: 16px; }
+.ip-rooms-grid .ip-chart { margin-top: 0; min-width: 0; }
+.ip-facet-cap { margin: 0 0 6px; font-size: 12.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ip-facet-cap b { color: var(--text); font-weight: 600; margin-right: 6px; }
+.ip-impact-table tr.is-none td { color: var(--text-faint); }
 /* What a chart or a table shows, said under it: a note, not a heading. */
 .ip-chart-note { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: var(--text-muted); max-width: 80ch; }
 /* It has done this before. */
