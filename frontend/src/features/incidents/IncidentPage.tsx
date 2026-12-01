@@ -456,8 +456,16 @@ function CauseCard({ inc, root, peers, folded, onAlarm }: {
   const others = (ev.other_root_alarms as string[] | undefined) ?? [];
   const lead = root && peers.length
     ? Math.max(...peers.map((p) => ms(p.first_seen))) - ms(root.first_seen) : null;
+  const failed0 = inc.failed ?? [];
   const why: string[] = [];
   if (root) why.push(`${root.device_name} raised the earliest cause alarm at the ${humanise(root.tier ?? inc.tier).toLowerCase()} level`);
+  // Which of them had been working: why the cause is the cause.
+  const ran = failed0.filter((f) => f.was_running === true).map((f) => f.device_name);
+  const stood = failed0.filter((f) => f.was_running === false).map((f) => f.device_name);
+  if (ran.length && stood.length) {
+    why.push(`${ran.join(', ')} ${ran.length === 1 ? 'was' : 'were'} carrying the load before the alarms; `
+      + `${stood.join(', ')} ${stood.length === 1 ? 'was' : 'were'} on standby, not running`);
+  }
   // By machine: one that tripped three times is one unit, not three.
   const peerNames = [...new Set(peers.map((p) => p.device_name))].filter((n) => n !== root?.device_name);
   if (peerNames.length) why.push(`${peerNames.length} more ${peerNames.length === 1 ? 'unit' : 'units'} failed within ${duration(0, lead ?? 0)} of it: ${peerNames.join(', ')}`);
@@ -497,6 +505,11 @@ function CauseCard({ inc, root, peers, folded, onAlarm }: {
               <span className="type">
                 <b>{f.device_name}</b> {humanise(f.alarm_type)}{part(f.instance)}
                 {(f.trips ?? 1) > 1 && <span className="ip-trips"> · tripped {f.trips} times</span>}
+                {/* Whether it had been working before it alarmed: the one
+                    that was carrying the load, and the standbys that could
+                    not take over. Said only where it is known. */}
+                {f.was_running === true && <span className="ip-duty is-on"> · was running</span>}
+                {f.was_running === false && <span className="ip-duty"> · on standby, not running</span>}
               </span>
               <span className="when">
                 {(f.trips ?? 1) > 1 ? 'first at' : 'since'} {clock(f.first_seen)}

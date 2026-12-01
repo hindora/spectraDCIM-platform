@@ -265,3 +265,126 @@ def test_the_lead_bound_still_runs_from_the_roots_start():
     future = {**alarm("r", "chiller", "chiller_high_pressure", "CRITICAL",
                       T0 + cc.LEAD_S + 60, category="cooling"), "last_tied": T0}
     assert cc.pick_root(g, alarm("s", "srv_air", "cpu_temp_high", "MAJOR", T0), [future]) is None
+
+
+# --- the machine that was working is the cause -------------------------------------
+
+def plant3() -> cc.CoolingGraph:
+    """Three chillers on one header, a hall with a server: a real N+2 plant."""
+    devs = [("chl1", "chiller", "plant-room"), ("chl2", "chiller", "plant-room"),
+            ("chl3", "chiller", "plant-room"), ("srv", "server", "hall")]
+    return cc.CoolingGraph.build(
+        [{"id": i, "name": i.upper(), "device_type": t, "room_id": r, "datacenter_id": "dc2"}
+         for i, t, r in devs], [], [])
+
+
+def test_a_working_chiller_is_the_cause_over_a_standby_that_alarmed_first():
+    g = plant3()
+    hot = alarm("s", "srv", "inlet_temp_high", "CRITICAL", T0 + 60)
+    opened = [alarm("a3", "chl3", "chiller_high_pressure", "CRITICAL", T0),
+              alarm("a1", "chl1", "chiller_high_pressure", "CRITICAL", T0 + 10),
+              alarm("a2", "chl2", "chiller_high_pressure", "CRITICAL", T0 + 10)]
+    # By the clock alone it is whichever the poller reached first.
+    assert cc.pick_root(g, hot, opened)["id"] == "a3"
+    # Two were stopped with still water at their sensors; one was carrying
+    # the site. That one is why the hall is hot.
+    idle = frozenset({"chl1", "chl3"})
+    assert cc.pick_root(g, hot, opened, idle=idle)["id"] == "a2"
+    # All idle, or nothing known: the earliest, as before.
+    assert cc.pick_root(g, hot, opened, idle=frozenset({"chl1", "chl2", "chl3"}))["id"] == "a3"
+    # Working never outranks tier or an open cause over a cleared one.
+    cleared = [{**opened[2], "cleared": True}, opened[0]]
+    assert cc.pick_root(g, hot, cleared, idle=frozenset({"chl3"}))["id"] == "a3"
+
+
+class _Duty:
+    """telemetry_sample, answered from a table of (device, metric) -> peak."""
+
+    def __init__(self, peaks):
+        self.peaks, self.asked = peaks, []
+
+    async def execute(self, statement, params=None):
+        self.asked.append(params)
+        rows = [{"device_id": d, "key": k, "peak": v}
+                for (d, k), v in self.peaks.items() if d in params["devs"]]
+
+        class Result:
+            def mappings(self):
+                return self
+
+            def all(self):
+                return rows
+        return Result()
+
+
+def test_working_is_read_from_before_the_alarm_and_unknown_is_not_idle():
+    import asyncio
+    import inspect
+    from datetime import UTC, datetime
+
+    cc._DUTY.clear()
+    at = datetime(2026, 11, 30, 9, 13, tzinfo=UTC)
+    db = _Duty({("chl2", "compressor_load_pct"): 7.1, ("chl2", "water_flow"): 5.9,
+                ("chl3", "compressor_load_pct"): 0.0, ("chl3", "water_flow"): 0.0})
+    duty = asyncio.run(cc.duty_before(db, {"chl1": at, "chl2": at, "chl3": at}))
+    # chl1 reported nothing in the window: unknown, and so not in the answer.
+    assert duty == {"chl2": True, "chl3": False}
+    # Asked once: what was true before an alarm does not change.
+    asyncio.run(cc.duty_before(db, {"chl1": at, "chl2": at, "chl3": at}))
+    assert len(db.asked) == 1
+    src = inspect.getsource(cc.duty_before)
+    # Before the alarm, never after: a tripped machine reads zero at once.
+    assert "t.ts < c.at" in src and "c.at - make_interval(secs => :back)" in src
+
+    g = plant3()
+    opened = [{"device_id": d, "first_seen": at} for d in ("chl1", "chl2", "chl3")]
+    assert asyncio.run(cc.idle_plant(db, g, opened)) == frozenset({"chl3"})
+    # Nothing to choose between: one plant machine, or none known working.
+    assert asyncio.run(cc.idle_plant(db, g, opened[:1])) == frozenset()
+    cc._DUTY.clear()
+    none_on = _Duty({("chl2", "compressor_load_pct"): 0.0, ("chl3", "compressor_load_pct"): 0.0})
+    assert asyncio.run(cc.idle_plant(none_on, g, opened)) == frozenset()
+    cc._DUTY.clear()
+
+
+def test_a_plant_incident_is_named_for_the_machine_that_was_working():
+    from datetime import UTC, datetime, timedelta
+
+    from app.analytics import correlator
+
+    g = plant3()
+    t = datetime(2026, 11, 30, 9, 13, tzinfo=UTC)
+    groups = {
+        "chl3": {"roots": {"a3": {"id": "a3", "device_id": "chl3", "first_seen": t}},
+                 "members": [{"device_id": "srv"}]},
+        "chl2": {"roots": {"a2": {"id": "a2", "device_id": "chl2",
+                                  "first_seen": t + timedelta(seconds=10)}},
+                 "members": [{"device_id": "srv"}]},
+    }
+    merged = correlator._merge_by_scope(g, {k: dict(v) for k, v in groups.items()}, [])
+    assert list(merged) == ["chl3"]                      # the earliest, as before
+    merged = correlator._merge_by_scope(g, groups, [], frozenset({"chl3"}))
+    assert list(merged) == ["chl2"] and len(merged["chl2"]["roots"]) == 2
+    # An incident already open keeps its name whatever is learned later.
+    open_inc = [{"root_key": "device:chl3", "tier": "plant", "datacenter_id": "dc2",
+                 "room_id": None}]
+    merged = correlator._merge_by_scope(g, groups, open_inc, frozenset({"chl3"}))
+    assert list(merged) == ["chl3"]
+
+
+def test_standbys_in_alarm_are_not_said_to_have_failed():
+    import inspect
+
+    from app.analytics import correlator
+
+    src = inspect.getsource(correlator)
+    # The wording, and when: the anchor was working and every other was idle.
+    assert "standby {one}{'s' if k > 1 else ''} also in alarm" in src
+    assert "duty.get(rdev) is True and standby == other_plant" in src
+    # Otherwise the title is the one it always was.
+    assert "more {one}{'s' if n > 2 else ''} failed" in src
+    # What an open incident knows is kept: a re-trip's "before" is after the
+    # first trip, and must not turn the duty machine into a standby.
+    assert "if on is True or d not in duty" in src
+    # The page says it of every failed machine, old incidents included.
+    assert 'f["was_running"] = known.get(f["device_id"])' in src

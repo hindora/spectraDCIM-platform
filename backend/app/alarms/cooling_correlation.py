@@ -342,16 +342,105 @@ def _ts(v: Any) -> float:
     return v.timestamp() if isinstance(v, datetime) else float(v)
 
 
+#: Readings that say a plant machine was doing work, and the least of each
+#: that counts as working. A chiller compressing; water moving through it.
+DUTY_METRICS: dict[str, float] = {"compressor_load_pct": 1.0, "water_flow": 0.5}
+#: How far before its alarm a machine is asked "were you running?". Before,
+#: because a tripped machine reads zero from the moment it trips.
+DUTY_LOOKBACK_S = 900
+
+#: (device id, alarm onset) -> was it working. What was true before an alarm
+#: does not change afterwards, and the raise path asks once per hot server.
+_DUTY: dict[tuple[str, str], bool | None] = {}
+_DUTY_MAX = 4000
+
+
+async def duty_before(session: AsyncSession,
+                      onsets: dict[str, Any]) -> dict[str, bool]:
+    """For each device, whether it was working in the quarter hour before the
+    given moment (its alarm's onset). A device with no such reading in that
+    window is absent from the answer: unknown, which is not "idle".
+
+    Three chillers alarming inside ten seconds are ordered by which the poller
+    reached first. Two of them were on standby, stopped, with still water at
+    their sensors; the third was carrying the site. The cause is the one that
+    was working (CHL3-DC2-CP, 2026-11-30: named the cause of an incident it
+    took no part in, in 10 of 14 chiller incidents that fortnight).
+    """
+    out: dict[str, bool] = {}
+    ask: dict[str, Any] = {}
+    for dev, at in onsets.items():
+        key = (dev, at.isoformat() if hasattr(at, "isoformat") else str(at))
+        if key in _DUTY:
+            if _DUTY[key] is not None:
+                out[dev] = bool(_DUTY[key])
+        else:
+            ask[dev] = at
+    if not ask:
+        return out
+    rows = (await session.execute(text("""
+        WITH c AS (
+            SELECT unnest(CAST(:devs AS uuid[])) AS device_id,
+                   unnest(CAST(:ats AS timestamptz[])) AS at
+        )
+        SELECT c.device_id::text AS device_id, m.key, max(t.value) AS peak
+          FROM c
+          JOIN telemetry_sample t ON t.device_id = c.device_id
+               AND t.ts >= c.at - make_interval(secs => :back) AND t.ts < c.at
+          JOIN metric m ON m.id = t.metric_id AND m.key = ANY(:keys)
+         GROUP BY 1, 2
+    """), {"devs": list(ask), "ats": list(ask.values()), "back": DUTY_LOOKBACK_S,
+           "keys": list(DUTY_METRICS)})).mappings().all()
+    seen: dict[str, bool] = {}
+    for r in rows:
+        working = r["peak"] is not None and float(r["peak"]) >= DUTY_METRICS[r["key"]]
+        seen[r["device_id"]] = seen.get(r["device_id"], False) or working
+    if len(_DUTY) > _DUTY_MAX:
+        _DUTY.clear()
+    for dev, at in ask.items():
+        key = (dev, at.isoformat() if hasattr(at, "isoformat") else str(at))
+        _DUTY[key] = seen.get(dev)
+        if dev in seen:
+            out[dev] = seen[dev]
+    return out
+
+
+async def idle_plant(session: AsyncSession, graph: CoolingGraph,
+                     alarms: list[dict[str, Any]]) -> frozenset[str]:
+    """Plant machines among `alarms` KNOWN not to have been working before
+    their alarm. Empty when there is nothing to choose between: one plant
+    machine, or none known to have been working - an idle machine is only
+    passed over for one that was not."""
+    onsets: dict[str, Any] = {}
+    for a in alarms:
+        node = graph.nodes.get(a["device_id"])
+        if node is None or node.tier != "plant":
+            continue
+        at = a["first_seen"]
+        if a["device_id"] not in onsets or _ts(at) < _ts(onsets[a["device_id"]]):
+            onsets[a["device_id"]] = at
+    if len(onsets) < 2:
+        return frozenset()
+    duty = await duty_before(session, onsets)
+    if not any(duty.values()):
+        return frozenset()
+    return frozenset(d for d, on in duty.items() if on is False)
+
+
 def pick_root(graph: CoolingGraph, symptom: dict[str, Any],
               open_alarms: list[dict[str, Any]],
               fire_rooms: frozenset[str] = frozenset(),
               representatives: dict[tuple[str, str, str], str] | None = None,
+              idle: frozenset[str] = frozenset(),
               ) -> dict[str, Any] | None:
     """The alarm upstream of `symptom` that best explains it, or None.
 
     `open_alarms` are visible open alarms (not symptoms, not shelved). The
     highest tier wins - a chiller trip explains a CRAH's warm discharge, which
-    explains the rack - then the earliest onset, then the id for a stable tie.
+    explains the rack - then a machine that was working over one in `idle`
+    (known to have been stopped before its alarm: a standby that also alarmed
+    took no cooling away), then the earliest onset, then the id for a stable
+    tie.
     `representatives` maps (root id, alarm type) to the one visible alarm
     already speaking for that kind of consequence. The returned dict gains
     `tier`, `suppress` and `representative`.
@@ -390,7 +479,8 @@ def pick_root(graph: CoolingGraph, symptom: dict[str, Any],
         if not (t_sym - LAG_S <= t_live and t_root <= t_sym + LEAD_S):
             continue
         # An open root before a recently cleared one of the same tier.
-        key = (-TIER_RANK[at], 1 if a.get("cleared") else 0, t_root, a["id"])
+        key = (-TIER_RANK[at], 1 if a.get("cleared") else 0,
+               1 if a["device_id"] in idle else 0, t_root, a["id"])
         if best is None or key < best[0]:
             best = (key, a, at)
     if best is None:
@@ -780,7 +870,8 @@ async def _correlate_heat(session: AsyncSession, *, alarm: dict[str, Any], devic
            "category": category, "metric_key": metric_key, "severity": alarm["severity"],
            "first_seen": alarm.get("first_seen") or datetime.now(UTC)}
     root = pick_root(graph, sym, rows, await fire_rooms(session),
-                     await representatives(session))
+                     await representatives(session),
+                     await idle_plant(session, graph, rows))
     if root is None:
         return None
     await mark(session, alarm_id=alarm["id"], root=root)
@@ -907,6 +998,7 @@ async def sweep(session: AsyncSession) -> dict[str, int]:
     candidates = await with_last_tied(session, visible + await recent_roots(session))
     fires = await fire_rooms(session)
     reps = await representatives(session)
+    idle = await idle_plant(session, graph, candidates)
     tied = set(reps.values())
     # Held symptoms whose root has cleared, offered the open roots first: when
     # the lead chiller's alarm clears because the sequencer moved on to the
@@ -924,7 +1016,7 @@ async def sweep(session: AsyncSession) -> dict[str, int]:
     for a in orphaned:
         node = graph.nodes.get(a["device_id"])
         room = node.room_id if node else None
-        root = pick_root(graph, a, candidates, fires, reps)
+        root = pick_root(graph, a, candidates, fires, reps, idle)
         if root is None or root["id"] == a["old_root"]:
             # Nothing open explains it any more: its cause cleared and nothing
             # replaced it. One of each kind in each room comes back into view,
@@ -955,7 +1047,7 @@ async def sweep(session: AsyncSession) -> dict[str, int]:
         if node is None or not symptom_eligible(a["alarm_type"], a.get("category"), node.tier,
                                                 a.get("metric_key")):
             continue
-        root = pick_root(graph, a, candidates, fires, reps)
+        root = pick_root(graph, a, candidates, fires, reps, idle)
         if root is None:
             continue
         if root["representative"]:

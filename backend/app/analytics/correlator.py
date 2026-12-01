@@ -217,7 +217,8 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
                          COALESCE(evidence->'machines', '[]'::jsonb))) AS machines,
                evidence->>'peak' AS peak,
                (evidence->>'peak_members')::int AS peak_members,
-               evidence->>'recovering_since' AS recovering_since
+               evidence->>'recovering_since' AS recovering_since,
+               evidence->'duty' AS duty
           FROM anomaly_incident WHERE state = 'open' AND root_key LIKE 'device:%'
     """))).mappings().all()
     open_titles = {r["root_key"]: r["title"] for r in open_rows}
@@ -259,8 +260,6 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
                 g = groups.setdefault(rdev, {"roots": {}, "members": []})
                 g["roots"][a["id"]] = {k: a[k] for k in (
                     "id", "device_id", "alarm_type", "severity", "state", "first_seen")}
-    groups = _merge_by_scope(graph, groups, [dict(r) for r in open_rows])
-
     # Open, visible cooling alarms on units and plant: candidate peers.
     cause_alarms = [dict(r) for r in (await session.execute(text(cc._OPEN_VISIBLE)))
                     .mappings().all()
@@ -269,6 +268,27 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
                         and cc.root_eligible(r["alarm_type"], r["category"],
                                              graph.nodes[r["device_id"]].tier,
                                              r.get("instance") or ""))]
+    # Which plant machines were working before they alarmed. Several chillers
+    # alarming together are otherwise ordered by which the poller reached
+    # first, and the incident was named for a standby that was not running.
+    onsets: dict[str, Any] = {}
+    for a in [r for g in groups.values() for r in g["roots"].values()] + cause_alarms:
+        n = graph.nodes.get(a["device_id"])
+        if n is not None and n.tier == "plant" and (
+                a["device_id"] not in onsets or a["first_seen"] < onsets[a["device_id"]]):
+            onsets[a["device_id"]] = a["first_seen"]
+    duty: dict[str, bool] = await cc.duty_before(session, onsets) if onsets else {}
+    # What an open incident already knows is kept. A chiller that trips again
+    # mid-incident has a new alarm whose "before" is after its first trip: it
+    # reads idle, and the machine that was carrying the site must not become
+    # a standby half way through the event.
+    for r in open_rows:
+        known = r["duty"] if isinstance(r["duty"], dict) else json.loads(r["duty"] or "{}")
+        for d, on in known.items():
+            if on is True or d not in duty:
+                duty[d] = bool(on)
+    idle = frozenset(d for d, on in duty.items() if on is False)
+    groups = _merge_by_scope(graph, groups, [dict(r) for r in open_rows], idle)
     unit_alarms = [a for a in cause_alarms if graph.nodes[a["device_id"]].tier == "unit"]
     # (incident id, its open alarm ids, its lead) - written to the alarms below.
     stamps: list[tuple[str, list[str], str | None]] = []
@@ -376,10 +396,24 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
             kinds = {graph.nodes[d].device_type for d in (other_plant | {rdev})
                      if d in graph.nodes}
             one = kinds.pop().replace("_", " ") if len(kinds) == 1 else "plant machine"
-            title += f" and {n - 1} more {one}{'s' if n > 2 else ''} failed"
-            summary = (f"{n} {one}s at the site stopped or faulted in sequence: the "
-                       "standby units were called and did not hold. Look at what they share "
-                       "(chilled-water flow, condenser water, power, controls) first. " + summary)
+            standby = {d for d in other_plant if duty.get(d) is False}
+            if duty.get(rdev) is True and standby == other_plant:
+                # The one that was working failed; the rest were stopped and
+                # in alarm too. They did not fail with it - they could not
+                # take over - and "3 chillers failed" says three were running.
+                k = len(standby)
+                title += f" and {k} standby {one}{'s' if k > 1 else ''} also in alarm"
+                summary = (f"{name_node.name if name_node else rdev} was carrying the load "
+                           f"when it faulted. {k} standby {one}{'s' if k > 1 else ''} "
+                           f"{'were' if k > 1 else 'was'} in alarm too, so nothing could "
+                           "take over. Look at what they share (condenser water, power, "
+                           "controls) first. " + summary)
+            else:
+                title += f" and {n - 1} more {one}{'s' if n > 2 else ''} failed"
+                summary = (f"{n} {one}s at the site stopped or faulted in sequence: the "
+                           "standby units were called and did not hold. Look at what they "
+                           "share (chilled-water flow, condenser water, power, controls) "
+                           "first. " + summary)
         peers += [{"id": r["id"], "device_id": r["device_id"]} for r in merged
                   if r["id"] not in {p["id"] for p in peers}]
         peers += [{"id": a["id"], "device_id": a["device_id"]} for a in also]
@@ -416,6 +450,9 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
                  other_units if tier == "unit" else set()),
                 key=lambda d: graph.nodes[d].name if d in graph.nodes else d)],
             "by_room": _by_room(graph, g["members"], room_names),
+            # Which of those machines was working before it alarmed, where
+            # that is known: the cause, and the standbys that could not help.
+            "duty": {d: duty[d] for d in (rdev, *other_plant) if d in duty},
         }
         before = open_peak.get(key)
         evidence["peak"] = _worst([evidence["worst"], *([before["peak"]] if before
@@ -683,7 +720,8 @@ def _scope(graph: cc.CoolingGraph, rdev: str, g: dict[str, Any]) -> tuple[str, s
 
 
 def _merge_by_scope(graph: cc.CoolingGraph, groups: dict[str, dict[str, Any]],
-                    open_incidents: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+                    open_incidents: list[dict[str, Any]],
+                    idle: frozenset[str] = frozenset()) -> dict[str, dict[str, Any]]:
     """One incident per plant, not per chiller - and one identity for as long
     as the event lasts.
 
@@ -714,8 +752,11 @@ def _merge_by_scope(graph: cc.CoolingGraph, groups: dict[str, dict[str, Any]],
     for scope, devs in buckets.items():
         anchor = (open_by_scope.get(scope) if scope[0] != "device" else None)
         if anchor is None:
-            anchor = min(devs, key=lambda d: min(r["first_seen"]
-                                                 for r in groups[d]["roots"].values()))
+            # A machine that was working before one known to have been idle,
+            # then the earliest: the anchor is what the incident is named for.
+            anchor = min(devs, key=lambda d: (d in idle,
+                                              min(r["first_seen"]
+                                                  for r in groups[d]["roots"].values())))
         merged = {"roots": {}, "members": []}
         for d in devs:
             merged["roots"].update(groups[d]["roots"])
@@ -872,6 +913,15 @@ async def _operator_view(session: AsyncSession, incident_id: str,
             "severity": mine[0]["severity"], "first_seen": mine[0]["first_seen"],
             "cleared_at": None if live else max(a["cleared_at"] for a in mine),
             "down": bool(live), "trips": len(mine)})
+    # Whether each had been working before it alarmed. Kept in the evidence
+    # by the sweep; worked out here for an incident from before it was.
+    known = dict(ev.get("duty") or {})
+    ask = {f["device_id"]: f["first_seen"] for f in failed
+           if f["device_id"] not in known and cc.device_tier(f["device_type"]) == "plant"}
+    if ask:
+        known.update(await cc.duty_before(session, ask))
+    for f in failed:
+        f["was_running"] = known.get(f["device_id"])
 
     # What it has let go of is open, and no longer its to count.
     live = [a for a in alarms if a["state"] != "CLEARED" and a["role"] != "released"]

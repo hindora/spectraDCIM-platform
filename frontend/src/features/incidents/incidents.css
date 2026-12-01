@@ -142,6 +142,9 @@ main:has(.ip-page) { overflow: visible; }
 .ip-impact-table tr.is-none td { color: var(--text-faint); }
 /* What a chart or a table shows, said under it: a note, not a heading. */
 .ip-chart-note { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: var(--text-muted); max-width: 80ch; }
+/* Was it working before it alarmed. */
+.ip-duty { color: var(--text-faint); font-weight: 400; }
+.ip-duty.is-on { color: var(--text-muted); }
 /* It has done this before. */
 .ip-again { margin: 10px 0 0; font-size: 12.5px; color: var(--text-muted); }
 .ip-again b { color: var(--warn); font-weight: 600; }

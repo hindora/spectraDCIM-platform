@@ -4892,6 +4892,9 @@ export interface IncidentFailed {
   down: boolean;
   /** How many times it tripped inside this incident. */
   trips?: number;
+  /** Whether it had been working in the quarter hour before it alarmed:
+   *  true, false (a standby, stopped), or null where no reading says. */
+  was_running?: boolean | null;
 }
 
 /** One room an incident reached: the hottest intake air in it per bucket,
