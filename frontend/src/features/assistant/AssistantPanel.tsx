@@ -1,0 +1,373 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
+import {
+  ApiError, api, type AnomalyIncidentDetail, type AssistantAnswer,
+  type AssistantConversation, type AssistantMessage, type LlmStatus,
+} from '../../api/client';
+import { Notice } from '../../components/Notice';
+import { humanise } from '../../lib/format';
+import './assistant.css';
+
+/** The assistant, in the incident page's rail (docs/41 section 13.2).
+ *
+ *  An operator asks about the incident in front of them. The answer comes
+ *  from this incident's data and names its sources: every bracketed id in
+ *  it is a thing the reader can see, and most can be opened. What the model
+ *  could not confirm sits apart, under its own label.
+ *
+ *  It reads. Nothing here acknowledges, shelves, tickets or switches
+ *  anything; the page's own buttons do that.
+ *
+ *  The answer arrives whole, not word by word. A model takes ten to twenty
+ *  seconds, so the wait says what is happening and how long it has been. */
+
+type Enabled = Extract<LlmStatus, { enabled: true }>;
+
+/** One or more ids in square brackets: `[C1]`, `[M-c1e62a00, G3]`. The same
+ *  shapes the server's checker accepts, so nothing it passed is left as text. */
+const ID = '(?:DATA|I|[A-Z]{1,2}\\d{1,3}|[A-Z]-[A-Za-z0-9_.:-]{2,80})';
+const CITATION = new RegExp(`\\[\\s*(${ID}(?:\\s*[,;]\\s*${ID})*)\\s*\\]`, 'g');
+
+const UNCONFIRMED = /\n?\s*Not confirmed:\s*/;
+
+type Source = { id: string; label: string; open?: () => void };
+
+function errText(e: unknown): string {
+  if (e instanceof ApiError) return e.message;
+  return 'The request did not reach the server. Check the connection and try again.';
+}
+const errCode = (e: unknown) => (e instanceof ApiError ? (e.detail?.code as string | undefined) : undefined);
+
+const clock = (iso: string | null | undefined) => (iso ? iso.slice(11, 16) : '');
+
+export function AssistantPanel({ inc, status, onAlarm }: {
+  inc: AnomalyIncidentDetail; status: Enabled; onAlarm: (id: string) => void;
+}) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const open = inc.state === 'open';
+
+  const convQ = useQuery<AssistantConversation>({
+    queryKey: ['assistant-conversation', inc.id],
+    queryFn: () => api.assistantConversation(inc.id),
+    retry: false, staleTime: Infinity,
+  });
+  // What the model is shown, read for the names behind the ids it cites.
+  const summaryQ = useQuery({
+    queryKey: ['assistant-summary', inc.id],
+    queryFn: () => api.assistantSummary(inc.id),
+    retry: false, staleTime: 60_000,
+  });
+
+  const conv = convQ.data;
+  const [draft, setDraft] = useState('');
+  /** The question being answered, shown at once, before the answer exists. */
+  const [asking, setAsking] = useState<string | null>(null);
+  const [since, setSince] = useState(0);
+  /** An answer that was not stored (the model could not be reached). */
+  const [unsaved, setUnsaved] = useState<{ question: string; answer: AssistantAnswer } | null>(null);
+
+  const ask = useMutation({
+    mutationFn: (text: string) => api.assistantAsk(conv!.id, text),
+    onMutate: (text) => { setAsking(text); setSince(Date.now()); setUnsaved(null); },
+    onSuccess: (answer, text) => {
+      if (answer.id == null) setUnsaved({ question: text, answer });
+      void qc.invalidateQueries({ queryKey: ['assistant-conversation', inc.id] });
+    },
+    onSettled: () => setAsking(null),
+  });
+  const restart = useMutation({
+    mutationFn: () => api.assistantConversation(inc.id, true),
+    onSuccess: (fresh) => {
+      qc.setQueryData(['assistant-conversation', inc.id], fresh);
+      setUnsaved(null); ask.reset();
+    },
+  });
+
+  // Seconds waited, ticking while a question is out.
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!asking) return;
+    const t = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [asking]);
+  const waited = asking ? Math.max(0, Math.round((Date.now() - since) / 1000)) : 0;
+
+  // Keep the newest message in view.
+  const end = useRef<HTMLDivElement>(null);
+  const count = (conv?.messages.length ?? 0) + (asking ? 1 : 0) + (unsaved ? 1 : 0);
+  useEffect(() => { end.current?.scrollIntoView({ block: 'nearest' }); }, [count, waited > 0]);
+
+  const sources = useSources(inc, summaryQ.data?.summary, onAlarm, navigate);
+
+  const full = !!conv && (conv.full || conv.closed);
+  const submit = (text: string) => {
+    const q = text.trim();
+    if (!q || !conv || asking || full) return;
+    setDraft('');
+    ask.mutate(q);
+  };
+
+  const suggestions = open
+    ? ['Why was this incident created?', 'What is affected right now?',
+       'What should I do first?', 'Summarise this for shift handover.']
+    : ['Why was this incident created?', 'What was affected?',
+       'What ended it?', 'Summarise this for shift handover.'];
+  const empty = !!conv && conv.messages.length === 0 && !asking && !unsaved;
+
+  return (
+    <aside className="dv-card ip-rail as-panel" aria-label="Assistant">
+      <h3>Assistant
+        {conv && conv.messages.length > 0 && (
+          <button type="button" className="linklike as-restart" disabled={restart.isPending || !!asking}
+                  onClick={() => restart.mutate()}>
+            Start over
+          </button>
+        )}
+      </h3>
+      <p className="as-about">
+        Ask about this incident. Answers come from this incident’s data and name their sources.
+        {' '}Model: <span className="mono">{status.model}</span>.{' '}
+        {status.leaves_site
+          ? `Your questions and this incident’s data are sent to ${status.recipient}.`
+          : 'Nothing is sent outside your network.'}
+      </p>
+
+      {convQ.isLoading && <p className="dv-empty">Opening the conversation…</p>}
+      {convQ.error && <Notice tone="error">{errText(convQ.error)}</Notice>}
+
+      {conv && (
+        <div className="as-thread" role="log" aria-live="polite" aria-label="Conversation">
+          {conv.messages.map((m) => (m.role === 'user'
+            ? <Question key={m.id} text={m.text} at={m.created_at} />
+            : <Answer key={m.id} m={m} sources={sources} open={open} />))}
+          {unsaved && (
+            <>
+              <Question text={unsaved.question} />
+              <div className="as-answer is-unavailable">
+                <p>{unsaved.answer.text}</p>
+                {unsaved.answer.reason && <p className="as-foot">{unsaved.answer.reason}</p>}
+                <button type="button" onClick={() => submit(unsaved.question)}>Try again</button>
+              </div>
+            </>
+          )}
+          {asking && (
+            <>
+              <Question text={asking} />
+              <div className="as-answer is-pending" role="status">
+                <span className="as-working">
+                  {waited < 4 ? 'Reading the incident…' : 'Asking the model…'}
+                </span>
+                <span className="as-foot">
+                  {waited}s{waited >= 8 ? ' · an answer can take up to 20 seconds' : ''}
+                </span>
+              </div>
+            </>
+          )}
+          <div ref={end} />
+        </div>
+      )}
+
+      {empty && (
+        <div className="as-suggest">
+          {suggestions.map((s) => (
+            <button key={s} type="button" onClick={() => submit(s)}>{s}</button>
+          ))}
+        </div>
+      )}
+
+      {ask.error && !asking && (
+        errCode(ask.error) === 'conversation_full'
+          ? null
+          : <Notice tone={ask.error instanceof ApiError && ask.error.status === 429 ? 'warn' : 'error'}
+                    className="notice-compact">{errText(ask.error)}</Notice>
+      )}
+      {(full || errCode(ask.error) === 'conversation_full') && (
+        <Notice tone="info" className="notice-compact"
+                action={<button type="button" disabled={restart.isPending} onClick={() => restart.mutate()}>
+                  Start a new conversation</button>}>
+          This conversation is full.
+        </Notice>
+      )}
+
+      {conv && !full && (
+        <form className="as-ask" onSubmit={(e) => { e.preventDefault(); submit(draft); }}>
+          <textarea value={draft} rows={1} maxLength={2000} disabled={!!asking}
+                    aria-label="Ask about this incident" placeholder="Ask about this incident…"
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(draft); }
+                    }} />
+          <button type="submit" className="primary" disabled={!draft.trim() || !!asking}>
+            {asking ? 'Asking…' : 'Ask'}
+          </button>
+        </form>
+      )}
+      {conv && conv.questions > 0 && !full && (
+        <p className="as-foot as-count">{conv.questions} of {conv.max_questions} questions in this conversation.</p>
+      )}
+    </aside>
+  );
+}
+
+function Question({ text, at }: { text: string; at?: string }) {
+  return (
+    <div className="as-question">
+      <span className="sr-only">You asked: </span>{text}
+      {at && <span className="as-foot"> · {clock(at)}</span>}
+    </div>
+  );
+}
+
+const STATUS_NOTE: Record<string, string> = {
+  rejected: 'The model’s answer cited things it was not given, so it was not shown.',
+  declined: 'The model declined to answer.',
+  too_long: 'The answer was cut off before it finished.',
+  gave_up: 'The model kept looking things up and did not reach an answer.',
+};
+
+function Answer({ m, sources, open }: {
+  m: AssistantMessage; sources: (id: string) => Source; open: boolean;
+}) {
+  const [showSources, setShowSources] = useState(false);
+  const [helpful, setHelpful] = useState<boolean | null>(m.helpful);
+  const vote = useMutation({
+    mutationFn: (v: boolean) => api.assistantFeedback(m.id, v),
+    onMutate: (v) => setHelpful(v),
+    onError: () => setHelpful(m.helpful),
+  });
+  const answered = m.status === 'answered';
+  const [confirmed, unconfirmed] = splitUnconfirmed(m.text);
+  const cited = (m.cited ?? []).map(sources);
+  const lookups = m.lookups.filter((l) => l.ok).length;
+
+  return (
+    <div className={`as-answer${answered ? '' : ' is-refused'}`}>
+      <span className="sr-only">The assistant answered: </span>
+      <Body text={confirmed} sources={sources} />
+      {unconfirmed && (
+        <div className="as-unconfirmed">
+          <span className="as-label">Not confirmed</span>
+          <Body text={unconfirmed} sources={sources} />
+        </div>
+      )}
+      {!answered && m.status && STATUS_NOTE[m.status] && (
+        <p className="as-foot">{STATUS_NOTE[m.status]} Try rewording, or use the tabs below the page.</p>
+      )}
+      {answered && (
+        <div className="as-meta">
+          <span className="as-foot">
+            {clock(m.created_at)}
+            {open && m.data_age_s != null ? ` · readings ${age(m.data_age_s)} old` : ''}
+            {lookups > 0 ? ` · ${lookups} ${lookups === 1 ? 'lookup' : 'lookups'}` : ''}
+          </span>
+          {cited.length > 0 && (
+            <button type="button" className="linklike" aria-expanded={showSources}
+                    onClick={() => setShowSources((v) => !v)}>
+              {cited.length} {cited.length === 1 ? 'source' : 'sources'}
+            </button>
+          )}
+          <span className="as-votes">
+            <button type="button" className={`linklike${helpful === true ? ' is-on' : ''}`}
+                    aria-pressed={helpful === true} onClick={() => vote.mutate(true)}>Helpful</button>
+            <button type="button" className={`linklike${helpful === false ? ' is-on' : ''}`}
+                    aria-pressed={helpful === false} onClick={() => vote.mutate(false)}>Not helpful</button>
+          </span>
+        </div>
+      )}
+      {showSources && (
+        <ul className="as-sources">
+          {cited.map((s) => (
+            <li key={s.id}>
+              <span className="as-id">{s.id}</span>
+              {s.open
+                ? <button type="button" className="linklike" onClick={s.open}>{s.label}</button>
+                : <span>{s.label}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+const age = (s: number) => (s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`);
+
+function splitUnconfirmed(text: string): [string, string | null] {
+  const at = text.search(UNCONFIRMED);
+  if (at < 0) return [text, null];
+  return [text.slice(0, at).trimEnd(), text.slice(at).replace(UNCONFIRMED, '').trim() || null];
+}
+
+/** An answer's text with each citation as a small button: hover names the
+ *  source, and one that can be opened opens. */
+function Body({ text, sources }: { text: string; sources: (id: string) => Source }) {
+  const parts: React.ReactNode[] = [];
+  let last = 0;
+  let n = 0;
+  for (const match of text.matchAll(CITATION)) {
+    const at = match.index ?? 0;
+    if (at > last) parts.push(text.slice(last, at));
+    for (const id of match[1].split(/[,;]/).map((s) => s.trim())) {
+      const s = sources(id);
+      parts.push(
+        <button key={`c${n++}`} type="button" className={`as-src${s.open ? ' is-link' : ''}`}
+                title={s.label} aria-label={`Source ${id}: ${s.label}`}
+                onClick={s.open} disabled={!s.open}>
+          {id}
+        </button>,
+      );
+    }
+    last = at + match[0].length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return <p className="as-text">{parts}</p>;
+}
+
+/** The thing behind each id, by name, and how to open it when it can be.
+ *  Read from what the model was shown, so the two cannot disagree. */
+function useSources(inc: AnomalyIncidentDetail, summary: Record<string, unknown> | undefined,
+                    onAlarm: (id: string) => void, navigate: (to: string) => void) {
+  return useMemo(() => {
+    const named = new Map<string, Source>();
+    const put = (id: unknown, label: string, open?: () => void) => {
+      if (typeof id === 'string' && id) named.set(id, { id, label, open });
+    };
+    const s = (summary ?? {}) as Record<string, any>;
+    put('I', inc.title);
+    put('DATA', 'How current the platform’s data is');
+    if (s.response) put(s.response.id, 'Response guidance for this incident');
+    for (const c of s.cause ?? []) put(c.id, `${c.device}: ${humanise(c.condition)}`);
+    for (const r of s.rooms ?? []) {
+      const room = (inc.evidence.by_room ?? []).find((b) => r.id === `M-${(b.room_id ?? '').slice(0, 8)}`);
+      put(r.id, `${r.room}: ${r.alarms} alarms on ${r.devices} devices`,
+          room?.room_id ? () => navigate(`/?room=${room.room_id}`) : undefined);
+    }
+    for (const g of s.conditions_by_kind ?? []) {
+      put(g.id, `${g.alarms.toLocaleString()} × ${humanise(g.condition)} on ${humanise(g.device_type)}`);
+    }
+    for (const t of s.timeline ?? []) put(t.id, `${clock(t.at)} ${t.what}`);
+    for (const h of s.earlier_incidents_on_this_machine ?? []) {
+      const earlier = (inc.record?.earlier ?? []).find((e) => h.id === `H-${e.id.slice(0, 8)}`);
+      put(h.id, `Earlier incident: ${h.title}`,
+          earlier ? () => navigate(`/incidents/${earlier.id}`) : undefined);
+    }
+    return (id: string): Source => {
+      const known = named.get(id);
+      if (known) return known;
+      if (id.startsWith('A-')) {
+        const a = inc.alarms.find((x) => x.id.startsWith(id.slice(2)));
+        if (a) {
+          return { id, label: `${a.device_name}: ${humanise(a.alarm_type)}`, open: () => onAlarm(a.id) };
+        }
+      }
+      if (id.startsWith('D-')) {
+        const a = inc.alarms.find((x) => x.device_id.startsWith(id.slice(2)));
+        if (a) return { id, label: a.device_name, open: () => navigate(`/devices/${a.device_id}`) };
+      }
+      if (id.startsWith('S-')) return { id, label: `A reading: ${humanise(id.slice(11))}` };
+      return { id, label: 'Something the assistant looked up' };
+    };
+  }, [inc, summary, onAlarm, navigate]);
+}

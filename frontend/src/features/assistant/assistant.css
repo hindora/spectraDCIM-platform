@@ -1,0 +1,82 @@
+/* The assistant, in the incident page's rail. Tokens only; the card, the
+   tabs and the buttons are the page's own. */
+
+.ip-railwrap { position: sticky; top: 76px; min-width: 0; }
+.ip-railwrap > .dv-tabs { margin: 0 0 10px; }
+/* The wrapper holds the place now; the card inside scrolls within what is left. */
+.ip-railwrap .ip-rail { position: static; max-height: calc(100vh / var(--dz, 1) - 148px); }
+@media (max-width: 1400px) {
+  .ip-railwrap { position: static; }
+  .ip-railwrap .ip-rail { max-height: none; }
+}
+
+.as-panel { display: flex; flex-direction: column; gap: 10px; }
+.as-panel h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.as-restart { font-size: 12px; text-transform: none; letter-spacing: 0; }
+.as-about { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-muted); }
+
+.as-thread { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.as-question {
+  align-self: flex-end; max-width: 88%;
+  padding: 7px 10px; border-radius: var(--radius);
+  background: var(--bg-inset); border: 1px solid var(--border);
+  font-size: 13px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.as-answer {
+  padding: 9px 11px; border-radius: var(--radius);
+  border: 1px solid var(--border); border-left: 2px solid var(--accent);
+  font-size: 13px; line-height: 1.55; min-width: 0;
+}
+.as-answer.is-refused, .as-answer.is-unavailable { border-left-color: var(--border-strong); color: var(--text-muted); }
+.as-answer.is-pending { border-left-color: var(--border-strong); display: flex; justify-content: space-between; gap: 10px; }
+.as-answer p { margin: 0 0 6px; }
+.as-answer p:last-child { margin-bottom: 0; }
+.as-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.as-working { color: var(--text-muted); }
+
+/* What the model could not confirm, kept apart from what it could. */
+.as-unconfirmed {
+  margin-top: 8px; padding: 7px 9px; border-radius: 3px;
+  background: var(--bg-inset); border: 1px dashed var(--border-strong);
+}
+.as-label {
+  display: block; margin-bottom: 3px;
+  font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+/* A citation: small, in line, named on hover. One that opens is marked. */
+.as-src {
+  display: inline-block; margin: 0 1px; padding: 0 5px;
+  font: inherit; font-size: 11px; line-height: 17px; font-variant-numeric: tabular-nums;
+  color: var(--text-muted); background: var(--bg-inset);
+  border: 1px solid var(--border); border-radius: 3px; vertical-align: baseline;
+}
+.as-src:disabled { opacity: 1; cursor: help; }
+.as-src.is-link { color: var(--accent); cursor: pointer; }
+.as-src.is-link:hover { border-color: var(--accent); }
+.as-src:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.as-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 8px; }
+.as-foot { font-size: 11.5px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.as-meta .linklike, .as-votes .linklike { font-size: 11.5px; }
+.as-votes { margin-left: auto; display: flex; gap: 10px; }
+.as-votes .is-on { color: var(--text); font-weight: 600; }
+.as-count { margin: 0; text-align: right; }
+
+.as-sources { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--border); display: grid; gap: 4px; }
+.as-sources li { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; font-size: 12px; }
+.as-sources .as-id { color: var(--text-faint); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.as-sources .linklike { text-align: left; }
+
+.as-suggest { display: grid; gap: 6px; }
+.as-suggest button { text-align: left; font-size: 13px; padding: 7px 10px; white-space: normal; height: auto; }
+
+.as-ask { display: flex; gap: 8px; align-items: flex-end; }
+.as-ask textarea {
+  flex: 1; min-width: 0; resize: none; field-sizing: content;
+  min-height: 34px; max-height: 110px; padding: 7px 9px;
+  font: inherit; font-size: 13px; line-height: 1.4; color: var(--text);
+  background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.as-ask textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }

@@ -3201,6 +3201,51 @@ export type LlmStatus =
   | { enabled: true; name: string; kind: string; kind_label: string;
       recipient: string; model: string; leaves_site: boolean };
 
+/** One lookup an answer made: which, whether it answered, and the ids it gave. */
+export interface AssistantLookup { tool: string; ok: boolean; ms: number; ids: string[] }
+/** A question, or an answer, as the page shows it. */
+export interface AssistantMessage {
+  id: number;
+  role: 'user' | 'assistant';
+  text: string;
+  /** An answer's outcome: answered, rejected, declined, too_long, gave_up. */
+  status: string | null;
+  /** The ids the answer cites, every one of which it was given. */
+  cited: string[] | null;
+  data_age_s: number | null;
+  read_at: string | null;
+  helpful: boolean | null;
+  created_at: string;
+  lookups: AssistantLookup[];
+}
+/** One person's conversation about one incident. */
+export interface AssistantConversation {
+  id: string;
+  incident_id: string;
+  model: string;
+  provider: string;
+  leaves_site: boolean;
+  questions: number;
+  max_questions: number;
+  full: boolean;
+  closed: boolean;
+  messages: AssistantMessage[];
+}
+/** The answer to one question. `id` is null when it was not stored: the
+ *  model could not be reached, and `reason` says why. */
+export interface AssistantAnswer {
+  id: number | null;
+  status: string;
+  text: string;
+  reason: string | null;
+  cited: string[];
+  data_age_s: number | null;
+  read_at: string | null;
+  lookups: AssistantLookup[];
+  questions: number;
+  max_questions: number;
+}
+
 export interface SmtpSettings {
   enabled: boolean;
   host: string;
@@ -6134,6 +6179,24 @@ export const api = {
   instance: () => request<Instance>('/instance'),
 
   organisation: () => request<OrganisationSetting>('/settings/organisation'),
+
+  /** Your conversation about an incident, started if there is none.
+   *  `fresh` closes the open one and begins another. No model is called. */
+  assistantConversation: (incidentId: string, fresh = false) =>
+    request<AssistantConversation>('/assistant/conversations', {
+      method: 'POST', body: JSON.stringify({ incident_id: incidentId, fresh }) }),
+  /** Ask one question. Resolves for every outcome the model can have; it
+   *  rejects only when the question was not accepted (limit, full, off). */
+  assistantAsk: (conversationId: string, text: string) =>
+    request<AssistantAnswer>(`/assistant/conversations/${conversationId}/messages`, {
+      method: 'POST', body: JSON.stringify({ text }) }),
+  assistantFeedback: (messageId: number, helpful: boolean) =>
+    request<{ ok: boolean }>(`/assistant/messages/${messageId}/feedback`, {
+      method: 'POST', body: JSON.stringify({ helpful }) }),
+  /** The incident as the model is shown it, for the names behind its ids. */
+  assistantSummary: (incidentId: string) =>
+    request<{ summary: Record<string, unknown>; ids: string[]; bytes: number }>(
+      `/assistant/incidents/${incidentId}/summary`),
 
   llmStatus: () => request<LlmStatus>('/settings/llm/status'),
   llmKinds: () => request<{ kinds: LlmKind[];

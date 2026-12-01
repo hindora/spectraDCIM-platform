@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
-  api, atLeast, type AnomalyIncidentAlarm, type AnomalyIncidentDetail, type Series,
+  api, atLeast, type AnomalyIncidentAlarm, type AnomalyIncidentDetail, type LlmStatus, type Series,
 } from '../../api/client';
 import { StatusChip } from '../../components/StatusChip';
 import { Seg } from '../../components/estate';
@@ -15,6 +15,7 @@ import { TimeChart, type ChartMark } from '../../components/TimeChart';
 import { MaxGlyph, MaxModal } from '../../components/MaxModal';
 import { usePaged } from '../../components/Pagination';
 import { AlarmDetailModal } from '../alarms/AlarmDetail';
+import { AssistantPanel } from '../assistant/AssistantPanel';
 import { CoolingTrace } from '../devices/CoolingTrace';
 import { humanise, relativeTime } from '../../lib/format';
 import '../devices/devices.css';
@@ -261,7 +262,7 @@ export function IncidentPage() {
           <ImpactCard inc={inc} root={root} />
           <EvidenceCard inc={inc} root={root} />
         </div>
-        <Timeline inc={inc} root={root} onAlarm={openAlarm} />
+        <Rail inc={inc} root={root} onAlarm={openAlarm} />
       </div>
 
       <div className="dv-tabs" role="tablist" aria-label="Incident lists">
@@ -984,6 +985,38 @@ function actionOf(e: NonNullable<AnomalyIncidentDetail['record']>['log'][number]
     case 'deescalated': return `Lowered to ${(e.severity ?? '').toLowerCase()}`;
     default: return null;
   }
+}
+
+/** The page's right rail: the timeline, and beside it the assistant when
+ *  one is switched on and the reader may use it (operators and above).
+ *
+ *  A tab in the rail, not a panel over the page: an operator asking a
+ *  question keeps the charts and the cause in view while the answer comes.
+ *  With the assistant off the rail is the timeline alone, exactly as it was. */
+function Rail(props: {
+  inc: AnomalyIncidentDetail; root: AnomalyIncidentAlarm | null; onAlarm: (id: string) => void;
+}) {
+  const status = useQuery({ queryKey: ['llm-status'], queryFn: api.llmStatus,
+                            staleTime: 60_000, retry: false });
+  const [which, setWhich] = useState<'timeline' | 'assistant'>('timeline');
+  const data = status.data;
+  if (!data || data.enabled !== true || !atLeast('operator')) return <Timeline {...props} />;
+  const on = data as Extract<LlmStatus, { enabled: true }>;
+  return (
+    <div className="ip-railwrap">
+      <div className="dv-tabs" role="tablist" aria-label="Timeline or assistant">
+        {(['timeline', 'assistant'] as const).map((k) => (
+          <button key={k} type="button" role="tab" aria-selected={which === k}
+                  onClick={() => setWhich(k)}>
+            {k === 'timeline' ? 'Timeline' : 'Assistant'}
+          </button>
+        ))}
+      </div>
+      {which === 'timeline'
+        ? <Timeline {...props} />
+        : <AssistantPanel inc={props.inc} status={on} onAlarm={props.onAlarm} />}
+    </div>
+  );
 }
 
 function Timeline({ inc, root, onAlarm }: {
