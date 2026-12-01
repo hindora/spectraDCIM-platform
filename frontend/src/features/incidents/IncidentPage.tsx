@@ -1180,7 +1180,7 @@ function Timeline({ inc, root, onAlarm }: {
       if (a.role === 'released' && a.released_at) {
         ev.push({ t: ms(a.released_at), kind: 'released', title: a.device_name,
                   sub: `${humanise(a.alarm_type)} is still open, and is no longer part of this incident`
-                    + (a.released_to ? `: it belongs to ${a.released_to} now` : ''),
+                    + (a.released_to ? `. It is now under “${a.released_to}”` : ''),
                   alarmId: a.id, deviceId: a.device_id });
         continue;
       }
