@@ -108,8 +108,8 @@ TOO_LONG_TEXT = ("That answer ran too long to finish. Ask about one room, one "
                  "device or one kind of alarm at a time.")
 GAVE_UP_TEXT = ("I could not finish looking that up. Ask about one room, one "
                 "device or one kind of alarm at a time.")
-UNAVAILABLE_TEXT = ("The assistant cannot reach its model right now. The rest "
-                    "of the page is unaffected.")
+UNAVAILABLE_TEXT = ("The assistant is unavailable right now. The rest of the "
+                    "page is unaffected.")
 
 Event = Callable[[dict[str, Any]], Awaitable[None]]
 

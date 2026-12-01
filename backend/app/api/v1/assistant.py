@@ -219,7 +219,7 @@ async def ask(
         raise _off()
     if provider.kind != conv["provider_kind"]:
         raise HTTPException(status.HTTP_409_CONFLICT, {
-            "message": "The assistant's model has changed. Start a new conversation.",
+            "message": "The assistant's settings have changed. Start a new conversation.",
             "code": "conversation_full"})
 
     # A count per person per window, and one question at a time.

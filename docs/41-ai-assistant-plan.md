@@ -622,7 +622,7 @@ States:
 | Looking things up | One status line that changes and names the lookup: "Reading the incident…", then "Looking at readings for Server Hall B…" |
 | Writing | Text appears as it arrives. A **Stop** button replaces Send |
 | Answer rejected by the checker | "I could not answer that from this incident's data." with "Try rewording, or open the Alarms tab." |
-| Model unreachable | "The assistant cannot reach its model right now. The rest of the page is unaffected." and **Try again** |
+| Model unreachable | "The assistant is unavailable right now. The rest of the page is unaffected." and **Try again** |
 | Model declined | "The assistant could not answer that question." |
 | Request limit reached | "You have reached the limit for now. It resets at 14:30." |
 | Platform behind | A warning line above the input: "Readings are 6 minutes old. Answers may be out of date." |

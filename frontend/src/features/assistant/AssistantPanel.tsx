@@ -163,7 +163,7 @@ export function AssistantPanel({ inc, onAlarm, onClose }: {
               <Question text={asking} />
               <div className="as-answer is-pending" role="status">
                 <span className="as-working">
-                  {waited < 4 ? 'Reading the incident…' : 'Asking the model…'}
+                  {waited < 4 ? 'Reading the incident…' : 'Working on an answer…'}
                 </span>
                 <span className="as-foot">
                   {waited}s{waited >= 8 ? ' · an answer can take up to 20 seconds' : ''}
@@ -227,10 +227,10 @@ function Question({ text, at }: { text: string; at?: string }) {
 }
 
 const STATUS_NOTE: Record<string, string> = {
-  rejected: 'The model’s answer cited things it was not given, so it was not shown.',
-  declined: 'The model declined to answer.',
+  rejected: 'The answer cited things that are not in this incident, so it was not shown.',
+  declined: 'The assistant declined to answer.',
   too_long: 'The answer was cut off before it finished.',
-  gave_up: 'The model kept looking things up and did not reach an answer.',
+  gave_up: 'The assistant kept looking things up and did not reach an answer.',
 };
 
 function Answer({ m, sources: named, open, incidentId }: {
