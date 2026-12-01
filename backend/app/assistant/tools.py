@@ -61,6 +61,9 @@ class Scope:
     #: The conversation this question belongs to. Proposing an action needs
     #: one - a proposal is a card in a conversation - and a bare lookup has none.
     conversation_id: str | None = None
+    #: Whether an administrator has allowed actions on equipment to be
+    #: proposed. Off, the model is not offered that tool at all.
+    device_actions: bool = False
     #: Proposals made while answering this question, by id.
     proposed: list[str] = field(default_factory=list)
     #: The reader's time zone, as the browser names it. Every time a lookup

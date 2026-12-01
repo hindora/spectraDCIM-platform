@@ -1,11 +1,15 @@
 # 41 — AI assistant: chat on the incident page, with a configurable model
 
 Status: **partly built, as of 2026-12-01.** Built and live: phase 1 (Settings > AI
-providers), phase 2 without streaming or the quality test (summary, lookups,
-checker, conversations, the Assistant tab on the incident page, usage meter),
-and phase 3 (acknowledge, ticket and closing note as confirm cards). Not
-built: streaming, the replay quality test, per-site limits, the narrow-screen
-sheet, phases 4 to 6. Written 2026-11-30 against platform `f4eac44`.
+providers), phase 2 without streaming (summary, lookups, checker,
+conversations, the Assistant tab on the incident page and its narrow-screen
+sheet, usage meter, the replay quality test - built, never run on a real
+model), phase 3 (acknowledge, ticket and closing note as confirm cards), and
+phase 4 (outlet and server-power actions as confirm cards: off until an
+administrator turns them on in Settings, the device page's own preview, the
+device's name typed, five minutes between actions on one device; the switch
+is instance-wide, not per site, because users have no site). Not built:
+streaming, per-site limits, phases 5 and 6. Written 2026-11-30 against platform `f4eac44`.
 
 This plan adds a chat assistant, backed by a language model (LLM), to the
 DCIM. It also adds a Settings module where an administrator configures which

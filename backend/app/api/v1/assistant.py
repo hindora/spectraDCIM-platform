@@ -13,6 +13,7 @@ page's "sources" list.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -23,9 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1 import alarms as alarms_api
 from app.api.v1 import anomalies as anomalies_api
+from app.api.v1 import device_actions as device_actions_api
 from app.api.v1 import integrations as integrations_api
 from app.api.v1.anomalies import get_redis
 from app.assistant import actions, loop, store, tools
+from app.assistant import settings as assistant_settings
 from app.assistant import summary as summ
 from app.core import audit
 from app.core.logging import get_logger
@@ -238,6 +241,7 @@ async def ask(
         scope = _scope(conv["incident_id"], session, principal, redis)
         scope.tz = body.tz
         scope.conversation_id = conversation_id
+        scope.device_actions = await assistant_settings.device_actions_allowed(session)
         history = await store.history(session, conversation_id)
         try:
             reply = await loop.answer(scope, provider, history, question)
@@ -353,6 +357,9 @@ class Confirm(BaseModel):
     #: The closing note as the operator left it after editing. Only read for
     #: a closing-note proposal.
     note: str | None = Field(None, max_length=actions.MAX_NOTE)
+    #: The device's name, typed by the person confirming an equipment action.
+    #: It is checked by the same code that checks it on the device's page.
+    device_name: str | None = Field(None, max_length=200)
 
 
 @router.post("/proposals/{proposal_id}/confirm",
@@ -391,6 +398,26 @@ async def confirm_proposal(
             # A ticket is queued, not created: it is on its way, and the card
             # says so until the alarm shows its number.
             state = "succeeded" if result.get("already") else "requested"
+        elif kind == "device_action":
+            # The switch and the wait are checked again here: a card can sit
+            # for ten minutes, and either may have changed since it was made.
+            if not await assistant_settings.device_actions_allowed(session):
+                raise HTTPException(409, {"message": "actions on equipment through "
+                                                     "the assistant are turned off"})
+            if await actions.recently_acted(session, payload["device_id"],
+                                            datetime.now(UTC)) is not None:
+                raise HTTPException(409, {"message": "an action was run on this device "
+                                                     "in the last few minutes; wait and "
+                                                     "ask again"})
+            result = await device_actions_api.run_action(
+                payload["device_id"],
+                device_actions_api.ActionBody(
+                    action=payload["action"], outlet=payload.get("outlet"),
+                    confirm=body.device_name,
+                    reason=f"Suggested by the assistant; confirmed by {principal.username}"),
+                request, session, principal)
+            # Queued for the collector: the card then follows the command.
+            state = "requested"
         else:
             note = " ".join((body.note if body.note is not None
                              else payload.get("note") or "").split())
@@ -425,3 +452,41 @@ async def dismiss_proposal(
     done = await actions.dismiss(session, proposal_id, principal.username)
     await session.commit()
     return jsonable_encoder({"proposal": actions.public(done or existing)})
+
+
+# ------------------------------------------------------------------ settings
+
+@router.get("/settings", summary="What the assistant is allowed beyond answering")
+async def get_settings_(
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(require_role("operator")),
+) -> dict[str, Any]:
+    return jsonable_encoder(await assistant_settings.load(session))
+
+
+class Allow(BaseModel):
+    model_config = {"extra": "forbid"}
+    device_actions: bool
+
+
+@router.put("/settings", summary="Allow or forbid equipment actions (admin)")
+async def put_settings(
+    body: Allow,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    """Whether the assistant may propose switching an outlet or a server's
+    power. Off on every install. Turning it off takes effect at once: cards
+    already on a page will refuse to run."""
+    before = await assistant_settings.load(session)
+    await assistant_settings.set_device_actions(session, body.device_actions,
+                                                principal.username)
+    ip, agent = audit.client_of(request)
+    await audit.record(session, actor=audit.actor_of(principal),
+                       action="assistant.settings.update", target_type="instance_setting",
+                       target_id="1", ip=ip, user_agent=agent,
+                       before={"device_actions": before["device_actions"]},
+                       after={"device_actions": body.device_actions})
+    await session.commit()
+    return jsonable_encoder(await assistant_settings.load(session))

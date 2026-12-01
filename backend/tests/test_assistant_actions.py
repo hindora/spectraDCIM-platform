@@ -282,3 +282,132 @@ def test_every_proposing_tool_says_it_does_nothing_until_confirmed(name):
     assert "does nothing until they confirm" in tool.description
     assert "Use only when the operator asks" in tool.description
     assert isinstance(client.ToolCall("x", name, {}), client.ToolCall)
+
+
+# ------------------------------------------------- phase 4: equipment actions
+
+def _equipment(monkeypatch, *, last_action_s=None, preview=None):
+    """A scope with equipment actions turned on, and the device page's own
+    preview and action history stood in for."""
+    from app.services import device_actions as svc
+
+    inc = open_incident()
+    name = inc["alarms"][0]["device_name"]
+    asked: list[tuple] = []
+
+    async def fake_preview(session, device_id, action_id, outlet, role):
+        asked.append((device_id, action_id, outlet, role))
+        if preview is not None:
+            raise svc.ActionError(preview, 409)
+        act = svc.ACTIONS[action_id]
+        return {"action": act.id, "label": act.label, "effect": act.effect,
+                "confirm": act.confirm, "confirm_name": name, "allowed": True,
+                "needs_role": act.role, "degraded": [],
+                "dark": [{"id": "x", "name": "SRV-1", "why": "this is its only live cord"}]}
+
+    async def fake_recent(session, device_id, limit=10):
+        if last_action_s is None:
+            return []
+        return [{"created_at": NOW - timedelta(seconds=last_action_s)}]
+
+    monkeypatch.setattr(actions.device_svc, "preview", fake_preview)
+    monkeypatch.setattr(actions.device_action_repo, "recent_actions", fake_recent)
+    s = scope(inc)
+    s.device_actions = True
+    return s, name, asked
+
+
+def test_equipment_actions_are_not_offered_until_an_administrator_turns_them_on():
+    s = scope()
+    assert "propose_device_action" not in actions.available(s)
+    assert "propose_device_action" not in [t["name"] for t in actions.specs(s)]
+    # Naming a tool it was never offered gets the model nowhere.
+    out = propose(s, "propose_device_action", {"device": "x", "action": "force_off"})
+    assert "not turned on" in out["error"] and s.session.proposals == []
+    s.device_actions = True
+    assert [t["risk"] for t in actions.specs(s)][-1] == "equipment"
+    # Outside a conversation nothing is offered, switch or no switch.
+    s.conversation_id = None
+    assert actions.available(s) == {}
+    # Off on every install; and the three record-keeping tools are unchanged.
+    assert tools_scope_default() is False
+    assert "propose_device_action" not in actions.ACTIONS
+
+
+def tools_scope_default():
+    from app.assistant import tools
+
+    return tools.Scope(session=None, incident_id="x", username="u", role="operator").device_actions
+
+
+def test_an_equipment_action_is_a_card_that_says_what_goes_dark(monkeypatch):
+    s, name, asked = _equipment(monkeypatch)
+    out = propose(s, "propose_device_action", {"device": name, "action": "graceful_restart"})
+    assert out["goes_dark"] == ["SRV-1"] and "restart cleanly" in out["what_it_does"]
+    # The preview is the device page's own, asked as the person asking.
+    assert asked[0][1:] == ("graceful_restart", None, "operator")
+    row = s.session.proposals[0]
+    assert row["kind"] == "device_action" and row["alarm_id"] is None
+    assert row["payload"]["action"] == "graceful_restart" and row["payload"]["needs_name"]
+    card = actions.public(row)
+    assert card["button"] == "Restart" and card["device_name"] == name and card["needs_name"]
+    # Asked twice: one card. A different action on the same device: another.
+    again = propose(s, "propose_device_action", {"device": name, "action": "graceful_restart"})
+    assert again["id"] == out["id"] and again["already_waiting"]
+    assert len(s.session.proposals) == 1
+    propose(s, "propose_device_action", {"device": name, "action": "power_on"})
+    assert len(s.session.proposals) == 2
+
+
+def test_an_equipment_action_is_refused_before_a_card_exists(monkeypatch):
+    s, name, _ = _equipment(monkeypatch)
+    # Never a card the reader could not press: these need an administrator.
+    for admin_only in ("force_off", "outlet_off", "power_cycle"):
+        out = propose(s, "propose_device_action",
+                      {"device": name, "action": admin_only, "outlet": 3})
+        assert "needs admin access" in out["error"], admin_only
+    assert "not part of this incident" in propose(
+        s, "propose_device_action", {"device": "SRV-ELSEWHERE", "action": "power_on"})["error"]
+    assert "which outlet" in propose(
+        s, "propose_device_action", {"device": name, "action": "outlet_on"})["error"]
+    assert "error" in propose(
+        s, "propose_device_action", {"device": name, "action": "explode"})
+    assert s.session.proposals == []
+    # What the device page would refuse, the assistant refuses in its words.
+    s2, name2, _ = _equipment(monkeypatch, preview="this device has no BMC to ask")
+    assert propose(s2, "propose_device_action",
+                   {"device": name2, "action": "power_on"})["error"] == (
+        "this device has no BMC to ask")
+
+
+def test_a_device_just_acted_on_is_left_to_settle(monkeypatch):
+    s, name, _ = _equipment(monkeypatch, last_action_s=120)
+    out = propose(s, "propose_device_action", {"device": name, "action": "power_on"})
+    assert "2 min ago" in out["error"] and "Wait 3 min" in out["error"]
+    assert s.session.proposals == []
+    s, name, _ = _equipment(monkeypatch, last_action_s=actions.COOLDOWN_S + 1)
+    assert "error" not in propose(s, "propose_device_action",
+                                  {"device": name, "action": "power_on"})
+
+
+def test_confirming_an_equipment_action_is_the_device_pages_own_request():
+    from app.api.v1 import assistant as api
+
+    src = inspect.getsource(api.confirm_proposal)
+    branch = src[src.index('kind == "device_action"'):]
+    branch = branch[:branch.index("else:")]
+    # The switch and the wait are checked again: a card can sit ten minutes.
+    assert branch.index("device_actions_allowed(") < branch.index("run_action(")
+    assert branch.index("recently_acted(") < branch.index("run_action(")
+    # The device page's own handler, as the person who clicked, with the name
+    # THEY typed - never one the model or the card supplied.
+    assert "device_actions_api.run_action(" in branch and "principal)" in branch
+    assert "confirm=body.device_name" in branch and "device_name" not in branch.replace(
+        "confirm=body.device_name", "")
+    # Queued for a collector, not done: the card says so.
+    assert 'state = "requested"' in branch
+    # Only an administrator moves the switch, and moving it is audited.
+    put = inspect.getsource(api.put_settings)
+    assert 'require_role("admin")' in put and 'action="assistant.settings.update"' in put
+    assert "propose_device_action" in loop.RULES and "Never suggest such an action" in loop.RULES
+    assert "does nothing until they confirm" in actions.DEVICE_ACTION.description

@@ -3209,7 +3209,15 @@ export interface AssistantProposal {
   id: string;
   /** Its citation id, `P-1a2b3c4d`, as an answer writes it. */
   ref: string;
-  kind: 'acknowledge' | 'create_ticket' | 'closing_note';
+  kind: 'acknowledge' | 'create_ticket' | 'closing_note' | 'device_action';
+  /** An equipment action: the device, the action, and whether the person
+   *  confirming must type the device's name. */
+  device_id: string | null;
+  device_name: string | null;
+  action: string | null;
+  outlet: number | null;
+  needs_name: boolean;
+  effect: string | null;
   /** What it will do, in words, written when it was proposed. */
   label: string;
   /** The words on its confirm button. */
@@ -3225,6 +3233,13 @@ export interface AssistantProposal {
   created_at: string;
   expires_at: string;
   decided_at: string | null;
+}
+/** What an administrator allows the assistant beyond answering. */
+export interface AssistantSettings {
+  /** Whether it may propose switching an outlet or a server's power. */
+  device_actions: boolean;
+  device_actions_by: string | null;
+  device_actions_at: string | null;
 }
 /** A question, or an answer, as the page shows it. */
 export interface AssistantMessage {
@@ -6241,10 +6256,14 @@ export const api = {
   /** Carry out a proposed action as yourself. Resolves even when the action
    *  was refused: the proposal comes back `failed` with the reason. `acted`
    *  is false when it had already been decided or had run out of time. */
-  assistantConfirm: (proposalId: string, note?: string) =>
+  assistantConfirm: (proposalId: string, body: { note?: string; device_name?: string } = {}) =>
     request<{ proposal: AssistantProposal; acted: boolean }>(
       `/assistant/proposals/${proposalId}/confirm`, {
-        method: 'POST', body: JSON.stringify(note === undefined ? {} : { note }) }),
+        method: 'POST', body: JSON.stringify(body) }),
+  assistantSettings: () => request<AssistantSettings>('/assistant/settings'),
+  setAssistantSettings: (device_actions: boolean) =>
+    request<AssistantSettings>('/assistant/settings', {
+      method: 'PUT', body: JSON.stringify({ device_actions }) }),
   assistantDismiss: (proposalId: string) =>
     request<{ proposal: AssistantProposal }>(
       `/assistant/proposals/${proposalId}/dismiss`, { method: 'POST' }),

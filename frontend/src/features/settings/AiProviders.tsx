@@ -426,6 +426,7 @@ export function AiProviders() {
           </div>
         </fieldset>
       )}
+      {isAdmin && <EquipmentActions />}
       {isAdmin && <Usage />}
     </div>
   );
@@ -437,6 +438,39 @@ const num = (n: number | null | undefined) => (n == null ? '—' : Number(n).toL
 /** What the assistant has used and how long its model took: by day, and the
  *  latest answers one by one. It shows who asked and never what - a
  *  conversation is its owner's, and this is a meter. */
+/** Whether the assistant may propose actions on equipment. Off until an
+ *  administrator turns it on; a proposal is still only a card that a person
+ *  confirms with the device's name typed. */
+function EquipmentActions() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['assistant-settings'], queryFn: api.assistantSettings });
+  const save = useMutation({
+    mutationFn: (on: boolean) => api.setAssistantSettings(on),
+    onSuccess: (d) => qc.setQueryData(['assistant-settings'], d),
+  });
+  if (q.error) return <Notice tone="error">Could not load the assistant's settings: {errText(q.error)}</Notice>;
+  if (!q.data) return null;
+  const on = q.data.device_actions;
+  return (
+    <fieldset className="proto">
+      <legend>Actions on equipment</legend>
+      <label className="check" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        <input type="checkbox" checked={on} disabled={save.isPending}
+               onChange={(e) => save.mutate(e.target.checked)} />
+        {' '}Let the assistant suggest switching a PDU outlet or a server's power
+      </label>
+      <p className="muted">
+        {on
+          ? 'On. When an operator asks for it, the assistant shows a card that says what would go dark. Nothing runs until that person types the device\'s name and confirms, with their own access.'
+          : 'Off. The assistant answers, and can suggest acknowledging, a ticket or a closing note. It cannot suggest anything that switches equipment.'}
+        {q.data.device_actions_by && q.data.device_actions_at
+          ? ` Last changed by ${q.data.device_actions_by}, ${relativeTime(q.data.device_actions_at)}.` : ''}
+      </p>
+      {save.error && <Notice tone="error">Could not save: {errText(save.error)}</Notice>}
+    </fieldset>
+  );
+}
+
 function Usage() {
   const q = useQuery({ queryKey: ['assistant-usage'], queryFn: () => api.assistantUsage(7),
                        refetchInterval: 60_000 });

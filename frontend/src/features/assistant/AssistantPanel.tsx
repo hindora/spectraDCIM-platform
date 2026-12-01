@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ApiError, api, atLeast, type AnomalyIncidentDetail, type AssistantAnswer,
   type AssistantConversation, type AssistantMessage, type AssistantProposal, type LlmStatus,
@@ -319,7 +319,9 @@ function outcome(card: AssistantProposal): string {
         : card.kind === 'create_ticket' ? (key ? `Ticket ${key} is already open for this alarm.` : 'Ticket created.')
           : 'Closing note saved.';
     case 'requested':
-      return 'Ticket requested. Its number appears on the alarm once the ticket exists.';
+      return card.kind === 'device_action'
+        ? 'Sent to the collector that owns this device.'
+        : 'Ticket requested. Its number appears on the alarm once the ticket exists.';
     case 'failed': return `Not done. ${card.detail ?? 'It was refused.'}`;
     case 'dismissed': return 'Dismissed.';
     case 'expired': return 'This suggestion expired. Ask again if you still want it.';
@@ -356,8 +358,32 @@ function ProposalCard({ card: given, incidentId }: { card: AssistantProposal; in
     void qc.invalidateQueries({ queryKey: ['alarm'] });
     void qc.invalidateQueries({ queryKey: ['alarm-ticket'] });
   };
+  // An equipment action: what it takes down is asked of the platform now,
+  // not remembered from when the card was made; and the reader types the
+  // device's name, exactly as on the device's own page.
+  const equipment = card.kind === 'device_action' && !!card.device_id && !!card.action;
+  const [typed, setTyped] = useState('');
+  const preview = useQuery({
+    queryKey: ['assistant-action-preview', card.id],
+    queryFn: () => api.previewAction(card.device_id!, { action: card.action!, outlet: card.outlet }),
+    enabled: equipment && waiting, staleTime: 30_000, retry: false,
+  });
+  const commandId = typeof card.result?.command_id === 'string' ? card.result.command_id : null;
+  const command = useQuery({
+    queryKey: ['assistant-action-status', card.id],
+    queryFn: () => api.actionStatus(card.device_id!, commandId!),
+    enabled: equipment && card.state === 'requested' && !!commandId,
+    refetchInterval: (q) => {
+      const s = q.state.data?.state;
+      return s === undefined || s === 'pending' || s === 'delivered' ? 2000 : false;
+    },
+  });
+  const nameOk = !equipment || !card.needs_name
+    || typed.trim() === (preview.data?.confirm_name ?? card.device_name ?? '');
   const confirm = useMutation({
-    mutationFn: () => api.assistantConfirm(card.id, card.kind === 'closing_note' ? note : undefined),
+    mutationFn: () => api.assistantConfirm(card.id,
+      card.kind === 'closing_note' ? { note }
+        : equipment ? { device_name: typed.trim() || undefined } : {}),
     onSuccess: (r) => settle(r.proposal),
   });
   const dismiss = useMutation({
@@ -377,9 +403,52 @@ function ProposalCard({ card: given, incidentId }: { card: AssistantProposal; in
         <textarea className="as-card-note" value={note} rows={4} maxLength={2000} disabled={busy}
                   aria-label="Closing note" onChange={(e) => setNote(e.target.value)} />
       ) : (card.note && <p className="as-card-quote">{card.note}</p>))}
+      {equipment && state === 'proposed' && (
+        <div className="as-card-impact">
+          {card.effect && <p>{card.effect}</p>}
+          {preview.isPending && <p className="muted">Checking what this takes down…</p>}
+          {preview.error && (
+            <p className="as-card-outcome is-error" role="alert">
+              Could not check what this takes down: {errText(preview.error)}
+            </p>
+          )}
+          {preview.data && (
+            <>
+              {preview.data.dark.length > 0 && (
+                <p><b>Goes dark:</b> {preview.data.dark.map((d) => `${d.name} (${d.why})`).join('; ')}</p>
+              )}
+              {preview.data.degraded.length > 0 && (
+                <p><b>Loses redundancy:</b> {preview.data.degraded.map((d) => `${d.name} (${d.why})`).join('; ')}</p>
+              )}
+              {preview.data.note && <p>{preview.data.note}</p>}
+              {!preview.data.allowed && (
+                <p className="as-card-outcome is-error">This needs {preview.data.needs_role} access.</p>
+              )}
+            </>
+          )}
+          {card.needs_name && (
+            <label className="as-card-name">
+              Type <b>{preview.data?.confirm_name ?? card.device_name}</b> to confirm
+              <input type="text" value={typed} disabled={busy} autoComplete="off" spellCheck={false}
+                     onChange={(e) => setTyped(e.target.value)} />
+            </label>
+          )}
+        </div>
+      )}
+      {equipment && card.state === 'requested' && (
+        <p className="as-card-outcome" role="status">
+          {command.data?.state === 'succeeded' ? `Done. ${command.data.detail ?? ''}`
+            : command.data?.state === 'failed' ? `The device refused it. ${command.data.detail ?? ''}`
+              : command.data?.state === 'expired' || command.data?.state === 'cancelled'
+                ? 'It did not reach the device in time.'
+                : 'Waiting for the device…'}
+          {' '}<Link to={`/devices/${card.device_id}`}>Open the device</Link>
+        </p>
+      )}
       {state === 'proposed' ? (
         <div className="as-card-row">
-          <button type="button" className="primary" disabled={busy || (card.kind === 'closing_note' && note.trim().length < 3)}
+          <button type="button" className="primary" disabled={busy || (card.kind === 'closing_note' && note.trim().length < 3)
+                    || !nameOk || (equipment && (!preview.data || !preview.data.allowed))}
                   onClick={() => confirm.mutate()}>
             {confirm.isPending ? 'Working…' : card.button}
           </button>
@@ -388,7 +457,7 @@ function ProposalCard({ card: given, incidentId }: { card: AssistantProposal; in
             expires in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
           </span>
         </div>
-      ) : (
+      ) : !(equipment && card.state === 'requested') && (
         <p className="as-card-outcome" role="status">{outcome(shownCard)}</p>
       )}
       {(confirm.error || dismiss.error) && (

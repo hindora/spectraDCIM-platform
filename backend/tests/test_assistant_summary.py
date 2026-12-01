@@ -253,7 +253,7 @@ def test_nothing_here_writes_and_nothing_selects_a_secret_or_an_address():
     for route in api.router.routes:
         src = inspect.getsource(route.endpoint)
         # Operators and above; the usage meter is an administrator's.
-        need = "admin" if route.endpoint is api.usage else "operator"
+        need = "admin" if route.endpoint in (api.usage, api.put_settings) else "operator"
         assert f'require_role("{need}")' in src, route.path
     assert "uuid.UUID(incident_id)" in inspect.getsource(api._scope)
 

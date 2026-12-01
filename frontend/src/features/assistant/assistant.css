@@ -116,3 +116,14 @@
 }
 .as-sheet-close { align-self: flex-end; }
 .as-sheet .ip-rail { position: static; max-height: none; overflow: visible; }
+
+/* An action on equipment: what it takes down, and the device's name typed. */
+.as-card-impact { margin: 0 0 8px; color: var(--text-muted); }
+.as-card-impact p { margin: 0 0 4px; overflow-wrap: anywhere; }
+.as-card-impact b { color: var(--text); font-weight: 600; }
+.as-card-name { display: block; margin-top: 8px; color: var(--text-muted); }
+.as-card-name input {
+  display: block; width: 100%; height: 28px; margin-top: 4px; padding: 0 9px;
+  font: inherit; font-size: 13px; color: var(--text);
+  background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius);
+}
