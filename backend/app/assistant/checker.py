@@ -28,6 +28,13 @@ ID = re.compile(rf"^{_ID}$")
 #: A citation: one or more ids in square brackets, separated by commas.
 _CITATION = re.compile(rf"\[\s*({_ID}(?:\s*[,;]\s*{_ID})*)\s*\]")
 
+#: A bracketed word that is not an id: `[rooms]`, `[incident]`, `[data]`.
+#: The first real model cited the summary's SECTIONS this way for half its
+#: claims (2026-12-01), and because a section name is not shaped like an id
+#: those claims went unchecked. It is a citation of something that is not a
+#: source, so it is treated as one that was never given.
+_NOT_AN_ID = re.compile(r"\[\s*([a-z][a-z0-9_]{2,40})\s*\]")
+
 #: An answer this short may go uncited: "I can only answer about this
 #: incident." states no fact about it. Anything longer is making claims.
 UNCITED_MAX_CHARS = 280
@@ -78,6 +85,12 @@ def check(text: str, known: set[str]) -> Verdict:
     if unknown:
         return Verdict(False, cited, unknown,
                        f"it cites {', '.join(unknown[:6])}, which it was never given")
+    names = list(dict.fromkeys(_NOT_AN_ID.findall(text or "")))
+    if names:
+        shown = ", ".join(f"[{n}]" for n in names[:6])
+        return Verdict(False, cited, names,
+                       f"it cites {shown}, which are names of sections, not ids. An id "
+                       'is the value of an "id" field, such as [I], [C1], [G3] or [DATA]')
     if not cited and len((text or "").strip()) > UNCITED_MAX_CHARS:
         return Verdict(False, cited, [], "it states facts without citing a source")
     if not (text or "").strip():

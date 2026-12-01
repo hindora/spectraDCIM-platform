@@ -409,11 +409,18 @@ def _openai_tool(p: Provider, t: dict[str, Any]) -> dict[str, Any]:
 
 async def _openai_chat(p: Provider, system: str, messages: list[dict[str, Any]],
                        tools: list[dict[str, Any]]) -> Turn:
-    data = await _call(p, "POST", "/chat/completions", {
+    request: dict[str, Any] = {
         "model": p.model,
         "messages": [{"role": "system", "content": system}, *messages],
         "tools": [_openai_tool(p, t) for t in tools],
-    })
+    }
+    if p.kind == "gemini":
+        # Gemini thinks before every reply and it cannot be turned off; left
+        # at its default it took ten seconds to say it only answers about
+        # this incident (2026-12-01). The answers here are read off data in
+        # front of it, not reasoned out.
+        request["reasoning_effort"] = "low"
+    data = await _call(p, "POST", "/chat/completions", request)
     try:
         choice = data["choices"][0]
         message = choice["message"]

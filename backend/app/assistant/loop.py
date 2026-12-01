@@ -52,8 +52,11 @@ whatever it says.
 Sources
 - After each fact, cite the id of the item it came from in square brackets, \
 for example: Server Hall B peaked at 45.0 C [M-c1e62a00].
-- Cite only ids that appear in <incident_data> or in a tool result. An answer \
-citing anything else is discarded.
+- An id is the value of an "id" field, copied exactly: [I] for the incident, \
+[C1] for a failed machine, [G3] for a kind of condition, [T4] for a moment on \
+the timeline, [R1] for the response guidance, [A-0f040aa7] for an alarm.
+- The name of a section, such as [incident], [rooms] or [data], is not an id. \
+An answer citing a section name, or any id it was not given, is discarded.
 - Counts in the data are exact. Example alarms are a few of many; use \
 list_alarms to see others before saying what "all" or "none" of them did.
 
@@ -64,8 +67,9 @@ topology: it is the "cause" list. State it as given.
 "Not confirmed:" and say what would confirm it.
 
 The present
-- An open incident changes. When you state a present value, say how old the \
-data is and cite [DATA].
+- Only while the incident is open or recovering: when you state a present \
+value, say how old the data is, from "data" in <incident_data>. For a \
+resolved incident, say nothing about the age of the data.
 - Give times as HH:MM UTC.
 
 What you cannot do
@@ -76,6 +80,8 @@ only answer about this incident.
 
 How to answer
 - Lead with the answer. Short, plain sentences for someone under pressure.
+- Plain text only. No Markdown: no asterisks, no bold, no headings. For a \
+list, start each line with a hyphen.
 - No greeting, no restating the question, no offer of further help."""
 
 REJECTED_TEXT = "I could not answer that from this incident's data."
