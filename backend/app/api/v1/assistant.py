@@ -239,6 +239,10 @@ async def ask(
         except tools.NotInScopeError:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "incident not found") from None
         message_id = None
+        log.info("assistant answered", status=reply.status, model=provider.model,
+                 requests=reply.requests, model_ms=reply.model_ms, total_ms=reply.total_ms,
+                 tokens_in=reply.tokens_in, tokens_out=reply.tokens_out,
+                 lookups=len(reply.lookups))
         if reply.status == "unavailable":
             # Not stored, so it is logged: the second real question ever
             # asked came back "cannot reach its model" and nothing anywhere
@@ -261,6 +265,9 @@ async def ask(
         "cited": reply.cited, "data_age_s": reply.data_age_s, "read_at": reply.read_at,
         "lookups": [{"tool": lk.tool, "ok": lk.ok, "ms": lk.ms, "ids": lk.ids}
                     for lk in reply.lookups],
+        "requests": reply.requests, "model_ms": reply.model_ms,
+        "total_ms": reply.total_ms,
+        "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out,
         "questions": conv["questions"] + (0 if message_id is None else 1),
         "max_questions": store.MAX_QUESTIONS,
     })
@@ -284,3 +291,15 @@ async def feedback(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "answer not found")
     await session.commit()
     return {"ok": True}
+
+
+@router.get("/usage", summary="What the assistant has used and how long it took (admin)")
+async def usage(
+    days: int = 7,
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    """By day and answer by answer: requests, tokens, and the time the model
+    took. Who asked is shown; what was asked is not - a conversation is its
+    owner's, and this is a meter, not a transcript."""
+    return jsonable_encoder(await store.usage(session, days=max(1, min(days, 90))))

@@ -414,3 +414,41 @@ def test_an_answered_question_is_written_in_order_with_types_the_database_takes(
     assert lookups[0]["tool"] == "list_alarms" and "A-00000000" in json.loads(lookups[0]["ids"])
     assert any("questions = questions + 1" in sql for sql, _ in session.writes)
     assert store._when("not a time") is None and store._when(None) is None
+
+
+def test_an_answer_says_where_its_time_went(monkeypatch):
+    """Ten to twenty seconds an answer, and nothing said whose seconds."""
+    async def slow_chat(provider, system, messages, specs):
+        await asyncio.sleep(0.05)
+        if not any(m.get("role") == "tool" for m in messages):
+            return turn(calls=[("get_data_age", {})])
+        return turn("Fresh [DATA].")
+
+    monkeypatch.setattr(loop.llm, "chat", slow_chat)
+    reply = asyncio.run(loop.answer(scope_for(incident(20)), LOCAL, [], "How fresh?"))
+    assert reply.status == "answered" and reply.requests == 2
+    assert 90 <= reply.model_ms <= reply.total_ms < 5_000
+
+    # A model that cannot be reached still says how long it kept us waiting.
+    async def dead(*_):
+        await asyncio.sleep(0.03)
+        raise client.ProviderUnavailableError("No answer within 60 seconds.")
+
+    monkeypatch.setattr(loop.llm, "chat", dead)
+    reply = asyncio.run(loop.answer(scope_for(incident(20)), LOCAL, [], "q"))
+    assert reply.status == "unavailable" and reply.requests == 1 and reply.model_ms >= 25
+
+    session = _Session()
+    monkeypatch.setattr(loop.llm, "chat", slow_chat)
+    reply = asyncio.run(loop.answer(scope_for(incident(20)), LOCAL, [], "How fresh?"))
+    asyncio.run(store.append(session, "c0000000-0000-4000-8000-000000000000", "q", reply))
+    written = [p for sql, p in session.writes if "INSERT INTO ai_message" in sql]
+    assert written[-1]["requests"] == 2 and written[-1]["model_ms"] >= 90
+    assert all(w["model_ms"] is None for w in written[:-1])
+
+    # The meter is for admins, and shows who asked - never what was asked.
+    from app.api.v1 import assistant as api
+
+    assert 'require_role("admin")' in inspect.getsource(api.usage)
+    meter = inspect.getsource(store.usage)
+    assert "m.text" not in meter and "content" not in meter and "c.username" in meter

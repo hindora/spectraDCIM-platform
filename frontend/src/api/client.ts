@@ -3217,6 +3217,26 @@ export interface AssistantMessage {
   helpful: boolean | null;
   created_at: string;
   lookups: AssistantLookup[];
+  /** Where the time went, on an answer: requests made of the model, how
+   *  long it took to answer them, and the whole question end to end. */
+  requests: number | null;
+  model_ms: number | null;
+  total_ms: number | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+}
+/** What the assistant has used, for an administrator. Who asked, never what. */
+export interface AssistantUsage {
+  days: number;
+  by_day: { day: string; answers: number; answered: number; rejected: number; other: number;
+            tokens_in: number | null; tokens_out: number | null; requests: number | null;
+            median_model_ms: number | null; slowest_model_ms: number | null;
+            helpful: number; not_helpful: number }[];
+  latest: { id: number; created_at: string; username: string; model: string;
+            provider_name: string; status: string; requests: number | null;
+            model_ms: number | null; total_ms: number | null;
+            tokens_in: number | null; tokens_out: number | null;
+            lookups: number; helpful: boolean | null }[];
 }
 /** One person's conversation about one incident. */
 export interface AssistantConversation {
@@ -6201,6 +6221,8 @@ export const api = {
     request<{ summary: Record<string, unknown>; ids: string[]; bytes: number }>(
       `/assistant/incidents/${incidentId}/summary?tz=${
         encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`),
+
+  assistantUsage: (days = 7) => request<AssistantUsage>(`/assistant/usage?days=${days}`),
 
   llmStatus: () => request<LlmStatus>('/settings/llm/status'),
   llmKinds: () => request<{ kinds: LlmKind[];

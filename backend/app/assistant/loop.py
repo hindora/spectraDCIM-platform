@@ -120,6 +120,12 @@ class Reply:
     read_at: str | None = None
     tokens_in: int = 0
     tokens_out: int = 0
+    #: Where the time went: requests made of the model, the time it took to
+    #: answer them, and the whole question from first to last. An answer that
+    #: takes twenty seconds has to be able to say whose twenty seconds.
+    requests: int = 0
+    model_ms: int = 0
+    total_ms: int = 0
     #: Why it was unavailable or rejected, for the record. Not shown as is.
     detail: str = ""
 
@@ -155,6 +161,17 @@ async def answer(scope: tools.Scope, provider: Provider, history: list[dict[str,
                  question: str, on_event: Event | None = None) -> Reply:
     """Answer one question. Never raises for anything the model or its
     provider does: every outcome is a Reply an operator can be shown."""
+    started = time.monotonic()
+    timing = {"requests": 0, "model_ms": 0}
+    reply = await _answer(scope, provider, history, question, on_event, timing)
+    reply.requests, reply.model_ms = timing["requests"], timing["model_ms"]
+    reply.total_ms = int((time.monotonic() - started) * 1000)
+    return reply
+
+
+async def _answer(scope: tools.Scope, provider: Provider, history: list[dict[str, Any]],
+                  question: str, on_event: Event | None,
+                  timing: dict[str, int]) -> Reply:
 
     async def emit(kind: str, **data: Any) -> None:
         if on_event is not None:
@@ -176,14 +193,18 @@ async def answer(scope: tools.Scope, provider: Provider, history: list[dict[str,
     lookups = 0
 
     for _ in range(MAX_ROUNDS):
+        asked = time.monotonic()
+        timing["requests"] += 1
         try:
             turn = await llm.chat(provider, system, [*history, *added], specs)
         except llm.ProviderUnavailableError as exc:
+            timing["model_ms"] += int((time.monotonic() - asked) * 1000)
             # The question is not kept: a conversation must not hold a user
             # turn with no answer after it, which the next request would
             # then be sent with.
             return Reply("unavailable", UNAVAILABLE_TEXT, detail=str(exc),
                          data_age_s=reply.data_age_s, read_at=reply.read_at)
+        timing["model_ms"] += int((time.monotonic() - asked) * 1000)
         reply.tokens_in += turn.tokens_in or 0
         reply.tokens_out += turn.tokens_out or 0
         added.append(turn.assistant)

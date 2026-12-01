@@ -426,7 +426,96 @@ export function AiProviders() {
           </div>
         </fieldset>
       )}
+      {isAdmin && <Usage />}
     </div>
+  );
+}
+
+const secs = (ms: number | null | undefined) => (ms == null ? '—' : `${(ms / 1000).toFixed(1)} s`);
+const num = (n: number | null | undefined) => (n == null ? '—' : Number(n).toLocaleString());
+
+/** What the assistant has used and how long its model took: by day, and the
+ *  latest answers one by one. It shows who asked and never what - a
+ *  conversation is its owner's, and this is a meter. */
+function Usage() {
+  const q = useQuery({ queryKey: ['assistant-usage'], queryFn: () => api.assistantUsage(7),
+                       refetchInterval: 60_000 });
+  const data = q.data;
+  if (q.error) return <Notice tone="error">Could not load the usage: {errText(q.error)}</Notice>;
+  if (!data) return null;
+  return (
+    <fieldset className="proto">
+      <legend>Usage, last {data.days} days</legend>
+      {data.by_day.length === 0 ? (
+        <p className="muted">No question has been answered yet.</p>
+      ) : (
+        <>
+          <div className="table-frame">
+            <table>
+              <thead>
+                <tr>
+                  <th>Day</th><th className="num">Answers</th><th className="num">Not shown</th>
+                  <th className="num">Requests</th><th className="num">Tokens in</th>
+                  <th className="num">Tokens out</th><th className="num">Model, typical</th>
+                  <th className="num">Model, slowest</th><th className="num">Helpful</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.by_day.map((d) => (
+                  <tr key={d.day}>
+                    <td>{new Date(d.day).toLocaleDateString([], { month: 'short', day: 'numeric' })}</td>
+                    <td className="num">{num(d.answers)}</td>
+                    <td className="num" title="Rejected by the source check, declined, cut off or unfinished">
+                      {num(d.rejected + d.other)}
+                    </td>
+                    <td className="num">{num(d.requests)}</td>
+                    <td className="num">{num(d.tokens_in)}</td>
+                    <td className="num">{num(d.tokens_out)}</td>
+                    <td className="num">{secs(d.median_model_ms)}</td>
+                    <td className="num">{secs(d.slowest_model_ms)}</td>
+                    <td className="num">{d.helpful} / {d.helpful + d.not_helpful}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="muted" style={{ margin: '10px 0 6px' }}>The latest answers:</p>
+          <div className="table-frame">
+            <table>
+              <thead>
+                <tr>
+                  <th>When</th><th>Who</th><th>Model</th><th>Outcome</th>
+                  <th className="num">Requests</th><th className="num">Lookups</th>
+                  <th className="num">Model time</th><th className="num">Whole answer</th>
+                  <th className="num">Tokens</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.latest.map((a) => (
+                  <tr key={a.id}>
+                    <td className="muted">{relativeTime(a.created_at)}</td>
+                    <td>{a.username}</td>
+                    <td className="mono">{a.model}</td>
+                    <td className={a.status === 'answered' ? undefined : 'warn'}>
+                      {a.status === 'answered' ? 'Answered' : a.status.replace('_', ' ')}
+                    </td>
+                    <td className="num">{num(a.requests)}</td>
+                    <td className="num">{a.lookups}</td>
+                    <td className="num">{secs(a.model_ms)}</td>
+                    <td className="num">{secs(a.total_ms)}</td>
+                    <td className="num">{a.tokens_in == null ? '—' : num(a.tokens_in + (a.tokens_out ?? 0))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="muted" style={{ marginTop: 8 }}>
+            Model time is how long the provider took to answer; the rest of an answer’s time is this
+            system reading the incident. A question whose model could not be reached is not counted here.
+          </p>
+        </>
+      )}
+    </fieldset>
   );
 }
 

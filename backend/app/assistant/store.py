@@ -79,7 +79,8 @@ async def shown(session: AsyncSession, conversation_id: str) -> list[dict[str, A
     """What the page shows: the questions and the answers, oldest first."""
     rows = (await session.execute(text("""
         SELECT m.id, m.role, m.text, m.status, m.cited, m.data_age_s, m.read_at,
-               m.helpful, m.created_at,
+               m.helpful, m.created_at, m.tokens_in, m.tokens_out,
+               m.requests, m.model_ms, m.total_ms,
                COALESCE((SELECT jsonb_agg(jsonb_build_object(
                              'tool', t.tool, 'ok', t.ok, 'ms', t.ms, 'ids', t.ids)
                              ORDER BY t.id)
@@ -125,14 +126,18 @@ async def append(session: AsyncSession, conversation_id: str, question: str,
             "read_at": _when(reply.read_at) if is_answer else None,
             "tin": reply.tokens_in if is_answer else None,
             "tout": reply.tokens_out if is_answer else None,
+            "requests": reply.requests if is_answer else None,
+            "model_ms": reply.model_ms if is_answer else None,
+            "total_ms": reply.total_ms if is_answer else None,
             "detail": (reply.detail or None) if is_answer else None,
         }
         mid = (await session.execute(text("""
             INSERT INTO ai_message (conversation_id, role, content, text, status, cited,
-                                    data_age_s, read_at, tokens_in, tokens_out, detail)
+                                    data_age_s, read_at, tokens_in, tokens_out, detail,
+                                    requests, model_ms, total_ms)
             VALUES (CAST(:conv AS uuid), :role, CAST(:content AS jsonb), :text, :status,
                     CAST(:cited AS jsonb), :age, :read_at,
-                    :tin, :tout, :detail)
+                    :tin, :tout, :detail, :requests, :model_ms, :total_ms)
             RETURNING id
         """), params)).scalar_one()
         if is_answer:
@@ -164,3 +169,41 @@ async def set_feedback(session: AsyncSession, message_id: int, username: str,
     """), {"id": message_id, "user": username, "helpful": helpful,
            "reason": reason})).first()
     return row is not None
+
+
+async def usage(session: AsyncSession, *, days: int = 7) -> dict[str, Any]:
+    """What the assistant has cost and how long it has taken, for an
+    administrator: by day, and the latest answers one by one.
+
+    Only answers that were stored are here. A question whose model could not
+    be reached keeps nothing (it is in the log), so a day of failures reads
+    as a quiet day - the totals say how many answers, not how many attempts.
+    """
+    by_day = (await session.execute(text("""
+        SELECT date_trunc('day', m.created_at) AS day,
+               count(*) AS answers,
+               count(*) FILTER (WHERE m.status = 'answered') AS answered,
+               count(*) FILTER (WHERE m.status = 'rejected') AS rejected,
+               count(*) FILTER (WHERE m.status NOT IN ('answered', 'rejected')) AS other,
+               sum(m.tokens_in) AS tokens_in, sum(m.tokens_out) AS tokens_out,
+               sum(m.requests) AS requests,
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY m.model_ms) AS median_model_ms,
+               max(m.model_ms) AS slowest_model_ms,
+               count(*) FILTER (WHERE m.helpful) AS helpful,
+               count(*) FILTER (WHERE m.helpful = false) AS not_helpful
+          FROM ai_message m
+         WHERE m.status IS NOT NULL
+           AND m.created_at > now() - make_interval(days => :days)
+         GROUP BY 1 ORDER BY 1 DESC
+    """), {"days": days})).mappings().all()
+    latest = (await session.execute(text("""
+        SELECT m.id, m.created_at, c.username, c.model, c.provider_name, m.status,
+               m.requests, m.model_ms, m.total_ms, m.tokens_in, m.tokens_out,
+               (SELECT count(*) FROM ai_tool_call t WHERE t.message_id = m.id) AS lookups,
+               m.helpful
+          FROM ai_message m JOIN ai_conversation c ON c.id = m.conversation_id
+         WHERE m.status IS NOT NULL
+         ORDER BY m.id DESC LIMIT 25
+    """))).mappings().all()
+    return {"days": days, "by_day": [dict(r) for r in by_day],
+            "latest": [dict(r) for r in latest]}
