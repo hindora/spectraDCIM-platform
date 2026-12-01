@@ -105,6 +105,8 @@ export function AiProviders() {
     mutationFn: () => (editing === 'new'
       ? api.createLlmProvider(body()) : api.updateLlmProvider(editing!, body())),
     onSuccess: (saved) => {
+      // A save that took the provider out of use switched the assistant off.
+      if (saved.taken_out_of_use) qc.setQueryData(['llm-status'], { enabled: false });
       refresh();
       setEditing(null);
       setNote(saved.taken_out_of_use
@@ -130,13 +132,25 @@ export function AiProviders() {
   const activate = useMutation({
     mutationFn: (id: string) => api.activateLlmProvider(id),
     onSuccess: (p) => {
+      // The banner changes with the click, from the answer in hand: left to
+      // the refetch it said "off" for a second or two beside a row that
+      // already read "In use".
+      qc.setQueryData(['llm-status'], {
+        enabled: true, name: p.name, kind: p.kind, kind_label: p.kind_label,
+        recipient: p.recipient, model: p.model, leaves_site: p.leaves_site,
+      });
       refresh();
       setNote({ tone: 'ok', text: `The assistant now uses “${p.name}”.` });
     },
   });
   const turnOff = useMutation({
     mutationFn: () => api.deactivateLlm(),
-    onSuccess: () => { refresh(); setConfirmOff(false); setNote({ tone: 'info', text: 'The assistant is off.' }); },
+    onSuccess: () => {
+      qc.setQueryData(['llm-status'], { enabled: false });
+      refresh(); setConfirmOff(false);
+      // The banner says it; a second notice saying the same would be noise.
+      setNote(null);
+    },
   });
   const remove = useMutation({
     mutationFn: (id: string) => api.deleteLlmProvider(id),
