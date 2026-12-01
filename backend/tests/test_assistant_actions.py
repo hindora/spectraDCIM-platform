@@ -385,6 +385,9 @@ def test_a_device_just_acted_on_is_left_to_settle(monkeypatch):
     out = propose(s, "propose_device_action", {"device": name, "action": "power_on"})
     assert "2 min ago" in out["error"] and "Wait 3 min" in out["error"]
     assert s.session.proposals == []
+    s, name, _ = _equipment(monkeypatch, last_action_s=5)
+    assert "less than a minute ago" in propose(
+        s, "propose_device_action", {"device": name, "action": "power_on"})["error"]
     s, name, _ = _equipment(monkeypatch, last_action_s=actions.COOLDOWN_S + 1)
     assert "error" not in propose(s, "propose_device_action",
                                   {"device": name, "action": "power_on"})

@@ -261,7 +261,8 @@ async def _device_action(scope: Scope, args: dict[str, Any]) -> dict[str, Any]:
         return {"error": str(exc)}
     since = await recently_acted(scope.session, device_id, scope.now)
     if since is not None:
-        return {"error": f"an action was run on this device {max(1, since // 60)} min ago. "
+        ago = "less than a minute ago" if since < 60 else f"{since // 60} min ago"
+        return {"error": f"an action was run on this device {ago}. "
                          f"Wait {max(1, (COOLDOWN_S - since + 59) // 60)} min before another"}
     name = pv["confirm_name"]
     where = f"outlet {outlet} on {name}" if act.kind == "outlet" else name
