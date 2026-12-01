@@ -58,6 +58,23 @@ func sendV3Trap(t *testing.T, port int, engineID, auth, priv string) {
 	}
 }
 
+// keepListening runs the receiver until ctx ends, starting it again if its
+// bind fails. waitBound finds out whether the port is held by binding it
+// itself for an instant, and a receiver that tries to bind in that instant
+// gets "address in use", returns, and never listens: on a loaded runner that
+// was "nothing bound 127.0.0.1:N" in a different test each time. A bind that
+// keeps failing still fails the test, at waitBound's deadline.
+func keepListening(ctx context.Context, r *TrapReceiver) {
+	go func() {
+		for ctx.Err() == nil {
+			if err := r.Listen(ctx); err == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+}
+
 // waitBound waits until something holds the port - the receiver's listener -
 // rather than guessing how long a bind takes under a busy test run.
 func waitBound(t *testing.T, port int) {
@@ -99,7 +116,7 @@ func TestV3TrapsFromManyEnginesAndARekeyWhileListening(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { _ = r.Listen(ctx) }()
+	keepListening(ctx, r)
 	waitBound(t, port)
 
 	apc := string([]byte{0x80, 0x00, 0x01, 0x3e, 0x01, 10, 52, 11, 25})
@@ -195,7 +212,7 @@ func TestV3InformThroughAnAliasIsAcknowledgedFromThatAlias(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { _ = r.Listen(ctx) }()
+	keepListening(ctx, r)
 	waitBound(t, port)
 
 	c := &g.GoSNMP{
@@ -252,7 +269,7 @@ func pysnmpInform(t *testing.T, py, listen, target string) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { _ = r.Listen(ctx) }()
+	keepListening(ctx, r)
 	waitBound(t, port)
 
 	script := filepath.Join(t.TempDir(), "inform.py")

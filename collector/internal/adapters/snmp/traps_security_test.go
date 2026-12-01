@@ -52,7 +52,7 @@ func v3Receiver(t *testing.T) (*TrapReceiver, int) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go func() { _ = r.Listen(ctx) }()
+	keepListening(ctx, r)
 	waitBound(t, port)
 	return r, port
 }
