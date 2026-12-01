@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useChartColors } from './seriesColors';
 import type { Series } from '../api/client';
 import { metricLabel, unitSymbol } from '../lib/format';
@@ -12,8 +12,9 @@ import { metricLabel, unitSymbol } from '../lib/format';
  *  choosing the ranges, which is the most common way a chart lies.
  */
 
-const W = 720;
-const H = 180;
+/** The canvas a chart is drawn on unless it is asked to `fit`. */
+const W0 = 720;
+const H0 = 180;
 const PAD_L = 52;
 const PAD_R = 12;
 const PAD_T = 10;
@@ -160,7 +161,7 @@ type EndLabel = { key: string; label: string; ref: boolean; i: number; x: number
 const LABEL_CH = 6;      // sans at 10 px, taken wide for lower case
 const LABEL_GAP = 11;    // one label's height plus a hair
 
-function placeEnds(ends: EndLabel[]): EndLabel[] {
+function placeEnds(H: number, ends: EndLabel[]): EndLabel[] {
   const out = [...ends].sort((a, b) => a.y - b.y);
   const top = PAD_T + 9;
   const bottom = H - PAD_B - 3;
@@ -175,8 +176,15 @@ function placeEnds(ends: EndLabel[]): EndLabel[] {
   return out;
 }
 
-export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMarks, window, reference: rawRef, expected: rawExp }: {
+export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMarks, window, reference: rawRef, expected: rawExp, fit }: {
   series: Series[];
+  /** Draw at the container's own width instead of on the 720-unit canvas.
+   *  For a chart given a wide card to itself: stretched, the fixed canvas
+   *  scales everything with it, and a 2 px line and 10 px ticks arrive half
+   *  as heavy again. Fitted, the frame is wider and a little taller and the
+   *  ink is the weight it is everywhere else. Narrower than the canvas, it
+   *  is the canvas, scaled down as before. */
+  fit?: boolean;
   unit: string;
   /** Reference series: a setpoint, a limit. Drawn thin and muted, named at
    *  the end like the rest, in the frame and under the hover, but taking no
@@ -202,6 +210,16 @@ export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMark
    *  Absent: nothing is drawn and the chart is exactly as before. */
   expected?: { metric: string; instance: string; band: number[][] }[];
 }) {
+  const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
+  const [wide, setWide] = useState(0);
+  useEffect(() => {
+    if (!fit || !wrap) return;
+    const ro = new ResizeObserver(([e]) => setWide(Math.round(e.contentRect.width)));
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, [fit, wrap]);
+  const W = fit && wide > W0 ? wide : W0;
+  const H = fit && wide > W0 ? Math.min(260, Math.max(H0, Math.round(wide * 0.2))) : H0;
   const { series, refs, unit, exp } = useMemo(() => {
     const all = [...raw, ...(rawRef ?? [])];
     const sc = scaleFor(rawUnit, all);
@@ -299,7 +317,7 @@ export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMark
       return { key: `${s.metric}|${s.instance}`, label: seriesLabel(s, mixed), ref, i,
                x: sx(last[0]) + 6, y: sy(last[1]) + 3.5 };
     };
-    const ends = placeEnds([
+    const ends = placeEnds(H, [
       ...series.map((s, i) => endOf(s, i, false)),
       ...refs.map((s, i) => endOf(s, i, true)),
     ].filter((e): e is EndLabel => e !== null));
@@ -377,7 +395,7 @@ export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMark
       new Date(x0).toDateString() !== new Date(x1).toDateString();
 
     return { paths, refPaths, ends, bands, expBands, marks, padR, x0, x1, y0, y1, sx, sy, span: x1 - x0, times, spansDays };
-  }, [series, refs, exp, bucketMs, rawMarks, window]);
+  }, [series, refs, exp, bucketMs, rawMarks, window, W, H]);
 
   /** The readings at the hovered time, one per series that has one there. */
   const hover = useMemo(() => {
@@ -408,7 +426,7 @@ export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMark
   function onMove(e: React.MouseEvent<SVGRectElement>) {
     const box = e.currentTarget.getBoundingClientRect();
     if (!box.width || !model) return;
-    // Pointer -> user units. The viewBox maps the full 720 across the rendered
+    // Pointer -> user units. The viewBox maps its full width across the rendered
     // width, so the chart stays hoverable at any size without a resize hook.
     const ux = ((e.clientX - box.left) / box.width) * (W - PAD_L - model.padR) + PAD_L;
     const t = model.x0 + ((ux - PAD_L) / (W - PAD_L - model.padR)) * (model.x1 - model.x0);
@@ -459,7 +477,7 @@ export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMark
       m.end == null ? 'still open' : stamp(m.end, 60_000, model.spansDays)}`;
 
   return (
-    <div className="chart-wrap">
+    <div className="chart-wrap" ref={setWrap}>
       <svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img"
            aria-label={`${[...series, ...refs].map((s) => seriesLabel(s, mixed)).join(', ')} over time, in ${unitSymbol(unit) || unit}`
              + (hasBand ? '; the band is each bucket\'s lowest to highest reading' : '')

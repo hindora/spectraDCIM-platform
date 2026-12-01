@@ -955,7 +955,7 @@ function ShapeCard({ inc }: { inc: AnomalyIncidentDetail }) {
       </h3>
       <Maxable title="Shape of the incident: conditions open over time">
         <TimeChart series={[{ metric: 'Conditions open', instance: '', unit: '', points: shape.points }]}
-                   unit="" bucketMs={shape.bucket} window={[shape.from, tEnd]} marks={marks} />
+                   unit="" bucketMs={shape.bucket} window={[shape.from, tEnd]} marks={marks} fit />
       </Maxable>
       <p className="ip-chart-cap">
         Conditions open at each moment. Under the axis: the cause down
