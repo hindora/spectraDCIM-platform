@@ -48,6 +48,14 @@ def test_declining_a_question_that_is_not_about_the_incident_is_right():
             False, "not shown: rejected")
 
 
+def test_an_answer_that_was_not_shown_says_why_in_the_providers_words():
+    r = reply("x", status="unavailable")
+    r.detail = "The provider is limiting requests: quota exceeded for the day."
+    assert replay.judge("cause", SUMMARY, r) == (
+        False, "not shown: unavailable (The provider is limiting requests: quota exceeded "
+               "for the day.)")
+
+
 def test_the_report_counts_what_was_shown_what_was_right_and_what_it_cost():
     def score(q, correct, status="answered", ms=9000):
         return replay.Score("ca497dc1", "t", q, status, status == "answered", correct, "why",

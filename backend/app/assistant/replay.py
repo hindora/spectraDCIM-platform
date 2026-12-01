@@ -71,7 +71,10 @@ def judge(question: str, summary: dict[str, Any], reply: loop.Reply) -> tuple[bo
     """Whether an answer is right, by what the summary already states."""
     said = reply.text or ""
     if reply.status != "answered":
-        return False, f"not shown: {reply.status}"
+        # With the provider's own words when it has any: "unavailable" alone
+        # does not say whether it was a quota, a timeout or a refused request.
+        why = f" ({summ.clip(reply.detail, 160)})" if reply.detail else ""
+        return False, f"not shown: {reply.status}{why}"
     if question == "cause":
         machines = [c.get("device") or "" for c in summary.get("cause") or []]
         if not machines:
