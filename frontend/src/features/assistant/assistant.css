@@ -123,7 +123,7 @@ body.has-assistant-drawer { padding-right: 420px; }
 }
 .as-head-tools { display: inline-flex; gap: 14px; }
 /* With the drawer taking 420px, the page is one column a little sooner. */
-@media (max-width: 1600px) {
+@media (max-width: 1500px) {
   body.has-assistant-drawer .ip-grid { grid-template-columns: minmax(0, 1fr); }
   body.has-assistant-drawer .ip-rail { position: static; max-height: none; }
 }
