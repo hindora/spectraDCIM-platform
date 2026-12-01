@@ -246,9 +246,10 @@ export function IncidentPage() {
                 <ActionGlyph kind="cube" />Room in 3D
               </Link>
             )}
-            {/* Where the rail puts "Ask the assistant" on a narrow screen. */}
-            <span id="ip-assistant-slot" className="ip-assistant-slot" />
             <CopyLink />
+            {/* Where the rail puts "Ask assistant": last in the row, the
+                one button that opens something beside the page. */}
+            <span id="ip-assistant-slot" className="ip-assistant-slot" />
           </div>
         </div>
         <Band inc={inc} open={open} devices={devices} rooms={rooms.length} />
