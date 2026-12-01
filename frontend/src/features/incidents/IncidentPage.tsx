@@ -30,8 +30,18 @@ import './incidents.css';
  *  not the story. The alarm modal stays what it is: one device saying one
  *  thing; it opens here with ?alarm= so the reader never leaves the page. */
 
+/** Which part of a device a condition is on, as a reader would say it. A
+ *  device's point name ("Alarm_HighPressure") is the condition again in the
+ *  device's spelling, and is left out; a number is a sensor, an outlet or a
+ *  port and is kept. */
+function part(instance?: string | null): string {
+  const i = (instance ?? '').trim();
+  if (!i || /^alarm[_ ]/i.test(i) || /^[A-Za-z]+_[A-Za-z_]+$/.test(i)) return '';
+  return /^\d+$/.test(i) ? ` · no. ${i}` : ` · ${i}`;
+}
+
 const TABS = [
-  { id: 'alarms', label: 'Alarms' },
+  { id: 'alarms', label: 'Conditions' },
   { id: 'findings', label: 'Anomalies' },
   { id: 'record', label: 'Record' },
 ] as const;
@@ -338,7 +348,7 @@ function IncidentSkeleton() {
  *  console, or folded under the cause and off it. */
 const ROLE_WORD: Record<string, string> = {
   root: 'cause', peer: 'failed with it', member: 'consequence', folded: 'consequence, folded',
-  released: 'released', declared: 'platform', restored: 'cause', action: 'operator', phase: '',
+  released: 'released', declared: '', restored: 'cause', action: 'operator', phase: '',
   finding: 'anomaly',
 };
 
@@ -353,7 +363,8 @@ function ResponseCard({ inc }: { inc: AnomalyIncidentDetail }) {
   const within = g.respond_within_min;
   return (
     <section className="dv-card ip-response">
-      <h3>Response</h3>
+      {/* Over and done, it is what to do the next time, not an instruction. */}
+      <h3>Response{inc.state !== 'open' && <span className="lead">for the next time this happens</span>}</h3>
       <dl className="ad-guide">
         <dt>If nothing is done</dt><dd>{g.consequence}</dd>
         <dt>What to do</dt><dd>{g.action}</dd>
@@ -366,7 +377,7 @@ function ResponseCard({ inc }: { inc: AnomalyIncidentDetail }) {
       </dl>
       {!g.reviewed && (
         <p className="ip-hint">
-          Draft guidance from general practice. Not yet reviewed for this site; the site procedure comes first.
+          General guidance. Your site procedure comes first.
         </p>
       )}
     </section>
@@ -454,7 +465,9 @@ function CauseCard({ inc, root, peers, folded, onAlarm }: {
     ? Math.max(...peers.map((p) => ms(p.first_seen))) - ms(root.first_seen) : null;
   const why: string[] = [];
   if (root) why.push(`${root.device_name} raised the earliest cause alarm at the ${humanise(root.tier ?? inc.tier).toLowerCase()} level`);
-  if (peers.length) why.push(`${peers.length} more ${peers.length === 1 ? 'unit' : 'units'} failed within ${duration(0, lead ?? 0)} of it: ${peers.map((p) => p.device_name).join(', ')}`);
+  // By machine: one that tripped three times is one unit, not three.
+  const peerNames = [...new Set(peers.map((p) => p.device_name))].filter((n) => n !== root?.device_name);
+  if (peerNames.length) why.push(`${peerNames.length} more ${peerNames.length === 1 ? 'unit' : 'units'} failed within ${duration(0, lead ?? 0)} of it: ${peerNames.join(', ')}`);
   if (folded > 0) why.push(`${folded} ${folded === 1 ? 'condition' : 'conditions'} downstream are explained by it, so the console shows one line, not ${folded + 1}`);
   // The machines to list: the server's, or the cause alone on an old record.
   const failed = inc.failed?.length ? inc.failed : root ? [{
@@ -489,7 +502,7 @@ function CauseCard({ inc, root, peers, folded, onAlarm }: {
                     onClick={() => onAlarm(f.alarm_id)} title="Open this alarm">
               <span className="sev">{f.down ? sevWord(f.severity) : 'back'}</span>
               <span className="type">
-                <b>{f.device_name}</b> {humanise(f.alarm_type)}{f.instance ? ` · ${f.instance}` : ''}
+                <b>{f.device_name}</b> {humanise(f.alarm_type)}{part(f.instance)}
                 {(f.trips ?? 1) > 1 && <span className="ip-trips"> · tripped {f.trips} times</span>}
               </span>
               <span className="when">
@@ -500,9 +513,19 @@ function CauseCard({ inc, root, peers, folded, onAlarm }: {
           </li>
         ))}
       </ul>
-      {root.message && <p className="ip-quote">{root.message}</p>}
-      {failed.length > 1 && (
+      {/* The device's own words, when they say more than the line above:
+          a reading, a limit. "Alarm HighPressure reported by the equipment"
+          under "Chiller high pressure" says it twice. */}
+      {root.message && /\d/.test(root.message) && <p className="ip-quote">{root.message}</p>}
+      {failed.length > 1 && inc.state === 'open' && (
         <p className="ip-hint">Look for what they share first: feeder, controls, chilled water.</p>
+      )}
+      {/* Whether it has done this before is the next thing to know. */}
+      {(inc.record?.earlier_30d ?? 0) > 0 && (
+        <p className="ip-again">
+          <b>{inc.record!.earlier_30d} earlier {inc.record!.earlier_30d === 1 ? 'incident' : 'incidents'}</b> led
+          by {inc.root_device_name ?? root.device_name} in the 30 days before this one. They are listed under Record.
+        </p>
       )}
 
       {/* How the platform chose this cause: for whoever doubts it, after
@@ -568,7 +591,7 @@ function ReachCard({ inc, rooms, cause }: {
                 <Link className="ip-room" to={r.room_id ? `/?room=${r.room_id}` : '#'}
                       aria-disabled={!r.room_id} title={r.room_id ? 'This room’s alarms' : undefined}>
                   <span className="ip-room-name">{r.room_name ?? 'No room'}</span>
-                  <span className="ip-room-n">{r.devices} {r.devices === 1 ? 'device' : 'devices'} · {r.alarms} {r.alarms === 1 ? 'alarm' : 'alarms'}</span>
+                  <span className="ip-room-n">{r.devices} {r.devices === 1 ? 'device' : 'devices'} · {r.alarms} {r.alarms === 1 ? 'condition' : 'conditions'}</span>
                   <span className={`ip-room-sev ${sevClass(r.worst)}`}>{sevWord(r.worst)}</span>
                 </Link>
               </li>
@@ -631,6 +654,16 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
     start: ms(root.first_seen), end: root.cleared_at ? ms(root.cleared_at) : null,
     severity: root.severity, label: `${root.device_name} ${humanise(root.alarm_type)}`,
   }] : [];
+  // Rooms the incident reached that the table cannot speak for, and rooms
+  // that were hot before it started.
+  const list = (names: string[]) => (names.length < 2 ? names.join('')
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+  const measured = new Set(rooms.map((r) => r.room_id));
+  const unmeasured = !data || data.rooms_total > rooms.length ? []
+    : (inc.evidence.by_room ?? []).filter((b) => b.room_id && !measured.has(b.room_id))
+        .map((b) => b.room_name ?? 'a room');
+  const alreadyHot = !data ? [] : rooms.filter((r) => r.before_c != null && r.before_c > data.limit_c)
+    .map((r) => r.room_name ?? 'a room');
   const hottest = rooms[0];
   const lead = !data ? '' : rooms.length === 0 ? 'no intake readings'
     : `hottest ${degC(hottest.peak_c ?? hottest.before_c)} in ${hottest.room_name ?? 'a room'}`;
@@ -677,7 +710,7 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
                       <Link to={`/?room=${r.room_id}`} title="This room’s alarms">{r.room_name ?? 'No room'}</Link>
                       <span className="ip-impact-n"> {r.sensors} {r.sensors === 1 ? 'sensor' : 'sensors'}</span>
                     </td>
-                    <td className="num">{degC(r.before_c)}</td>
+                    <td className={`num${r.before_c != null && r.before_c > data.limit_c ? ' is-rising' : ''}`}>{degC(r.before_c)}</td>
                     <td className={`num${r.peak_c != null && r.peak_c > data.allowable_c ? ' is-over' : ''}`}>
                       {degC(r.peak_c)}{r.peak_at ? <span className="ip-impact-n"> {clock(r.peak_at).slice(0, 5)}</span> : null}
                     </td>
@@ -698,10 +731,12 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
               </tbody>
             </table>
           </div>
-          <p className="ip-chart-cap">
+          <p className="ip-chart-note">
             The hottest reading among each room's rack probes and server inlets, per {data.interval === '1m' ? 'minute' : data.interval}.
             {' '}Before is the half hour ahead of the incident.
             {data.rooms_total > rooms.length ? ` ${data.rooms_total - rooms.length} cooler rooms are not listed.` : ''}
+            {alreadyHot.length > 0 && ` ${list(alreadyHot)} ${alreadyHot.length === 1 ? 'was' : 'were'} already above ${data.limit_c} °C before it began: the earlier rise on the chart is not this incident.`}
+            {unmeasured.length > 0 && ` ${list(unmeasured)} ${unmeasured.length === 1 ? 'has' : 'have'} no intake-air sensors, so ${unmeasured.length === 1 ? 'it is' : 'they are'} not here.`}
           </p>
         </>
       )}
@@ -807,8 +842,8 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
       {!root && hot.length === 0 && <p className="dv-empty">Nothing to draw: no root device and no hot device named.</p>}
       {coolingRoot && (
         <details className="ip-fold" open={openTrace} onToggle={(e) => setOpenTrace((e.target as HTMLDetailsElement).open)}>
-          <summary>Cooling chain behind {root!.device_name}</summary>
-          {openTrace && <CoolingTrace deviceId={root!.device_id} />}
+          <summary>The chilled-water plant now</summary>
+          {openTrace && <CoolingTrace deviceId={root!.device_id} plantOnly />}
         </details>
       )}
     </section>
@@ -959,7 +994,7 @@ function ShapeCard({ inc }: { inc: AnomalyIncidentDetail }) {
         <TimeChart series={[{ metric: 'Conditions open', instance: '', unit: '', points: shape.points }]}
                    unit="" bucketMs={shape.bucket} window={[shape.from, tEnd]} marks={marks} fit />
       </Maxable>
-      <p className="ip-chart-cap">
+      <p className="ip-chart-note">
         Conditions open at each moment. Under the axis: the cause down
         {restored != null ? ', then the recovery after it was restored' : ' (not yet restored)'}.
       </p>
@@ -1130,7 +1165,7 @@ function Timeline({ inc, root, onAlarm }: {
     // apart from the conditions because it is not one of them.
     if (inc.declared) {
       ev.push({ t: ms(inc.declared.at), kind: 'declared', title: 'Incident declared',
-                sub: 'three or more devices affected; the consequences are folded under one alarm',
+                sub: 'three or more devices affected',
                 alarmId: inc.declared.alarm_id });
     }
     for (const a of inc.alarms) {
@@ -1144,8 +1179,8 @@ function Timeline({ inc, root, onAlarm }: {
                 severity: a.severity, alarmId: a.id, deviceId: a.device_id });
       if (a.role === 'released' && a.released_at) {
         ev.push({ t: ms(a.released_at), kind: 'released', title: a.device_name,
-                  sub: `${humanise(a.alarm_type)} is still open, and no longer this incident's: `
-                    + (a.released_to ? `now under ${a.released_to}` : 'it stands on its own'),
+                  sub: `${humanise(a.alarm_type)} is still open, and is no longer part of this incident`
+                    + (a.released_to ? `: it belongs to ${a.released_to} now` : ''),
                   alarmId: a.id, deviceId: a.device_id });
         continue;
       }
@@ -1211,13 +1246,16 @@ function Timeline({ inc, root, onAlarm }: {
   const total = inc.alarm_total ?? inc.alarms.length;
 
   const LIMIT = 40;
+  // "Show all 44 rows" under 40 of them is a click for four lines.
+  const SLACK = 12;
   const seen = rows.filter((r) => (
     view === 'causes' ? CAUSE_KINDS.has(r.kind)
       : view === 'actions' ? ACTION_KINDS.has(r.kind)
         : view === 'noclears' ? r.kind !== 'clear'
           : true));
   const ordered = order === 'newest' ? [...seen].reverse() : seen;
-  const shown = showAll ? ordered : ordered.slice(0, LIMIT);
+  const capped = ordered.length > LIMIT + SLACK;
+  const shown = showAll || !capped ? ordered : ordered.slice(0, LIMIT);
   const toggle = (k: string) => setOpened((prev) => {
     const n = new Set(prev);
     if (n.has(k)) n.delete(k); else n.add(k);
@@ -1304,7 +1342,7 @@ function Timeline({ inc, root, onAlarm }: {
           );
         })}
       </ol>
-      {ordered.length > LIMIT && (
+      {capped && (
         <div className="ip-tl-foot">
           <button type="button" className="linklike" onClick={() => setShowAll((v) => !v)}>
             {showAll ? 'Show fewer' : `Show all ${ordered.length} rows`}
@@ -1385,7 +1423,9 @@ function AlarmTable({ inc, onAlarm }: {
   onAlarm: (id: string) => void;
 }) {
   const [states, setStates] = useState<string[]>([]);
-  const [classes, setClasses] = useState<string[]>([]);
+  // Alarm or alert is a column, not a filter: severity, room and device
+  // type are what an operator narrows by.
+  const [classes] = useState<string[]>([]);
   const [sevs, setSevs] = useState<string[]>([]);
   const [roles, setRoles] = useState<string[]>([]);
   const [room, setRoom] = useState('');
@@ -1403,7 +1443,7 @@ function AlarmTable({ inc, onAlarm }: {
     for (const a of all) n[f(a)] = (n[f(a)] ?? 0) + 1;
     return n;
   };
-  const nState = count(alarmState); const nClass = count(cls);
+  const nState = count(alarmState);
   const nSev = count((a) => a.severity); const nRole = count((a) => a.role);
   const roomsIn = [...new Set(all.map((a) => a.room_name ?? ''))].filter(Boolean).sort();
   const kindsIn = [...new Set(all.map((a) => a.device_type))].sort();
@@ -1475,8 +1515,6 @@ function AlarmTable({ inc, onAlarm }: {
       <div className="ip-facets">
         <FacetStrip label="State" on={states} onChange={setStates}
                     entries={['unacknowledged', 'acknowledged', 'cleared'].map((k) => ({ key: k, label: STATE_WORD[k], n: nState[k] ?? 0 }))} />
-        <FacetStrip label="Class" on={classes} onChange={setClasses}
-                    entries={[{ key: 'alarm', label: 'Alarm', n: nClass.alarm ?? 0 }, { key: 'alert', label: 'Alert', n: nClass.alert ?? 0 }]} />
         <FacetStrip label="Severity" on={sevs} onChange={setSevs}
                     entries={Object.keys(nSev).sort((a, b) => (SEV_RANK[a] ?? 9) - (SEV_RANK[b] ?? 9)).map((k) => ({ key: k, label: sevWord(k), n: nSev[k] }))} />
         <FacetStrip label="Part" on={roles} onChange={setRoles}
@@ -1518,7 +1556,7 @@ function AlarmTable({ inc, onAlarm }: {
                   <td><span className={`cls-pill ${cls(a)}`}>{cls(a) === 'alert' ? 'ALERT' : 'ALARM'}</span></td>
                   <td><Link to={`/devices/${a.device_id}`}>{a.device_name}</Link><span className="muted"> {humanise(a.device_type)}</span></td>
                   <td className="muted">{a.room_name ?? '—'}</td>
-                  <td><button type="button" className="linklike" onClick={() => onAlarm(a.id)}>{humanise(a.alarm_type)}</button>{a.instance && <span className="muted"> · {a.instance}</span>}</td>
+                  <td><button type="button" className="linklike" onClick={() => onAlarm(a.id)}>{humanise(a.alarm_type)}</button>{part(a.instance) && <span className="muted">{part(a.instance)}</span>}</td>
                   <td>
                     {stateOf(a).what}
                     {stateOf(a).more && <span className="muted"> · {stateOf(a).more}</span>}
@@ -1620,7 +1658,24 @@ function RecordCard({ inc }: { inc: AnomalyIncidentDetail }) {
   // The same figure the timeline's chart and Peak marker show.
   const largest = useMemo(
     () => incidentShape(inc, inc.resolved_at ? ms(inc.resolved_at) : Date.now()).peak, [inc]);
-  const who = (a?: string | null) => (!a || a === 'system' ? 'the platform' : a === 'device' ? 'the device' : a === 'correlation' ? 'correlation' : a);
+  const automatic = (a?: string | null) => !a || a === 'system' || a === 'device' || a === 'correlation';
+  const who = (a?: string | null) => (a === 'device' ? 'the device' : automatic(a) ? 'automatic' : a);
+  const byPeople = (rec?.log ?? []).filter((e) => !automatic(e.actor));
+  const bySystem = (rec?.log ?? []).filter((e) => automatic(e.actor));
+  const logRow = (e: NonNullable<AnomalyIncidentDetail['record']>['log'][number], i: number) => {
+    const l = logLine(e);
+    // The alarm that stands for the incident is "the incident" to a reader.
+    const what = /cascade/i.test(e.alarm_type ?? '') ? 'the incident'
+      : `${e.device_name ?? ''} ${humanise(e.alarm_type)}`.trim();
+    return (
+      <li key={i}>
+        <time dateTime={e.ts}>{stamp(e.ts)}</time>
+        <span className="ip-log-what"><b>{l.what}</b> · {what}</span>
+        <span className="ip-log-by">{who(e.actor)}</span>
+        {l.more && <span className="ip-log-more">{l.more}</span>}
+      </li>
+    );
+  };
   const facts: [string, string][] = [
     ['Incident id', inc.id],
     ['Identity key', inc.root_key],
@@ -1678,22 +1733,24 @@ function RecordCard({ inc }: { inc: AnomalyIncidentDetail }) {
         </form>
       )}
 
+      {/* What people did, apart from what the alarms did by themselves: under
+          one heading the list was every raise and clear, by "the platform",
+          and not one thing a person had done. */}
       <h4 className="ip-h4">What was done</h4>
-      {rec && rec.log.length > 0 ? (
-        <ol className="ip-log">
-          {rec.log.map((e, i) => {
-            const l = logLine(e);
-            return (
-              <li key={i}>
-                <time dateTime={e.ts}>{stamp(e.ts)}</time>
-                <span className="ip-log-what"><b>{l.what}</b> · {e.device_name ?? 'platform'} {humanise(e.alarm_type)}</span>
-                <span className="ip-log-by">{who(e.actor)}</span>
-                {l.more && <span className="ip-log-more">{l.more}</span>}
-              </li>
-            );
-          })}
-        </ol>
-      ) : <p className="dv-empty">Nothing has been recorded against the alarms that stand for this incident.</p>}
+      {byPeople.length > 0 ? (
+        <ol className="ip-log">{byPeople.map(logRow)}</ol>
+      ) : (
+        <p className="dv-empty">
+          {open ? 'No one has acknowledged or shelved it yet.'
+            : 'No one acknowledged or shelved it; it cleared by itself.'}
+        </p>
+      )}
+      {bySystem.length > 0 && (
+        <details className="ip-fold">
+          <summary>When its alarms were raised and cleared ({bySystem.length})</summary>
+          <ol className="ip-log">{bySystem.map(logRow)}</ol>
+        </details>
+      )}
 
       <h4 className="ip-h4">This machine before</h4>
       {rec && rec.earlier.length > 0 ? (
@@ -1714,7 +1771,8 @@ function RecordCard({ inc }: { inc: AnomalyIncidentDetail }) {
         </>
       ) : <p className="dv-empty">The first incident on record led by {inc.root_device_name ?? 'this machine'}.</p>}
 
-      <details className="ip-fold">
+      {/* Ids and the correlator's version: for whoever supports the system. */}
+      {atLeast('admin') && <details className="ip-fold">
         <summary>Technical details</summary>
         {inc.summary && <p className="ip-lede">{inc.summary}</p>}
         <dl className="dv-facts">
@@ -1722,7 +1780,7 @@ function RecordCard({ inc }: { inc: AnomalyIncidentDetail }) {
             <div key={k} className="dv-fact"><dt className="k">{k}</dt><dd className="v mono">{v}</dd></div>
           ))}
         </dl>
-      </details>
+      </details>}
     </section>
   );
 }

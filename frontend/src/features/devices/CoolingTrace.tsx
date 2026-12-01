@@ -67,11 +67,23 @@ export function useDeviceCooling(deviceId: string) {
 
 /** Where a device's heat goes, through what, and whether each machine on the
  *  way is doing its job. The cooling counterpart of the power supplies. */
-export function CoolingTrace({ deviceId }: { deviceId: string }) {
+export function CoolingTrace({ deviceId, plantOnly }: {
+  deviceId: string;
+  /** The device is itself cooling plant - a chiller, a pump, a cooling unit.
+   *  It has no heat path of its own to trace: drawn as a server it read
+   *  "Whole server, all of its heat goes to the room air" over a chiller.
+   *  What is worth showing behind it is the plant it belongs to. */
+  plantOnly?: boolean;
+}) {
   const q = useDeviceCooling(deviceId);
-  if (q.isLoading) return <p className="ct-empty">Reading the cooling chain…</p>;
-  if (q.isError || !q.data) return <p className="ct-empty">The cooling chain could not be read.</p>;
+  if (q.isLoading) return <p className="ct-empty">Reading the plant…</p>;
+  if (q.isError || !q.data) return <p className="ct-empty">The cooling plant could not be read.</p>;
   const c = q.data;
+  if (plantOnly) {
+    const chillers = c.plant.machines.filter((m) => m.device_type === 'chiller');
+    if (!chillers.length) return <p className="ct-empty">No chiller is recorded for this site.</p>;
+    return <div className="ct"><ol className="ct-path"><Plant c={c} /></ol></div>;
+  }
   const liquid = c.method === 'liquid' && c.liquid;
   const stopped = c.air.units.filter((u) => u.running === false);
   return (

@@ -134,6 +134,11 @@ main:has(.ip-page) { overflow: visible; }
 
 .ip-chart + .ip-chart { margin-top: 16px; }
 .ip-chart-cap { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; }
+/* What a chart or a table shows, said under it: a note, not a heading. */
+.ip-chart-note { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: var(--text-muted); max-width: 80ch; }
+/* It has done this before. */
+.ip-again { margin: 10px 0 0; font-size: 12.5px; color: var(--text-muted); }
+.ip-again b { color: var(--warn); font-weight: 600; }
 
 /* -------------------------------------------------------------- timeline */
 
@@ -326,6 +331,10 @@ button.ip-ev-title:hover { text-decoration: underline; }
    table under it. */
 .ip-impact .table-frame { margin-top: 10px; }
 .ip-impact-table td, .ip-impact-table th { white-space: nowrap; }
+/* A figure under its heading: both to the right, or the number sits a
+   column's width away from the word that names it. */
+.ip-impact-table th.num, .ip-impact-table td.num { text-align: right; }
+.ip-impact-table th.num + th:not(.num), .ip-impact-table td.num + td:not(.num) { padding-left: 28px; }
 .ip-impact-n { color: var(--text-faint); font-size: 0.72rem; font-variant-numeric: tabular-nums; }
 .ip-impact-table td.is-over { color: var(--critical); font-weight: 600; }
 .ip-impact-table td.is-rising { color: var(--warn); font-weight: 600; }

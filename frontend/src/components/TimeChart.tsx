@@ -98,8 +98,9 @@ function fmt(v: number): string {
 
 const shortDate = (d: Date) =>
   d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+// The 24-hour clock, as every other time in the product is written.
 const clock = (d: Date) =>
-  d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 
 function timeLabel(ms: number, spanMs: number): string {
   const d = new Date(ms);
@@ -421,7 +422,13 @@ export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMark
   if (!model) return <p className="muted">No data in this window.</p>;
 
   const yTicks = niceTicks(model.y0, model.y1);
-  const xTicks = [model.x0, (model.x0 + model.x1) / 2, model.x1];
+  // Three times across the 720 canvas; five where a fitted chart has the room.
+  const nx = W >= 900 ? 4 : 2;
+  const xTicks = Array.from({ length: nx + 1 }, (_, k) => model.x0 + ((model.x1 - model.x0) * k) / nx);
+  // Whole-number ticks are printed whole: "600.0" conditions is a decimal
+  // nobody measured.
+  const whole = yTicks.every((t) => Number.isInteger(t));
+  const tick = (t: number) => (whole ? String(t) : fmt(t));
 
   function onMove(e: React.MouseEvent<SVGRectElement>) {
     const box = e.currentTarget.getBoundingClientRect();
@@ -487,7 +494,7 @@ export function TimeChart({ series: raw, unit: rawUnit, bucketMs, marks: rawMark
           <g key={t}>
             <line x1={PAD_L} x2={W - model.padR} y1={model.sy(t)} y2={model.sy(t)}
                   className="chart-grid" />
-            <text x={PAD_L - 6} y={model.sy(t)} className="chart-tick-y">{fmt(t)}</text>
+            <text x={PAD_L - 6} y={model.sy(t)} className="chart-tick-y">{tick(t)}</text>
           </g>
         ))}
         {xTicks.map((t, i) => (
