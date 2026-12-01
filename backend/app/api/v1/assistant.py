@@ -378,6 +378,11 @@ async def confirm_proposal(
     what the card then says. It can be confirmed once.
     """
     existing = await _proposal(session, proposal_id, principal)
+    # Off means off: an administrator who turns the assistant off also stops
+    # what it had already suggested. The card is left as it was, so it can be
+    # confirmed if the assistant is turned back on before it expires.
+    if await llm_providers.active(session) is None:
+        raise _off()
     claimed = await actions.claim(session, proposal_id, principal.username)
     if claimed is None:
         # Already decided, or out of time: say which, and change nothing.

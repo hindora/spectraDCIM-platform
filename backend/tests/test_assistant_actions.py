@@ -270,6 +270,10 @@ def test_confirming_runs_the_pages_own_handler_as_the_person_who_clicked():
         "Alarm is not in the ACTIVE state.")
     assert api._why(api.HTTPException(409, {"message": "no enabled ticketing integration"})) == (
         "No enabled ticketing integration.")
+    # With the assistant turned off nothing it suggested can be confirmed, and
+    # the card is not used up by the attempt.
+    assert src.index("llm_providers.active(session) is None") < src.index("actions.claim(")
+    assert "raise _off()" in src
     # A card whose answer was never shown is not left waiting unseen.
     ask = inspect.getsource(api.ask)
     assert "actions.withdraw(session, scope.proposed)" in ask
