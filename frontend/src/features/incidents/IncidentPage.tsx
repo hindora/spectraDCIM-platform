@@ -796,6 +796,18 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
     enabled: failedChillers.length > 0, retry: false,
   });
   const loadSeries = lines(loadHist.data);
+  // The water each of them was sending out. The cause the incident names is
+  // the first to alarm, and that can be a standby machine that was not
+  // running: its sensors sit in still water and read the same before, during
+  // and after (CHL3-DC2-CP at 9.5 C against a 7 C setpoint, 2026-11-30).
+  // Every failed chiller on one frame shows which one was carrying the load
+  // and what its water did.
+  const supplyHist = useQuery({
+    queryKey: ['incident-supply-history', inc.id, failedChillers.map((f) => f.device_id).join(','), span],
+    queryFn: many(failedChillers, 'water_supply_temp'),
+    enabled: failedChillers.length > 0, retry: false,
+  });
+  const supplySeries = lines(supplyHist.data, (x) => !/cond/i.test(x.instance ?? ''));
 
   // 2. The cause's own readings. For a chiller, the chilled water it sends
   //    out and takes back - not the condenser side, which says nothing here.
@@ -813,6 +825,11 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
   const rootSeries = rootAll.filter((s) => !/setpoint/i.test(s.metric));
   const rootReference = rootAll.filter((s) => /setpoint/i.test(s.metric))
     .map((s) => ({ ...s, metric: 'Setpoint', instance: '' }));
+  // Chillers that never compressed in the window: on the chart, and said.
+  const idle = (loadHist.data ?? []).filter((d) => {
+    const pts = (d.out?.series ?? []).flatMap((x) => x.points);
+    return pts.length > 0 && pts.every((pt) => pt[1] <= 0);
+  }).map((d) => d.device_name);
   const rootCaption = !root ? '' : isChiller(root.device_type)
     ? `${root.device_name}: chilled water, supply and return`
     : `${root.device_name}: ${rootSeries.length
@@ -870,7 +887,28 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
           )}
         </div>
       )}
-      {root && (
+      {failedChillers.length > 0 && (
+        <div className="ip-chart">
+          <p className="ip-chart-cap">Chilled water leaving {failedChillers.length === 1 ? 'the failed chiller' : 'each failed chiller'}</p>
+          {supplyHist.isLoading && <p className="dv-empty">Reading…</p>}
+          {!supplyHist.isLoading && supplySeries.length === 0 && <p className="dv-empty">No chilled-water temperature was recorded for this window.</p>}
+          {supplySeries.length > 0 && (
+            <>
+              <Maxable title="Chilled water leaving each failed chiller">
+                <TimeChart series={supplySeries} unit={supplySeries[0].unit} bucketMs={grain(supplyHist.data)}
+                           reference={rootReference} marks={causeMark} window={win} fit />
+              </Maxable>
+              {idle.length > 0 && (
+                <p className="ip-chart-note">
+                  {idle.join(' and ')} {idle.length === 1 ? 'was' : 'were'} not running in this window:
+                  no compressor load, so {idle.length === 1 ? 'its' : 'their'} reading is still water, not supply.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {root && failedChillers.length === 0 && (
         <div className="ip-chart">
           <p className="ip-chart-cap">{rootCaption}</p>
           {rootHist.isLoading && <p className="dv-empty">Reading…</p>}
