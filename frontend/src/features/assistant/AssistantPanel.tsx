@@ -44,8 +44,10 @@ const clock = (iso: string | null | undefined) => (iso
 /** A time the summary wrote: already in the reader's zone, so read as written. */
 const written = (iso: string | null | undefined) => (iso ? iso.slice(11, 16) : '');
 
-export function AssistantPanel({ inc, onAlarm }: {
+export function AssistantPanel({ inc, onAlarm, onClose }: {
   inc: AnomalyIncidentDetail; onAlarm: (id: string) => void;
+  /** Closes whatever holds the panel: the drawer, or the sheet. */
+  onClose?: () => void;
 }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -122,12 +124,20 @@ export function AssistantPanel({ inc, onAlarm }: {
   return (
     <aside className="dv-card ip-rail as-panel" aria-label="Assistant">
       <h3>Assistant
-        {conv && conv.messages.length > 0 && (
-          <button type="button" className="linklike as-restart" disabled={restart.isPending || !!asking}
-                  onClick={() => restart.mutate()}>
-            Start over
-          </button>
-        )}
+        <span className="as-head-tools">
+          {conv && conv.messages.length > 0 && (
+            <button type="button" className="linklike as-restart" disabled={restart.isPending || !!asking}
+                    onClick={() => restart.mutate()}>
+              Start over
+            </button>
+          )}
+          {onClose && (
+            <button type="button" className="linklike as-restart" aria-label="Close the assistant"
+                    onClick={onClose}>
+              Close
+            </button>
+          )}
+        </span>
       </h3>
 
       {convQ.isLoading && <p className="dv-empty">Opening the conversation…</p>}

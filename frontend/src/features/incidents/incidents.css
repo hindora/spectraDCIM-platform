@@ -24,7 +24,11 @@
   display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 18px;
   align-items: start; margin-bottom: 22px;
 }
-.ip-rail { position: sticky; top: 76px; max-height: calc(100vh / var(--dz, 1) - 96px); overflow-y: auto; }
+/* The shell's main scrolls sideways when a page is too wide, and a scroll
+   container is what a sticky child sticks to: the rail never held. This
+   page never needs the sideways scroll. */
+main:has(.ip-page) { overflow: visible; }
+.ip-rail { position: sticky; top: 16px; max-height: calc(100vh / var(--dz, 1) - 96px); overflow-y: auto; }
 @media (max-width: 1400px) {
   .ip-grid { grid-template-columns: minmax(0, 1fr); }
   .ip-rail { position: static; max-height: none; }

@@ -1016,62 +1016,56 @@ function Rail(props: {
 }) {
   const status = useQuery({ queryKey: ['llm-status'], queryFn: api.llmStatus,
                             staleTime: 60_000, retry: false });
-  const [which, setWhich] = useState<'timeline' | 'assistant'>('timeline');
-  // Below the width at which the page becomes one column the rail drops
-  // under everything else, and a tab down there is a tab nobody finds. The
-  // assistant is then a button in the page's header and a sheet from the
-  // right edge - the same panel, the same conversation.
+  // The assistant is a drawer on the page's right edge, opened from the
+  // header. Beside the timeline it took the timeline's place, and the two
+  // are what an operator reads together. Docked, it narrows the page and
+  // covers nothing; below the width where the page is one column there is
+  // no room to narrow, so it is a sheet over the page instead.
   const narrow = useNarrow();
-  const [sheet, setSheet] = useState(false);
+  const [open, setOpen] = useState(
+    () => !window.matchMedia('(max-width: 1400px)').matches
+      && sessionStorage.getItem(DRAWER_KEY) === '1');
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   useEffect(() => { setSlot(document.getElementById('ip-assistant-slot')); }, [narrow]);
+  const data = status.data;
+  const enabled = !!data && data.enabled === true && atLeast('operator');
+  const docked = enabled && open && !narrow;
+  useEffect(() => { sessionStorage.setItem(DRAWER_KEY, open ? '1' : '0'); }, [open]);
   useEffect(() => {
-    if (!sheet) return;
+    document.body.classList.toggle('has-assistant-drawer', docked);
+    return () => document.body.classList.remove('has-assistant-drawer');
+  }, [docked]);
+  useEffect(() => {
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      // Not while something is open on top of the sheet: that Escape is its.
-      if (e.key === 'Escape' && !document.querySelector('.modal-scrim, .max-modal')) setSheet(false);
+      // Not while something is open on top of it: that Escape is its.
+      if (e.key === 'Escape' && !document.querySelector('.modal-scrim, .max-modal')) setOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [sheet]);
-  const data = status.data;
-  if (!data || data.enabled !== true || !atLeast('operator')) return <Timeline {...props} />;
-  if (narrow) {
-    return (
-      <>
-        <Timeline {...props} />
-        {slot && createPortal(
-          <button type="button" className="dv-act" aria-haspopup="dialog" aria-expanded={sheet}
-                  onClick={() => setSheet(true)}>
-            Ask the assistant
-          </button>, slot)}
-        {sheet && createPortal(
-          <div className="as-sheet-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) setSheet(false); }}>
-            <div className="as-sheet" role="dialog" aria-label="Assistant">
-              <button type="button" className="as-sheet-close" aria-label="Close the assistant"
-                      onClick={() => setSheet(false)}>Close</button>
-              <AssistantPanel inc={props.inc} onAlarm={props.onAlarm} />
-            </div>
-          </div>, document.body)}
-      </>
-    );
-  }
+  }, [open]);
+  const panel = <AssistantPanel inc={props.inc} onAlarm={props.onAlarm} onClose={() => setOpen(false)} />;
   return (
-    <div className="ip-railwrap">
-      <div className="dv-tabs" role="tablist" aria-label="Timeline or assistant">
-        {(['timeline', 'assistant'] as const).map((k) => (
-          <button key={k} type="button" role="tab" aria-selected={which === k}
-                  onClick={() => setWhich(k)}>
-            {k === 'timeline' ? 'Timeline' : 'Assistant'}
-          </button>
-        ))}
-      </div>
-      {which === 'timeline'
-        ? <Timeline {...props} />
-        : <AssistantPanel inc={props.inc} onAlarm={props.onAlarm} />}
-    </div>
+    <>
+      <Timeline {...props} />
+      {enabled && slot && createPortal(
+        <button type="button" className="dv-act as-open" aria-expanded={open}
+                aria-controls="as-drawer" onClick={() => setOpen((v) => !v)}>
+          Ask assistant
+        </button>, slot)}
+      {enabled && open && createPortal(narrow ? (
+        <div className="as-sheet-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <div className="as-sheet" id="as-drawer" role="dialog" aria-label="Assistant">{panel}</div>
+        </div>
+      ) : (
+        <div className="as-drawer" id="as-drawer">{panel}</div>
+      ), document.body)}
+    </>
   );
 }
+
+/** Whether the drawer was left open, for this tab's session. */
+const DRAWER_KEY = 'dcim.assistant.open';
 
 function Timeline({ inc, root, onAlarm }: {
   inc: AnomalyIncidentDetail; root: AnomalyIncidentAlarm | null; onAlarm: (id: string) => void;

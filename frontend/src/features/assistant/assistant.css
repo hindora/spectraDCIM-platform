@@ -1,15 +1,6 @@
 /* The assistant, in the incident page's rail. Tokens only; the card, the
    tabs and the buttons are the page's own. */
 
-.ip-railwrap { position: sticky; top: 76px; min-width: 0; }
-.ip-railwrap > .dv-tabs { margin: 0 0 10px; }
-/* The wrapper holds the place now; the card inside scrolls within what is left. */
-.ip-railwrap .ip-rail { position: static; max-height: calc(100vh / var(--dz, 1) - 148px); }
-@media (max-width: 1400px) {
-  .ip-railwrap { position: static; }
-  .ip-railwrap .ip-rail { max-height: none; }
-}
-
 .as-panel { display: flex; flex-direction: column; gap: 10px; }
 .as-panel h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .as-restart { font-size: 12px; text-transform: none; letter-spacing: 0; }
@@ -104,17 +95,38 @@
 .as-card.is-done .as-card-outcome { color: var(--text); }
 .as-card-outcome.is-error { color: var(--critical); margin-top: 6px; }
 
-/* On a narrow screen: a button in the page's header, and the panel as a
-   sheet from the right edge. Under the alarm modal, which a source opens. */
+/* The drawer. Opened from the page's header; docked on the right edge, the
+   page narrows beside it and nothing is covered. Where the page is already
+   one column there is nothing to narrow, so it is a sheet over the page. */
 .ip-assistant-slot:empty { display: none; }
+.dv-act.as-open[aria-expanded="true"] { border-color: var(--accent); color: var(--text); }
+body.has-assistant-drawer { padding-right: 420px; }
+.as-drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; width: 420px; z-index: 30;
+  display: flex; flex-direction: column;
+  background: var(--bg-raised); border-left: 1px solid var(--border-strong);
+}
 .as-sheet-scrim { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .45); display: flex; justify-content: flex-end; }
 .as-sheet {
-  width: min(440px, 100%); height: 100%; overflow-y: auto;
-  background: var(--bg); border-left: 1px solid var(--border-strong);
-  padding: 12px; display: flex; flex-direction: column; gap: 8px;
+  width: min(440px, 100%); height: 100%; display: flex; flex-direction: column;
+  background: var(--bg-raised); border-left: 1px solid var(--border-strong);
 }
-.as-sheet-close { align-self: flex-end; }
-.as-sheet .ip-rail { position: static; max-height: none; overflow: visible; }
+/* Inside either, the panel is the whole surface: the conversation scrolls,
+   the question box stays at the bottom. */
+.as-drawer .as-panel, .as-sheet .as-panel {
+  flex: 1; min-height: 0; position: static; max-height: none; overflow: hidden;
+  border: none; border-radius: 0; background: none; padding: 16px 18px;
+}
+.as-drawer .as-thread, .as-sheet .as-thread {
+  flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px;
+  scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
+}
+.as-head-tools { display: inline-flex; gap: 14px; }
+/* With the drawer taking 420px, the page is one column a little sooner. */
+@media (max-width: 1600px) {
+  body.has-assistant-drawer .ip-grid { grid-template-columns: minmax(0, 1fr); }
+  body.has-assistant-drawer .ip-rail { position: static; max-height: none; }
+}
 
 /* An action on equipment: what it takes down, and the device's name typed. */
 .as-card-impact { margin: 0 0 8px; color: var(--text-muted); }
