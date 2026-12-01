@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ApiError, api, atLeast, type AnomalyIncidentDetail, type AssistantAnswer,
-  type AssistantConversation, type AssistantMessage, type AssistantProposal, type LlmStatus,
+  type AssistantConversation, type AssistantMessage, type AssistantProposal,
 } from '../../api/client';
 import { Notice } from '../../components/Notice';
 import { humanise } from '../../lib/format';
@@ -22,7 +22,6 @@ import './assistant.css';
  *  The answer arrives whole, not word by word. A model takes ten to twenty
  *  seconds, so the wait says what is happening and how long it has been. */
 
-type Enabled = Extract<LlmStatus, { enabled: true }>;
 
 /** One or more ids in square brackets: `[C1]`, `[M-c1e62a00, G3]`. The same
  *  shapes the server's checker accepts, so nothing it passed is left as text. */
@@ -45,8 +44,8 @@ const clock = (iso: string | null | undefined) => (iso
 /** A time the summary wrote: already in the reader's zone, so read as written. */
 const written = (iso: string | null | undefined) => (iso ? iso.slice(11, 16) : '');
 
-export function AssistantPanel({ inc, status, onAlarm }: {
-  inc: AnomalyIncidentDetail; status: Enabled; onAlarm: (id: string) => void;
+export function AssistantPanel({ inc, onAlarm }: {
+  inc: AnomalyIncidentDetail; onAlarm: (id: string) => void;
 }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -130,13 +129,6 @@ export function AssistantPanel({ inc, status, onAlarm }: {
           </button>
         )}
       </h3>
-      <p className="as-about">
-        Ask about this incident. Answers come from this incident’s data and name their sources.
-        {' '}Model: <span className="mono">{status.model}</span>.{' '}
-        {status.leaves_site
-          ? `Your questions and this incident’s data are sent to ${status.recipient}.`
-          : 'Nothing is sent outside your network.'}
-      </p>
 
       {convQ.isLoading && <p className="dv-empty">Opening the conversation…</p>}
       {convQ.error && <Notice tone="error">{errText(convQ.error)}</Notice>}

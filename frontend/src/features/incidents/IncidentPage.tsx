@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
-  api, atLeast, type AnomalyIncidentAlarm, type AnomalyIncidentDetail, type LlmStatus, type Series,
+  api, atLeast, type AnomalyIncidentAlarm, type AnomalyIncidentDetail, type Series,
 } from '../../api/client';
 import { StatusChip } from '../../components/StatusChip';
 import { Seg } from '../../components/estate';
@@ -1036,7 +1036,6 @@ function Rail(props: {
   }, [sheet]);
   const data = status.data;
   if (!data || data.enabled !== true || !atLeast('operator')) return <Timeline {...props} />;
-  const on = data as Extract<LlmStatus, { enabled: true }>;
   if (narrow) {
     return (
       <>
@@ -1051,7 +1050,7 @@ function Rail(props: {
             <div className="as-sheet" role="dialog" aria-label="Assistant">
               <button type="button" className="as-sheet-close" aria-label="Close the assistant"
                       onClick={() => setSheet(false)}>Close</button>
-              <AssistantPanel inc={props.inc} status={on} onAlarm={props.onAlarm} />
+              <AssistantPanel inc={props.inc} onAlarm={props.onAlarm} />
             </div>
           </div>, document.body)}
       </>
@@ -1069,7 +1068,7 @@ function Rail(props: {
       </div>
       {which === 'timeline'
         ? <Timeline {...props} />
-        : <AssistantPanel inc={props.inc} status={on} onAlarm={props.onAlarm} />}
+        : <AssistantPanel inc={props.inc} onAlarm={props.onAlarm} />}
     </div>
   );
 }

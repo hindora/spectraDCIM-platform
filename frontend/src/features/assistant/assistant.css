@@ -13,7 +13,6 @@
 .as-panel { display: flex; flex-direction: column; gap: 10px; }
 .as-panel h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .as-restart { font-size: 12px; text-transform: none; letter-spacing: 0; }
-.as-about { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-muted); }
 
 .as-thread { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .as-question {
