@@ -168,3 +168,91 @@ expansion it is a shade smaller (`.sub-wrap .asset-pager`).
     no percentage, because "no limit recorded" is not 0%. Tones at 80/95.
 11. **Stacked bar** (`.asset-stack`): a partition of one whole, 14px tall,
     `is-used` accent, `is-held` warn, `is-free` inset with an outline.
+
+## Assistant (chat) rulebook
+
+Every AI assistant surface in this product follows the incident page's.
+Reference implementation: `frontend/src/features/assistant/AssistantPanel.tsx`
+with `assistant.css`; its host, the drawer, is `Rail` in
+`frontend/src/features/incidents/IncidentPage.tsx`. Adding the assistant to
+another page (a device, an alarm, a room) means reusing that panel in that
+drawer with the page's own subject, never a new chat style. The plan is
+`docs/41-ai-assistant-plan.md`.
+
+### Where it lives
+
+- A drawer docked on the page's right edge, opened by an `Ask assistant`
+  button that is the LAST action in the page header's row and carries the
+  speech-bubble glyph (`ActionGlyph kind="ask"`). Pressed, the button wears
+  the accent border. Never a tab beside other content, never a floating
+  button, never a card in the page's column.
+- Docked, it narrows the page (`body.has-assistant-drawer`, padding-right
+  `--as-w`) and covers nothing, the top bar included. Below 1400px, where
+  the page is one column, it is a sheet over the page with a scrim.
+- 420px by default; its left edge drags from 360 to 720 (arrow keys on the
+  grip, double-click resets) and the width is kept in `localStorage`. Open
+  or closed is kept per tab in `sessionStorage`. Escape and `Close` shut it,
+  unless a modal is open on top - that Escape is the modal's.
+- The pointer is in screen pixels and widths are CSS pixels: go through
+  `lib/zoom` `toCss`.
+
+### What it looks like
+
+- A transcript, not a messenger: no bubbles, no avatars, no left/right
+  alignment. Entries hang from one hairline rule with a 7px mark each - an
+  outlined square for the reader, a filled accent dot for the assistant, an
+  outlined ring for an answer that is waiting or was not shown. Above each,
+  who and when in 11.5px `--text-faint`. The question is 13px/600; the
+  answer 13px/1.55 `--text`.
+- Tokens only, as everywhere. Accent marks the assistant and what opens;
+  `--ok`, `--warn`, `--critical` only on an action card's outcome.
+- The head: `ASSISTANT` in the panel-heading style with its tools on the
+  same line, and under them, full width with an ellipsis, what the
+  conversation is about (the incident's title).
+- A tool is a glyph and its word (`.as-tool`: 26px, 12px, quiet until
+  hovered). Only the two votes are glyph-only, with `aria-label` and
+  `title`. Glyphs are the 16-unit grid at 1.4 stroke, drawn at 14px.
+
+### What it has, in this order
+
+1. **Head tools**: `Copy all` (the whole conversation as plain text, for a
+   handover or a ticket), `New`, `Close`. The first two only once there is
+   something to copy or replace.
+2. **Empty state**: one sentence on what it answers from, then `START WITH`
+   and a list of whole-row questions, each with a second line saying what
+   comes back. Chosen by the subject's state (open or resolved). At the top
+   of the thread, never floating above the input.
+3. **Answer**: text with each cited id as an inline chip named on hover,
+   and one that can be opened opens. What could not be confirmed sits in
+   its own dashed box under `NOT CONFIRMED`. A suggested action is a card
+   (`ProposalCard`) under the answer, never chat text.
+4. **Under each answer**: `N sources` (toggles rows of id and name; a row
+   that can be opened is a button), `Copy`, and the two votes at the right.
+5. **Ask next**: under the latest answer only, up to three questions not
+   yet asked, as outlined chips.
+6. **Waiting**: what is happening, the seconds, and a 2px moving bar;
+   still under `prefers-reduced-motion`.
+7. **Latest**: a pill at the bottom of the thread when the reader has
+   scrolled up; new messages do not drag them down.
+8. **Composer**: one bordered box that takes the focus ring - a textarea
+   that grows to 132px, and under it a hint at the left and `Ask` at the
+   right. Enter asks, Shift+Enter breaks the line, Up in an empty box
+   brings back the last question. The hint becomes "N questions left" for
+   the last three. It takes focus when the drawer opens.
+
+### What it never shows
+
+- The model's name, where data is sent, seconds, tokens or lookup counts.
+  Those are an administrator's, in Settings > AI providers. The words on
+  screen say "the assistant", never "the model".
+- An action that runs without a card and a click. Equipment actions also
+  need the device's name typed.
+
+### Mechanics worth keeping
+
+- Copy goes through the panel's `copyText`: the async clipboard does not
+  exist on a LAN address, so it falls back to `execCommand`.
+- The thread scrolls inside the drawer; the page behind keeps its own
+  scroll. Charts on the page redraw at the narrower width (`TimeChart fit`).
+- Develop and verify against a stand-in model. The provider in use may be a
+  metered or free-tier key; real calls need a reason.

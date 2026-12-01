@@ -7,11 +7,14 @@
 
 .as-panel { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; padding: 14px 18px 16px; }
 
-.as-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+/* The heading and its tools on one line; which incident this is about gets
+   the full width under them, because the drawer stays open across incidents. */
+.as-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px;
            padding-bottom: 10px; border-bottom: 1px solid var(--border); }
-.as-head-title { min-width: 0; }
+.as-head-title { display: contents; }
+.as-about { grid-column: 1 / -1; grid-row: 2; }
 .as-head h3 { margin: 0; font-size: 0.86rem; letter-spacing: .03em; text-transform: uppercase; color: var(--text-muted); }
-.as-about { margin: 3px 0 0; font-size: 12px; color: var(--text-faint);
+.as-about { margin: 0; font-size: 12px; color: var(--text-faint);
             white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .as-head-tools { display: flex; gap: 2px; flex: none; }
 

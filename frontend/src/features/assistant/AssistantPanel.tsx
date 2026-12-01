@@ -129,8 +129,8 @@ function followUps(open: boolean): string[] {
   return open
     ? ['Which rooms are hottest right now?', 'Which alarms are still open?',
        'Has this machine failed before?']
-    : ['How hot did the rooms get?', 'How long did the recovery take?',
-       'Has this machine failed before?', 'Draft a closing note.'];
+    : ['How hot did the rooms get?', 'Has this machine failed before?',
+       'Draft a closing note.', 'How long did the recovery take?'];
 }
 
 export function AssistantPanel({ inc, onAlarm, onClose }: {
