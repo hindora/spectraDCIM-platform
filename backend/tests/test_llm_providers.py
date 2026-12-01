@@ -311,9 +311,10 @@ def test_nothing_that_decides_an_alarm_imports_the_model():
     """A model explains and drafts. It is not in detection, severity,
     correlation, acknowledgement or clearing - and an earlier plan said a
     test enforced that when none did (docs/41 section 2)."""
-    forbidden = re.compile(r"^\s*(from\s+app\.llm\b|import\s+app\.llm\b|"
-                           r"from\s+app\s+import\s+.*\bllm\b|import\s+anthropic\b|"
-                           r"from\s+anthropic\b)", re.MULTILINE)
+    forbidden = re.compile(
+        r"^\s*(from\s+app\.(llm|assistant)\b|import\s+app\.(llm|assistant)\b|"
+        r"from\s+app\s+import\s+.*\b(llm|assistant)\b|import\s+anthropic\b|"
+        r"from\s+anthropic\b)", re.MULTILINE)
     deciding = [*(APP / "alarms").rglob("*.py"), *(APP / "ingest").rglob("*.py"),
                 *(APP / "analytics").rglob("*.py"),
                 APP / "repositories" / "alarms.py", APP / "api" / "v1" / "alarms.py"]
