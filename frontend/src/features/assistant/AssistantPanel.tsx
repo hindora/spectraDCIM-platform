@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  ApiError, api, atLeast, type AnomalyIncidentDetail, type AssistantAnswer,
+  ApiError, api, type AnomalyIncidentDetail, type AssistantAnswer,
   type AssistantConversation, type AssistantMessage, type AssistantProposal,
 } from '../../api/client';
 import { Notice } from '../../components/Notice';
@@ -251,7 +251,6 @@ function Answer({ m, sources: named, open, incidentId }: {
   const answered = m.status === 'answered';
   const [confirmed, unconfirmed] = splitUnconfirmed(m.text);
   const cited = (m.cited ?? []).map(sources);
-  const lookups = m.lookups.filter((l) => l.ok).length;
 
   return (
     <div className={`as-answer${answered ? '' : ' is-refused'}`}>
@@ -274,12 +273,8 @@ function Answer({ m, sources: named, open, incidentId }: {
           <span className="as-foot">
             {clock(m.created_at)}
             {open && m.data_age_s != null ? ` · readings ${age(m.data_age_s)} old` : ''}
-            {lookups > 0 ? ` · ${lookups} ${lookups === 1 ? 'lookup' : 'lookups'}` : ''}
-            {/* Whose seconds they were, for whoever runs the system. */}
-            {atLeast('admin') && m.model_ms != null
-              ? ` · model ${(m.model_ms / 1000).toFixed(1)} s of ${((m.total_ms ?? m.model_ms) / 1000).toFixed(1)} s`
-                + (m.tokens_in != null ? ` · ${(m.tokens_in + (m.tokens_out ?? 0)).toLocaleString()} tokens` : '')
-              : ''}
+            {/* How the model worked - lookups, seconds, tokens - is not the
+                conversation. Settings > AI providers has the usage table. */}
           </span>
           {cited.length > 0 && (
             <button type="button" className="linklike" aria-expanded={showSources}
