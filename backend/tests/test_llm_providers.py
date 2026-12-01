@@ -243,6 +243,15 @@ def test_models_are_listed_sorted_and_a_silent_provider_says_so(monkeypatch):
     fake_server(monkeypatch, lambda r: httpx.Response(
         200, json={"data": [{"id": "qwen2.5"}, {"id": "llama3.1:70b"}, {"id": "qwen2.5"}]}))
     assert asyncio.run(client.list_models(saved(LOCAL))) == ["llama3.1:70b", "qwen2.5"]
+    # Gemini lists "models/x" and documents "x": the documented name is offered.
+    gemini = saved({"kind": "gemini", "name": "Gemini", "model": "gemini-4-argon",
+                    "api_key": "AIza-test-0123456789abcd"})
+    fake_server(monkeypatch, lambda r: httpx.Response(
+        200, json={"data": [{"id": "models/gemini-4-argon"}, {"id": "models/gemini-3.8-flash"}]}))
+    assert asyncio.run(client.list_models(gemini)) == ["gemini-3.8-flash", "gemini-4-argon"]
+    assert asyncio.run(client.list_models(saved(LOCAL))) == [
+        "models/gemini-3.8-flash", "models/gemini-4-argon"]
+    assert "gemini-4-argon" in store.KINDS["gemini"].models
     fake_server(monkeypatch, lambda r: httpx.Response(200, json={"object": "list"}))
     with pytest.raises(client.ProviderUnavailableError, match="does not list its models"):
         asyncio.run(client.list_models(saved(LOCAL)))

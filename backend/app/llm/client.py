@@ -269,4 +269,10 @@ async def _openai_models(p: Provider) -> list[str]:
     rows = data.get("data")
     if not isinstance(rows, list):
         raise ProviderUnavailableError("This provider does not list its models. Type the name.")
-    return [str(r["id"]) for r in rows if isinstance(r, dict) and r.get("id")]
+    ids = [str(r["id"]) for r in rows if isinstance(r, dict) and r.get("id")]
+    if p.kind == "gemini":
+        # Gemini lists "models/gemini-4-argon" and its documentation calls the
+        # same model "gemini-4-argon" in every request. The name offered is
+        # the one the documentation uses.
+        ids = [i.removeprefix("models/") for i in ids]
+    return ids

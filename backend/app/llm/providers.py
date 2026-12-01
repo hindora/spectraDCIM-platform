@@ -57,7 +57,10 @@ KINDS: dict[str, Kind] = {k.id: k for k in (
     Kind("openai", "OpenAI", "OpenAI", "https://api.openai.com/v1", True, True, (),
          "OpenAI's API. Use List models to see what the key can use."),
     Kind("gemini", "Google Gemini", "Google",
-         "https://generativelanguage.googleapis.com/v1beta/openai", True, True, (),
+         "https://generativelanguage.googleapis.com/v1beta/openai", True, True,
+         # Model codes as Google's models page writes them (2026-12-01).
+         ("gemini-4-hydrogen", "gemini-4-argon", "gemini-4-neon", "gemini-4-carbon",
+          "gemini-3.8-flash"),
          "Gemini through its OpenAI-compatible API. Use a paid key: Google "
          "uses free-tier requests to improve its products."),
     Kind("openai_compatible", "Self-hosted or other", "that server", "", False, False, (),
