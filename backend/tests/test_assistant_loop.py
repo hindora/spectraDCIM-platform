@@ -396,7 +396,7 @@ def test_an_answered_question_is_written_in_order_with_types_the_database_takes(
     for m in messages:
         assert json.loads(m["content"])["role"] in ("user", "assistant", "tool")
     lookups = [p for sql, p in session.writes if "INSERT INTO ai_tool_call" in sql]
-    assert len(lookups) == 1 and lookups[0]["message_id"] == answer_id
+    assert len(lookups) == 1 and lookups[0]["mid"] == answer_id
     assert lookups[0]["tool"] == "list_alarms" and "A-00000000" in json.loads(lookups[0]["ids"])
     assert any("questions = questions + 1" in sql for sql, _ in session.writes)
     assert store._when("not a time") is None and store._when(None) is None
