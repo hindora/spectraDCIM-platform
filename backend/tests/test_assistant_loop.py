@@ -354,3 +354,49 @@ def test_a_conversation_is_its_owners_and_has_a_length():
     # The key is read only where a model is called.
     assert "with_key=True" in src
     assert "with_key" not in inspect.getsource(api.start_conversation)
+
+
+class _Session:
+    """Records what would be written. Enough of a session for `append`."""
+
+    def __init__(self):
+        self.writes = []
+
+    async def execute(self, statement, params=None):
+        self.writes.append((str(statement), params or {}))
+        outer = self
+
+        class _Result:
+            def scalar_one(self):
+                return len(outer.writes)
+
+        return _Result()
+
+
+def test_an_answered_question_is_written_in_order_with_types_the_database_takes(monkeypatch):
+    from datetime import datetime
+
+    reply, _ = ask(monkeypatch, [
+        turn(calls=[("list_alarms", {"part": "cause"})]),
+        turn("CHL3-DC1-CP failed [C1]."),
+    ])
+    session = _Session()
+    answer_id = asyncio.run(store.append(session, "c0000000-0000-4000-8000-000000000000",
+                                         "What failed?", reply))
+    messages = [p for sql, p in session.writes if "INSERT INTO ai_message" in sql]
+    assert [m["role"] for m in messages] == ["user", "assistant", "tool", "assistant"]
+    # The question and the answer are what the page shows; the rest is replayed.
+    assert [m["text"] for m in messages] == ["What failed?", None, None,
+                                            "CHL3-DC1-CP failed [C1]."]
+    answer = messages[-1]
+    assert answer["status"] == "answered" and json.loads(answer["cited"]) == ["C1"]
+    # A timestamp is a datetime: the driver does not parse a string for one.
+    assert isinstance(answer["read_at"], datetime) and answer["read_at"].tzinfo is not None
+    assert all(m["read_at"] is None and m["status"] is None for m in messages[:-1])
+    for m in messages:
+        assert json.loads(m["content"])["role"] in ("user", "assistant", "tool")
+    lookups = [p for sql, p in session.writes if "INSERT INTO ai_tool_call" in sql]
+    assert len(lookups) == 1 and lookups[0]["message_id"] == answer_id
+    assert lookups[0]["tool"] == "list_alarms" and "A-00000000" in json.loads(lookups[0]["ids"])
+    assert any("questions = questions + 1" in sql for sql, _ in session.writes)
+    assert store._when("not a time") is None and store._when(None) is None

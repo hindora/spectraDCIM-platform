@@ -8,6 +8,7 @@ the WHERE clause, not in a check a caller might forget.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -24,6 +25,15 @@ MAX_QUESTIONS = 20
 
 _CONV = """id::text AS id, incident_id::text AS incident_id, username, provider_kind,
            provider_name, model, leaves_site, questions, created_at, last_at, closed_at"""
+
+
+def _when(value: Any) -> datetime | None:
+    if value is None or isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
 
 
 async def open_for(session: AsyncSession, incident_id: str, username: str,
@@ -109,7 +119,10 @@ async def append(session: AsyncSession, conversation_id: str, question: str,
             "status": reply.status if is_answer else None,
             "cited": json.dumps(reply.cited) if is_answer else None,
             "age": reply.data_age_s if is_answer else None,
-            "read_at": reply.read_at if is_answer else None,
+            # A datetime, not its text: the driver does not parse a string
+            # for a timestamp parameter, and the first real question failed
+            # on exactly that (2026-12-01).
+            "read_at": _when(reply.read_at) if is_answer else None,
             "tin": reply.tokens_in if is_answer else None,
             "tout": reply.tokens_out if is_answer else None,
             "detail": (reply.detail or None) if is_answer else None,
@@ -118,7 +131,7 @@ async def append(session: AsyncSession, conversation_id: str, question: str,
             INSERT INTO ai_message (conversation_id, role, content, text, status, cited,
                                     data_age_s, read_at, tokens_in, tokens_out, detail)
             VALUES (CAST(:conv AS uuid), :role, CAST(:content AS jsonb), :text, :status,
-                    CAST(:cited AS jsonb), :age, CAST(:read_at AS timestamptz),
+                    CAST(:cited AS jsonb), :age, :read_at,
                     :tin, :tout, :detail)
             RETURNING id
         """), params)).scalar_one()
