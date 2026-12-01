@@ -207,7 +207,7 @@ async def _call(p: Provider, method: str, path: str,
                 "The address answered, but not as a model server does. "
                 "Check that it ends in /v1.")
         return parsed
-    said = _said(parsed)
+    said = _said(parsed, 240)
     if 300 <= status < 400:
         raise ProviderUnavailableError(
             "That address redirects somewhere else. Use the final address.")
@@ -225,12 +225,24 @@ async def _call(p: Provider, method: str, path: str,
             f"Check the model name ({p.model}); List models shows the ones "
             "this key can use.")
     if status == 429:
-        raise ProviderUnavailableError("The provider is limiting requests. Try again shortly.")
+        # Two different things arrive as 429: "slow down", which passes, and
+        # "this key has no quota for this model", which never will. Only the
+        # provider's own words tell them apart, so they are shown: a free
+        # Gemini key was told to "try again shortly" about a model its plan
+        # does not include (2026-12-01).
+        if not said:
+            raise ProviderUnavailableError(
+                "The provider is limiting requests. Try again shortly.")
+        stop = "" if said.endswith((".", "!", "?", "…")) else "."
+        raise ProviderUnavailableError(
+            f"The provider is limiting requests: {said}{stop} If this is a "
+            "quota and not a rate, the key's plan may not include this model. "
+            "Try another model, or check the plan.")
     raise ProviderUnavailableError(
         f"The provider answered with an error: {status}{' ' + said if said else ''}")
 
 
-def _said(parsed: Any) -> str:
+def _said(parsed: Any, limit: int = 160) -> str:
     """The reason a provider gave, whatever shape it came in.
 
     OpenAI's shape is `{"error": {"message": ...}}`. Gemini's compatible API
@@ -245,7 +257,7 @@ def _said(parsed: Any) -> str:
     err = parsed.get("error", parsed.get("message"))
     if isinstance(err, dict):
         err = err.get("message") or err.get("status") or ""
-    return _short(err or "")
+    return _short(err or "", limit)
 
 
 async def _openai_reply(p: Provider) -> str:

@@ -204,7 +204,10 @@ def test_a_self_hosted_server_that_answers_passes(monkeypatch):
     (httpx.Response(401, json={"error": {"message": "bad key"}}), "key was not accepted"),
     (httpx.Response(403), "key was not accepted"),
     (httpx.Response(404, json={"error": "model not found"}), "Nothing answered there"),
-    (httpx.Response(429), "limiting requests"),
+    (httpx.Response(429), "limiting requests. Try again shortly."),
+    # A quota is not a rate: the provider's words are what tell them apart.
+    (httpx.Response(429, json=[{"error": {"message": "Quota exceeded for metric x, limit: 0"}}]),
+     "limiting requests: Quota exceeded for metric x, limit: 0. If this is a quota"),
     (httpx.Response(500, json={"error": {"message": "boom\x00\nbang"}}), "500 boom bang"),
     # Gemini wraps its error in a list. Its reason must not be thrown away:
     # the first live test here said only "400".
