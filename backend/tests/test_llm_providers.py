@@ -206,6 +206,12 @@ def test_a_self_hosted_server_that_answers_passes(monkeypatch):
     (httpx.Response(404, json={"error": "model not found"}), "Nothing answered there"),
     (httpx.Response(429), "limiting requests"),
     (httpx.Response(500, json={"error": {"message": "boom\x00\nbang"}}), "500 boom bang"),
+    # Gemini wraps its error in a list. Its reason must not be thrown away:
+    # the first live test here said only "400".
+    (httpx.Response(400, json=[{"error": {"code": 400, "message": "models/Argon is not found"}}]),
+     "refused the request: models/Argon is not found. Check the model name"),
+    (httpx.Response(400, json={"message": "bad request body"}), "bad request body"),
+    (httpx.Response(400), "refused the request. Check the model name"),
     # The address that was checked is the address called.
     (httpx.Response(302, headers={"location": "http://169.254.169.254/"}), "redirects"),
     (httpx.Response(200, text="<html>router login</html>"), "not as a model server"),

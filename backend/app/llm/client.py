@@ -207,10 +207,7 @@ async def _call(p: Provider, method: str, path: str,
                 "The address answered, but not as a model server does. "
                 "Check that it ends in /v1.")
         return parsed
-    said = ""
-    if isinstance(parsed, dict):
-        err = parsed.get("error")
-        said = _short(err.get("message") if isinstance(err, dict) else err or "")
+    said = _said(parsed)
     if 300 <= status < 400:
         raise ProviderUnavailableError(
             "That address redirects somewhere else. Use the final address.")
@@ -220,10 +217,35 @@ async def _call(p: Provider, method: str, path: str,
         raise ProviderUnavailableError(
             f"Nothing answered there for the model {p.model}. Check the model "
             "name and that the address ends in /v1.")
+    if status == 400:
+        # Almost always the model name: the key was accepted, the request was
+        # not. The provider's own words say which, so they go first.
+        raise ProviderUnavailableError(
+            f"The provider refused the request{': ' + said if said else ''}. "
+            f"Check the model name ({p.model}); List models shows the ones "
+            "this key can use.")
     if status == 429:
         raise ProviderUnavailableError("The provider is limiting requests. Try again shortly.")
     raise ProviderUnavailableError(
         f"The provider answered with an error: {status}{' ' + said if said else ''}")
+
+
+def _said(parsed: Any) -> str:
+    """The reason a provider gave, whatever shape it came in.
+
+    OpenAI's shape is `{"error": {"message": ...}}`. Gemini's compatible API
+    wraps the same thing in a list, and its first live test here reported a
+    bare "400" with the reason thrown away (2026-12-01). Some servers send
+    `{"error": "text"}` or `{"message": ...}`.
+    """
+    if isinstance(parsed, list):
+        parsed = next((x for x in parsed if isinstance(x, dict)), None)
+    if not isinstance(parsed, dict):
+        return ""
+    err = parsed.get("error", parsed.get("message"))
+    if isinstance(err, dict):
+        err = err.get("message") or err.get("status") or ""
+    return _short(err or "")
 
 
 async def _openai_reply(p: Provider) -> str:
