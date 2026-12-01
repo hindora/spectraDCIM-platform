@@ -198,12 +198,14 @@ drawer with the page's own subject, never a new chat style. The plan is
 
 ### What it looks like
 
-- A transcript, not a messenger: no bubbles, no avatars, no left/right
-  alignment. Entries hang from one hairline rule with a 7px mark each - an
-  outlined square for the reader, a filled accent dot for the assistant, an
-  outlined ring for an answer that is waiting or was not shown. Above each,
-  who and when in 11.5px `--text-faint`. The question is 13px/600; the
-  answer 13px/1.55 `--text`.
+- Two sides (operator's rule, 2026-12-01): the reader's question at the
+  RIGHT, the assistant's answer from the LEFT. The question sits in one
+  quiet box (`--bg-inset`, 1px `--border`, at most 86% wide, its
+  bottom-right corner squared). The answer is plain text with no box, at
+  up to 96% of the width, because it is what gets read and quoted. No
+  avatars. Above each, who and when in 11.5px `--text-faint`; the
+  assistant's name carries a 7px accent dot, hollow for an answer that was
+  not shown. Both 13px/1.55.
 - Tokens only, as everywhere. Accent marks the assistant and what opens;
   `--ok`, `--warn`, `--critical` only on an action card's outcome.
 - The head: `ASSISTANT` in the panel-heading style with its tools on the

@@ -295,6 +295,7 @@ export function AssistantPanel({ inc, onAlarm, onClose }: {
               <>
                 <Question text={unsaved.question} />
                 <div className="as-answer is-unavailable">
+                  <span className="as-who">Assistant</span>
                   <p>{unsaved.answer.text}</p>
                   {unsaved.answer.reason && <p className="as-foot">{unsaved.answer.reason}</p>}
                   <button type="button" onClick={() => submit(unsaved.question)}>Try again</button>
@@ -305,6 +306,7 @@ export function AssistantPanel({ inc, onAlarm, onClose }: {
               <>
                 <Question text={asking} />
                 <div className="as-answer is-pending" role="status">
+                  <span className="as-who">Assistant</span>
                   <span className="as-working">
                     {waited < 4 ? 'Reading the incident…' : 'Working on an answer…'}
                   </span>

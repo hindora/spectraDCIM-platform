@@ -1,9 +1,9 @@
 /* The assistant: a drawer on the incident page's right edge. Tokens only.
 
-   It is a transcript, not a messenger. A question and its answer are entries
-   down one rule, the way the page's timeline is: who, when, then the text.
-   No bubbles - an answer is something to read and quote, with its sources
-   and its tools under it. */
+   The reader's questions at the right, the assistant's answers from the
+   left. A question is short and sits in a quiet box; an answer is something
+   to read and quote, so it is plain text at nearly the full width, with its
+   sources and its tools under it. */
 
 .as-panel { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; padding: 14px 18px 16px; }
 
@@ -40,24 +40,29 @@
   scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
 }
 
-.as-question, .as-answer { position: relative; padding-left: 18px; min-width: 0; font-size: 13px; line-height: 1.55; }
-/* The rule the entries hang from, and each entry's mark on it. */
-.as-question::after, .as-answer::after {
-  content: ''; position: absolute; left: 3px; top: 16px; bottom: -14px; width: 1px; background: var(--border);
+/* Two sides: what the reader asked sits at the right in a quiet box, what
+   the assistant answered runs from the left at nearly the full width - an
+   answer is the thing being read, so it gets the room. */
+.as-question, .as-answer { min-width: 0; font-size: 13px; line-height: 1.55; }
+.as-question { align-self: flex-end; max-width: 86%; display: flex; flex-direction: column; align-items: flex-end; }
+.as-answer { align-self: flex-start; width: 100%; max-width: 96%; }
+
+.as-who { display: block; margin-bottom: 3px; font-size: 11.5px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.as-who time { font: inherit; }
+/* The assistant's mark: one accent dot before its name. Hollow while an
+   answer is waiting, or was not shown. */
+.as-answer > .as-who::before {
+  content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; box-sizing: border-box;
+  border-radius: 50%; background: var(--accent); vertical-align: 1px;
 }
-.as-thread > :last-child::after, .as-answer:has(+ .as-next)::after { display: none; }
-.as-question::before, .as-answer::before {
-  content: ''; position: absolute; left: 0; top: 6px; width: 7px; height: 7px; box-sizing: border-box;
-}
-.as-question::before { border: 1.5px solid var(--text-faint); border-radius: 1px; }
-.as-answer::before { background: var(--accent); border-radius: 50%; }
-.as-answer.is-refused::before, .as-answer.is-unavailable::before, .as-answer.is-pending::before {
+.as-answer.is-refused > .as-who::before, .as-answer.is-unavailable > .as-who::before {
   background: none; border: 1.5px solid var(--border-strong);
 }
-
-.as-who { display: block; margin-bottom: 2px; font-size: 11.5px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
-.as-who time { font: inherit; }
-.as-question p { margin: 0; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.as-question p {
+  margin: 0; padding: 7px 11px; color: var(--text); overflow-wrap: anywhere;
+  background: var(--bg-inset); border: 1px solid var(--border);
+  border-radius: var(--radius) var(--radius) 2px var(--radius);
+}
 .as-answer p { margin: 0 0 6px; }
 .as-answer p:last-child { margin-bottom: 0; }
 .as-answer.is-refused, .as-answer.is-unavailable { color: var(--text-muted); }
@@ -65,6 +70,8 @@
 
 /* Waiting: what is happening, how long it has been, and a bar that moves. */
 .as-answer.is-pending { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: baseline; }
+.as-answer.is-pending > .as-who { grid-column: 1 / -1; margin-bottom: -3px; }
+.as-answer.is-pending > .as-who::before { background: none; border: 1.5px solid var(--border-strong); }
 .as-working { color: var(--text-muted); }
 .as-progress { grid-column: 1 / -1; height: 2px; border-radius: 1px; background: var(--bg-inset); overflow: hidden; position: relative; }
 .as-progress::after {
@@ -132,7 +139,7 @@
 .as-starters button:hover b { color: var(--accent); }
 .as-starters button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-.as-next { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 18px; }
+.as-next { display: flex; flex-wrap: wrap; gap: 6px; }
 .as-next .as-label { flex-basis: 100%; margin-bottom: 0; }
 .as-next button {
   height: auto; padding: 4px 9px; font: inherit; font-size: 12px; line-height: 1.4; text-align: left; white-space: normal;
