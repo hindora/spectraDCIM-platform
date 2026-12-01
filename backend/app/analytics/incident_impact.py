@@ -142,7 +142,10 @@ async def _rooms(session: AsyncSession, incident_id: str) -> list[dict[str, Any]
             SELECT id FROM alarm WHERE released_from_incident = CAST(:id AS uuid)
         )
         SELECT r.id::text AS room_id, r.name AS room_name,
-               count(DISTINCT a.device_id) AS devices, count(*) AS alarms
+               count(DISTINCT a.device_id) AS devices, count(*) AS alarms,
+               -- Devices of the incident that stand in a rack: whether this
+               -- is a room whose intake air the incident could have touched.
+               count(DISTINCT a.device_id) FILTER (WHERE d.rack_id IS NOT NULL) AS racked
           FROM ids
           JOIN alarm a ON a.id = ids.id
           JOIN device d ON d.id = a.device_id
@@ -171,9 +174,11 @@ async def impact(session: AsyncSession, incident_id: str,
         "bucket_s": _BUCKET_S.get(label, 60),
         "limit_c": BAND_HIGH_C, "allowable_c": ALLOWABLE_HIGH_C,
         "rooms": [], "rooms_total": 0, "live": live,
-        # Rooms with racks in them and no intake reading in the window: said,
-        # so a hall is never silently absent. A plant room has no racks and
-        # no air to speak of, and is in neither list.
+        # Rooms where the incident reached equipment in racks and there is no
+        # intake reading in the window: said, so a hall is never silently
+        # absent. A plant room, where what the incident touched is the plant
+        # itself, has no intake air in question and is in neither list - a
+        # controller in a rack beside the chillers does not make it a hall.
         "unmeasured": [],
     }
     rooms = await _rooms(session, incident_id)
@@ -197,7 +202,6 @@ async def impact(session: AsyncSession, incident_id: str,
     if not devices:
         return out
     room_of = {d["id"]: d["room_id"] for d in devices}
-    racked = set(room_of.values())
     metric_ids = (await session.execute(text(
         "SELECT id FROM metric WHERE key = ANY(:keys)"),
         {"keys": list(INTAKE_METRICS)})).scalars().all()
@@ -234,12 +238,12 @@ async def impact(session: AsyncSession, incident_id: str,
     for room in rooms:
         points = by_room.get(room["room_id"])
         if not points:
-            if room["room_id"] in racked:
+            if room.get("racked"):
                 out["unmeasured"].append({"room_id": room["room_id"],
                                           "room_name": room["room_name"]})
             continue
         read.append({
-            **room, "sensors": sensors[room["room_id"]],
+            **{k: v for k, v in room.items() if k != "racked"}, "sensors": sensors[room["room_id"]],
             **summarise(points, opened, live=live),
             "points": [[t, round(v, 2)] for t, v in points],
         })

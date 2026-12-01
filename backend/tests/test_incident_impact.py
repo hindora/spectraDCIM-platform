@@ -74,7 +74,8 @@ def test_the_read_is_bounded_and_ignores_sensors_that_report_nothing():
     sql = rooms.split('text("""')[1]
     assert sql.count("UNION") == 2 and " OR " not in sql
     # A racked room with no reading is named; a plant room is in neither list.
-    assert '"unmeasured"' in src and "in racked" in src
+    assert '"unmeasured"' in src and 'room.get("racked")' in src
+    assert "FILTER (WHERE d.rack_id IS NOT NULL) AS racked" in rooms
     # Answers kept from before this are not served.
     assert imp.CACHE_PREFIX.endswith(":v2:")
     # Driven from the rooms' devices by the rollup's own key, never a scan of
