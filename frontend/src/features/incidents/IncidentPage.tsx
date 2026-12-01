@@ -807,7 +807,10 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
     queryFn: many(failedChillers, 'water_supply_temp'),
     enabled: failedChillers.length > 0, retry: false,
   });
-  const supplySeries = lines(supplyHist.data, (x) => !/cond/i.test(x.instance ?? ''));
+  // Named by the machine alone: beside a setpoint the chart is "mixed", and
+  // each line would read "Water Supply Temperature - CHL1-DC2-CP".
+  const supplySeries = lines(supplyHist.data, (x) => !/cond/i.test(x.instance ?? ''))
+    .map((x) => ({ ...x, metric: x.instance ?? x.metric, instance: '' }));
 
   // 2. The cause's own readings. For a chiller, the chilled water it sends
   //    out and takes back - not the condenser side, which says nothing here.
