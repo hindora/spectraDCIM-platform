@@ -71,7 +71,7 @@ const CAUSE: Record<string, { glyph: 'cooling' | 'power'; word: string }> = {
  *  load, a PDU its current. Unknown classes fall back to intake air. */
 function rootMetrics(deviceType: string | null | undefined): string[] {
   const t = (deviceType ?? '').toLowerCase();
-  if (t.includes('chiller') || t.includes('cdu')) return ['water_supply_temp', 'water_return_temp'];
+  if (t.includes('chiller') || t.includes('cdu')) return ['water_supply_temp', 'water_return_temp', 'water_setpoint_temp'];
   if (t.includes('crah') || t.includes('crac') || t.includes('ahu')) return ['supply_air_temp', 'return_air_temp'];
   if (t.includes('ups')) return ['load_pct'];
   if (t.includes('pdu') || t.includes('rpp') || t.includes('panel')) return ['current'];
@@ -805,8 +805,14 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
     queryFn: () => api.history(root!.device_id, rootMetricsList, startIso, endIso),
     enabled: Boolean(root), retry: false,
   });
-  const rootSeries = (rootHist.data?.series ?? []).filter((s) => s.points.length > 0
+  const rootAll = (rootHist.data?.series ?? []).filter((s) => s.points.length > 0
     && !(isChiller(root?.device_type) && /cond/i.test(s.instance ?? '')));
+  // The setpoint is what the water is measured against, not a third thing
+  // measured: a reference. It also keeps the frame honest - without it a
+  // tenth of a degree of sensor noise filled the whole height.
+  const rootSeries = rootAll.filter((s) => !/setpoint/i.test(s.metric));
+  const rootReference = rootAll.filter((s) => /setpoint/i.test(s.metric))
+    .map((s) => ({ ...s, metric: 'Setpoint', instance: '' }));
   const rootCaption = !root ? '' : isChiller(root.device_type)
     ? `${root.device_name}: chilled water, supply and return`
     : `${root.device_name}: ${rootSeries.length
@@ -875,7 +881,7 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
             <Maxable title={rootCaption}>
               <TimeChart series={rootSeries} unit={rootSeries[0].unit}
                          bucketMs={BUCKET_MS[rootHist.data.interval] ?? 60_000}
-                         marks={rootMarks} window={win} fit />
+                         reference={rootReference} marks={rootMarks} window={win} fit />
             </Maxable>
           )}
         </div>
