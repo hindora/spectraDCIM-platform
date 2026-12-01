@@ -306,6 +306,11 @@ button.ip-ev-title:hover { text-decoration: underline; }
 /* The shape of the incident, full width above the two columns, and the
    maximize glyph each chart on the page carries at its top-right. */
 .ip-shape-card { margin-bottom: 0; }
+/* The chart is the card's width, as it is when maximized: capped at its
+   drawn size it left a third of the card empty. */
+.ip-shape-card .chart-wrap,
+.ip-shape-card .chart { max-width: none; }
+.ip-shape-card .chart { display: block; }
 .ip-shape-card .ip-chart-cap { margin: 6px 0 0; }
 .ip-maxable { position: relative; min-width: 0; }
 .ip-maxable > .ip-max { position: absolute; top: 2px; right: 2px; z-index: 1; }

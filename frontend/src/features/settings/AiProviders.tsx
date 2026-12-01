@@ -450,7 +450,9 @@ function EquipmentActions() {
   });
   if (q.error) return <Notice tone="error">Could not load the assistant's settings: {errText(q.error)}</Notice>;
   if (!q.data) return null;
-  const on = q.data.device_actions;
+  // What was just clicked, while it is being saved: the box follows the
+  // hand, and falls back to the stored value if the save is refused.
+  const on = save.isPending && save.variables !== undefined ? save.variables : q.data.device_actions;
   return (
     <fieldset className="proto">
       <legend>Actions on equipment</legend>
