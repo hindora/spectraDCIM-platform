@@ -7,7 +7,7 @@
  *  floorplan/glyphs.tsx), so a button in the page head and a tile in the
  *  panel are visibly one family. */
 
-export type ActionGlyphKind = 'edit' | 'cube' | 'tag' | 'open' | 'check' | 'clock';
+export type ActionGlyphKind = 'edit' | 'cube' | 'tag' | 'open' | 'check' | 'clock' | 'ask';
 
 export function ActionGlyph({ kind, size = 16 }: { kind: ActionGlyphKind; size?: number }) {
   const common = {
@@ -17,6 +17,14 @@ export function ActionGlyph({ kind, size = 16 }: { kind: ActionGlyphKind; size?:
     'aria-hidden': true, focusable: false as const, className: 'act-glyph',
   };
   switch (kind) {
+    // A speech bubble with its tail: something asked, and answered.
+    case 'ask':
+      return (
+        <svg {...common}>
+          <path d="M2.4 3.2h11.2v7.4H7.4l-3 2.8v-2.8h-2V3.2z" />
+          <path d="M5.4 6h5.2M5.4 8h3.4" />
+        </svg>
+      );
     // A pencil, tip down-left, the way one is held to a form.
     case 'edit':
       return (

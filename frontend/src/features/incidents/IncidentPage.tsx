@@ -1051,7 +1051,7 @@ function Rail(props: {
       {enabled && slot && createPortal(
         <button type="button" className="dv-act as-open" aria-expanded={open}
                 aria-controls="as-drawer" onClick={() => setOpen((v) => !v)}>
-          Ask assistant
+          <ActionGlyph kind="ask" />Ask assistant
         </button>, slot)}
       {enabled && open && createPortal(narrow ? (
         <div className="as-sheet-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
