@@ -3203,6 +3203,29 @@ export type LlmStatus =
 
 /** One lookup an answer made: which, whether it answered, and the ids it gave. */
 export interface AssistantLookup { tool: string; ok: boolean; ms: number; ids: string[] }
+/** An action the assistant put in front of its reader. It does nothing
+ *  until that person confirms it, once, before it expires. */
+export interface AssistantProposal {
+  id: string;
+  /** Its citation id, `P-1a2b3c4d`, as an answer writes it. */
+  ref: string;
+  kind: 'acknowledge' | 'create_ticket' | 'closing_note';
+  /** What it will do, in words, written when it was proposed. */
+  label: string;
+  /** The words on its confirm button. */
+  button: string;
+  alarm_id: string | null;
+  /** A closing note's text, which the reader may edit before saving. */
+  note: string | null;
+  state: 'proposed' | 'in_progress' | 'succeeded' | 'requested' | 'failed'
+       | 'dismissed' | 'expired' | 'withdrawn';
+  /** Why it failed, as a sentence. */
+  detail: string | null;
+  result: Record<string, unknown> | null;
+  created_at: string;
+  expires_at: string;
+  decided_at: string | null;
+}
 /** A question, or an answer, as the page shows it. */
 export interface AssistantMessage {
   id: number;
@@ -3217,6 +3240,8 @@ export interface AssistantMessage {
   helpful: boolean | null;
   created_at: string;
   lookups: AssistantLookup[];
+  /** Actions this answer put in front of the reader, as cards. */
+  proposals: AssistantProposal[];
   /** Where the time went, on an answer: requests made of the model, how
    *  long it took to answer them, and the whole question end to end. */
   requests: number | null;
@@ -6213,6 +6238,16 @@ export const api = {
       // answer are the times on the page.
       method: 'POST', body: JSON.stringify({
         text, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }) }),
+  /** Carry out a proposed action as yourself. Resolves even when the action
+   *  was refused: the proposal comes back `failed` with the reason. `acted`
+   *  is false when it had already been decided or had run out of time. */
+  assistantConfirm: (proposalId: string, note?: string) =>
+    request<{ proposal: AssistantProposal; acted: boolean }>(
+      `/assistant/proposals/${proposalId}/confirm`, {
+        method: 'POST', body: JSON.stringify(note === undefined ? {} : { note }) }),
+  assistantDismiss: (proposalId: string) =>
+    request<{ proposal: AssistantProposal }>(
+      `/assistant/proposals/${proposalId}/dismiss`, { method: 'POST' }),
   assistantFeedback: (messageId: number, helpful: boolean) =>
     request<{ ok: boolean }>(`/assistant/messages/${messageId}/feedback`, {
       method: 'POST', body: JSON.stringify({ helpful }) }),

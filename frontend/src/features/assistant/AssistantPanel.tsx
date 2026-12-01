@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
   ApiError, api, atLeast, type AnomalyIncidentDetail, type AssistantAnswer,
-  type AssistantConversation, type AssistantMessage, type LlmStatus,
+  type AssistantConversation, type AssistantMessage, type AssistantProposal, type LlmStatus,
 } from '../../api/client';
 import { Notice } from '../../components/Notice';
 import { humanise } from '../../lib/format';
@@ -145,7 +145,7 @@ export function AssistantPanel({ inc, status, onAlarm }: {
         <div className="as-thread" role="log" aria-live="polite" aria-label="Conversation">
           {conv.messages.map((m) => (m.role === 'user'
             ? <Question key={m.id} text={m.text} at={m.created_at} />
-            : <Answer key={m.id} m={m} sources={sources} open={open} />))}
+            : <Answer key={m.id} m={m} sources={sources} open={open} incidentId={inc.id} />))}
           {unsaved && (
             <>
               <Question text={unsaved.question} />
@@ -231,9 +231,14 @@ const STATUS_NOTE: Record<string, string> = {
   gave_up: 'The model kept looking things up and did not reach an answer.',
 };
 
-function Answer({ m, sources, open }: {
-  m: AssistantMessage; sources: (id: string) => Source; open: boolean;
+function Answer({ m, sources: named, open, incidentId }: {
+  m: AssistantMessage; sources: (id: string) => Source; open: boolean; incidentId: string;
 }) {
+  // A proposal's id names the card under this answer.
+  const sources = (id: string): Source => {
+    const card = id.startsWith('P-') ? (m.proposals ?? []).find((p) => p.ref === id) : undefined;
+    return card ? { id, label: `Suggested: ${card.label}` } : named(id);
+  };
   const [showSources, setShowSources] = useState(false);
   const [helpful, setHelpful] = useState<boolean | null>(m.helpful);
   const vote = useMutation({
@@ -256,6 +261,9 @@ function Answer({ m, sources, open }: {
           <Body text={unconfirmed} sources={sources} />
         </div>
       )}
+      {(m.proposals ?? []).map((card) => (
+        <ProposalCard key={card.id} card={card} incidentId={incidentId} />
+      ))}
       {!answered && m.status && STATUS_NOTE[m.status] && (
         <p className="as-foot">{STATUS_NOTE[m.status]} Try rewording, or use the tabs below the page.</p>
       )}
@@ -296,6 +304,95 @@ function Answer({ m, sources, open }: {
             </li>
           ))}
         </ul>
+      )}
+    </div>
+  );
+}
+
+/** What a card says once it is no longer waiting. */
+function outcome(card: AssistantProposal): string {
+  const key = typeof card.result?.issue_key === 'string' ? card.result.issue_key : null;
+  switch (card.state) {
+    case 'in_progress': return 'Working…';
+    case 'succeeded':
+      return card.kind === 'acknowledge' ? 'Acknowledged.'
+        : card.kind === 'create_ticket' ? (key ? `Ticket ${key} is already open for this alarm.` : 'Ticket created.')
+          : 'Closing note saved.';
+    case 'requested':
+      return 'Ticket requested. Its number appears on the alarm once the ticket exists.';
+    case 'failed': return `Not done. ${card.detail ?? 'It was refused.'}`;
+    case 'dismissed': return 'Dismissed.';
+    case 'expired': return 'This suggestion expired. Ask again if you still want it.';
+    default: return '';
+  }
+}
+
+/** An action the assistant put in front of the reader (docs/41 13.3).
+ *
+ *  It is the page's own action area, not chat text: it says exactly what
+ *  will happen, its button names the action, and nothing happens until the
+ *  button is pressed. Confirming runs the same handler the page's own
+ *  button runs, as the person who pressed it. */
+function ProposalCard({ card: given, incidentId }: { card: AssistantProposal; incidentId: string }) {
+  const qc = useQueryClient();
+  const [card, setCard] = useState(given);
+  useEffect(() => setCard(given), [given]);
+  const [note, setNote] = useState(given.note ?? '');
+  const [, tick] = useState(0);
+  const waiting = card.state === 'proposed';
+  useEffect(() => {
+    if (!waiting) return;
+    const t = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [waiting]);
+  const left = Math.round((new Date(card.expires_at).getTime() - Date.now()) / 1000);
+  const expired = waiting && left <= 0;
+
+  const settle = (next: AssistantProposal) => {
+    setCard(next);
+    // What it changed is on the page behind the conversation.
+    void qc.invalidateQueries({ queryKey: ['assistant-conversation', incidentId] });
+    void qc.invalidateQueries({ queryKey: ['anomaly-incident', incidentId] });
+    void qc.invalidateQueries({ queryKey: ['alarm'] });
+    void qc.invalidateQueries({ queryKey: ['alarm-ticket'] });
+  };
+  const confirm = useMutation({
+    mutationFn: () => api.assistantConfirm(card.id, card.kind === 'closing_note' ? note : undefined),
+    onSuccess: (r) => settle(r.proposal),
+  });
+  const dismiss = useMutation({
+    mutationFn: () => api.assistantDismiss(card.id),
+    onSuccess: (r) => settle(r.proposal),
+  });
+  const busy = confirm.isPending || dismiss.isPending;
+  const state = expired ? 'expired' : card.state;
+  const shownCard = { ...card, state } as AssistantProposal;
+  const tone = state === 'failed' ? ' is-failed' : state === 'succeeded' || state === 'requested' ? ' is-done' : '';
+
+  return (
+    <div className={`as-card${tone}`} role="group" aria-label={`Suggested action: ${card.label}`}>
+      <span className="as-label">Suggested action</span>
+      <p className="as-card-what">{card.label}</p>
+      {card.kind === 'closing_note' && (state === 'proposed' ? (
+        <textarea className="as-card-note" value={note} rows={4} maxLength={2000} disabled={busy}
+                  aria-label="Closing note" onChange={(e) => setNote(e.target.value)} />
+      ) : (card.note && <p className="as-card-quote">{card.note}</p>))}
+      {state === 'proposed' ? (
+        <div className="as-card-row">
+          <button type="button" className="primary" disabled={busy || (card.kind === 'closing_note' && note.trim().length < 3)}
+                  onClick={() => confirm.mutate()}>
+            {confirm.isPending ? 'Working…' : card.button}
+          </button>
+          <button type="button" disabled={busy} onClick={() => dismiss.mutate()}>Dismiss</button>
+          <span className="as-foot">
+            expires in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
+          </span>
+        </div>
+      ) : (
+        <p className="as-card-outcome" role="status">{outcome(shownCard)}</p>
+      )}
+      {(confirm.error || dismiss.error) && (
+        <p className="as-card-outcome is-error" role="alert">{errText(confirm.error ?? dismiss.error)}</p>
       )}
     </div>
   );

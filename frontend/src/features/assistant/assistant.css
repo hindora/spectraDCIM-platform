@@ -80,3 +80,27 @@
   background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius);
 }
 .as-ask textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+/* A suggested action. The page's own action area, not chat text: a solid
+   edge, its own label, and a button that names what it does. */
+.as-card {
+  margin-top: 9px; padding: 9px 10px; border-radius: var(--radius);
+  background: var(--bg-raised); border: 1px solid var(--border-strong);
+}
+.as-card.is-done { border-color: var(--ok); }
+.as-card.is-failed { border-color: var(--warn); }
+.as-card-what { margin: 0 0 8px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.as-card-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.as-card-row .as-foot { margin-left: auto; }
+.as-card-note {
+  display: block; width: 100%; margin: 0 0 8px; padding: 7px 9px; resize: vertical;
+  font: inherit; font-size: 13px; line-height: 1.45; color: var(--text);
+  background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.as-card-quote {
+  margin: 0 0 8px; padding-left: 9px; border-left: 2px solid var(--border-strong);
+  color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.as-card-outcome { margin: 0; color: var(--text-muted); }
+.as-card.is-done .as-card-outcome { color: var(--text); }
+.as-card-outcome.is-error { color: var(--critical); margin-top: 6px; }
