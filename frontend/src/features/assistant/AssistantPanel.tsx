@@ -39,7 +39,11 @@ function errText(e: unknown): string {
 }
 const errCode = (e: unknown) => (e instanceof ApiError ? (e.detail?.code as string | undefined) : undefined);
 
-const clock = (iso: string | null | undefined) => (iso ? iso.slice(11, 16) : '');
+/** A stored time, in the reader's own zone, as the rest of the page shows it. */
+const clock = (iso: string | null | undefined) => (iso
+  ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '');
+/** A time the summary wrote: already in the reader's zone, so read as written. */
+const written = (iso: string | null | undefined) => (iso ? iso.slice(11, 16) : '');
 
 export function AssistantPanel({ inc, status, onAlarm }: {
   inc: AnomalyIncidentDetail; status: Enabled; onAlarm: (id: string) => void;
@@ -347,7 +351,7 @@ function useSources(inc: AnomalyIncidentDetail, summary: Record<string, unknown>
     for (const g of s.conditions_by_kind ?? []) {
       put(g.id, `${g.alarms.toLocaleString()} × ${humanise(g.condition)} on ${humanise(g.device_type)}`);
     }
-    for (const t of s.timeline ?? []) put(t.id, `${clock(t.at)} ${t.what}`);
+    for (const t of s.timeline ?? []) put(t.id, `${written(t.at)} ${t.what}`);
     for (const h of s.earlier_incidents_on_this_machine ?? []) {
       const earlier = (inc.record?.earlier ?? []).find((e) => h.id === `H-${e.id.slice(0, 8)}`);
       put(h.id, `Earlier incident: ${h.title}`,

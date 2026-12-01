@@ -287,3 +287,24 @@ def test_a_resolved_incident_does_not_say_its_cause_is_still_open():
     assert correlator.settled_summary(None) is None
     src = inspect.getsource(correlator.get_incident)
     assert 'out.get("state") == "resolved"' in src and "settled_summary" in src
+
+
+def test_times_are_written_in_the_readers_own_zone():
+    """The page shows local time. An answer that said 09:40 beside a chart
+    that said 15:10 was one moment in two zones."""
+    inc = incident(20)
+    kolkata = scope_for(inc)
+    kolkata.tz = "Asia/Kolkata"
+    s = asyncio.run(tools.call(kolkata, "get_incident_summary", {}))
+    # T0 is 09:37:29 UTC, which is 15:07:29 in Kolkata.
+    assert s["incident"]["opened_at"] == "2026-11-30T15:07:29+05:30"
+    assert s["timeline"][0]["at"].startswith("2026-11-30T15:07:29")
+    assert s["data"]["times_are_in"] == "Asia/Kolkata"
+    listed = asyncio.run(tools.call(kolkata, "list_alarms", {"part": "cause"}))
+    assert listed["alarms"][0]["raised_at"].endswith("+05:30")
+    # No zone, or something that is not one, means UTC - never an error.
+    for bad in (None, "", "Mars/Olympus", "../../etc/passwd"):
+        plain = scope_for(inc)
+        plain.tz = bad
+        out = asyncio.run(tools.call(plain, "get_incident_summary", {}))
+        assert out["incident"]["opened_at"] == "2026-11-30T09:37:29+00:00", bad

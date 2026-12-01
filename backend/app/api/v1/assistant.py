@@ -54,11 +54,13 @@ async def list_tools(_: Principal = Depends(require_role("operator"))) -> dict[s
             summary="The incident as the assistant is shown it")
 async def incident_summary(
     incident_id: str,
+    tz: str | None = None,
     session: AsyncSession = Depends(get_session),
     redis: Redis = Depends(get_redis),
     principal: Principal = Depends(require_role("operator")),
 ) -> dict[str, Any]:
     scope = _scope(incident_id, session, principal, redis)
+    scope.tz = tz
     result = await tools.call(scope, "get_incident_summary", {})
     if "error" in result:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "incident not found")
@@ -179,6 +181,9 @@ async def get_conversation(
 class Ask(BaseModel):
     model_config = {"extra": "forbid"}
     text: str = Field(min_length=1, max_length=2000)
+    #: The browser's time zone (an IANA name), so times in the answer read
+    #: as the times on the page do. Anything that is not a zone means UTC.
+    tz: str | None = Field(None, max_length=64)
 
 
 @router.post("/conversations/{conversation_id}/messages", summary="Ask a question")
@@ -227,6 +232,7 @@ async def ask(
             "code": "busy"})
     try:
         scope = _scope(conv["incident_id"], session, principal, redis)
+        scope.tz = body.tz
         history = await store.history(session, conversation_id)
         try:
             reply = await loop.answer(scope, provider, history, question)

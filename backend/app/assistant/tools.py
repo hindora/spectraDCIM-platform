@@ -58,6 +58,9 @@ class Scope:
     username: str
     role: str
     now: datetime = field(default_factory=lambda: datetime.now(UTC))
+    #: The reader's time zone, as the browser names it. Every time a lookup
+    #: returns is written in it.
+    tz: str | None = None
     #: Where a closed incident's impact is kept once read. Optional: without
     #: it every read goes to the rollups, which is correct and can be slow.
     redis: Any = None
@@ -158,6 +161,7 @@ def _check(tool: Tool, args: Any) -> str | None:
 async def call(scope: Scope, name: str, args: Any) -> dict[str, Any]:
     """Run one lookup. Never raises: whatever goes wrong comes back as a
     sentence the model can read and the operator can be shown."""
+    summ.READER_TZ.set(summ.reader_zone(scope.tz))
     tool = TOOLS.get(name)
     if tool is None:
         return _bad(f"there is no tool called {summ.clip(name, 40)}. "
@@ -349,7 +353,7 @@ async def _get_readings(scope: Scope, args: dict[str, Any]) -> dict[str, Any]:
         step = max(1, len(points) // MAX_POINTS)
 
         def at(ms: float) -> str:
-            return datetime.fromtimestamp(ms / 1000, UTC).isoformat(timespec="seconds")
+            return summ.stamp(datetime.fromtimestamp(ms / 1000, UTC))
 
         out.append({
             # A token with no spaces, so it can be cited inside brackets.
@@ -366,8 +370,7 @@ async def _get_readings(scope: Scope, args: dict[str, Any]) -> dict[str, Any]:
     if not out:
         return _bad(f"no {metric} was recorded for that device across this incident")
     return {"device": summ.device_ref(device_id), "metric": metric,
-            "from": start.isoformat(timespec="seconds"),
-            "to": end.isoformat(timespec="seconds"),
+            "from": summ.stamp(start), "to": summ.stamp(end),
             "each_point_is": interval, "series": out[:6]}
 
 
@@ -435,7 +438,7 @@ async def _similar(scope: Scope, _: dict[str, Any]) -> dict[str, Any]:
 async def _data_age(scope: Scope, _: dict[str, Any]) -> dict[str, Any]:
     h = await scope.health()
     return {
-        "id": "DATA", "read_at": scope.now.isoformat(timespec="seconds"),
+        "id": "DATA", "read_at": summ.stamp(scope.now),
         "newest_reading_age_s": h.get("telemetry_age_s"),
         "readings_are_stale": h.get("telemetry_stale"),
         "trusted_up_to_s": h.get("telemetry_trusted_s"),

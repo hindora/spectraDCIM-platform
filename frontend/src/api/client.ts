@@ -6189,14 +6189,18 @@ export const api = {
    *  rejects only when the question was not accepted (limit, full, off). */
   assistantAsk: (conversationId: string, text: string) =>
     request<AssistantAnswer>(`/assistant/conversations/${conversationId}/messages`, {
-      method: 'POST', body: JSON.stringify({ text }) }),
+      // The reader's zone goes with the question, so the times in the
+      // answer are the times on the page.
+      method: 'POST', body: JSON.stringify({
+        text, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }) }),
   assistantFeedback: (messageId: number, helpful: boolean) =>
     request<{ ok: boolean }>(`/assistant/messages/${messageId}/feedback`, {
       method: 'POST', body: JSON.stringify({ helpful }) }),
   /** The incident as the model is shown it, for the names behind its ids. */
   assistantSummary: (incidentId: string) =>
     request<{ summary: Record<string, unknown>; ids: string[]; bytes: number }>(
-      `/assistant/incidents/${incidentId}/summary`),
+      `/assistant/incidents/${incidentId}/summary?tz=${
+        encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`),
 
   llmStatus: () => request<LlmStatus>('/settings/llm/status'),
   llmKinds: () => request<{ kinds: LlmKind[];

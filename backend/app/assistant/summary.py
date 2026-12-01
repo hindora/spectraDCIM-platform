@@ -30,8 +30,10 @@ anything but a value.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime
+from contextvars import ContextVar
+from datetime import UTC, datetime, tzinfo
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 #: The ceiling on the summary, as JSON bytes. Roughly 6,000 tokens: small
 #: enough to send with every question, large enough for a site-wide failure.
@@ -91,9 +93,33 @@ def _ts(value: Any) -> datetime | None:
         return None
 
 
+#: The time zone times are written in for whoever is reading. The page shows
+#: the reader's local time; an answer that said 09:40 beside a chart that
+#: said 15:10 was the same moment in two zones (2026-12-01, first look at
+#: the panel). Set per question from the browser's own zone; UTC without one.
+READER_TZ: ContextVar[tzinfo] = ContextVar("assistant_reader_tz", default=UTC)
+
+
+def reader_zone(name: str | None) -> tzinfo:
+    """A browser's IANA zone name as a zone, or UTC when it is not one."""
+    if name:
+        try:
+            return ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            pass
+    return UTC
+
+
+def stamp(t: datetime) -> str:
+    """A moment, written in the reader's zone with its offset."""
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=UTC)
+    return t.astimezone(READER_TZ.get()).isoformat(timespec="seconds")
+
+
 def iso(value: Any) -> str | None:
     t = _ts(value)
-    return t.isoformat(timespec="seconds") if t else None
+    return stamp(t) if t else None
 
 
 def minutes(a: Any, b: Any) -> int | None:
@@ -196,7 +222,7 @@ def _timeline(inc: dict[str, Any], failed: list[dict[str, Any]],
                 f"{clip(row.get('actor'), 40)} {action.replace('_', ' ')} "
                 f"{clip(row.get('device_name'), 60)} {row.get('alarm_type') or ''}".strip() + ".")
     ev.sort(key=lambda e: e[0])
-    return [{"id": f"T{i}", "at": t.isoformat(timespec="seconds"), "kind": kind, "what": what}
+    return [{"id": f"T{i}", "at": stamp(t), "kind": kind, "what": what}
             for i, (t, kind, what) in enumerate(ev[:MAX_TIMELINE], 1)]
 
 
@@ -333,7 +359,8 @@ def build(inc: dict[str, Any], impact: dict[str, Any] | None,
         "earlier_in_30_days": record.get("earlier_30d"),
         "intake_limit_c": (impact or {}).get("limit_c"),
         "data": {
-            "read_at": now.isoformat(timespec="seconds"),
+            "read_at": stamp(now),
+            "times_are_in": str(READER_TZ.get()),
             "telemetry_age_s": (health or {}).get("telemetry_age_s"),
             "telemetry_stale": (health or {}).get("telemetry_stale"),
             "note": "Readings are as old as telemetry_age_s. An open incident "
