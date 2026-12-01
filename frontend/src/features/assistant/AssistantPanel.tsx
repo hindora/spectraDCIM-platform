@@ -361,18 +361,17 @@ export function AssistantPanel({ inc, onAlarm, onClose }: {
                         setDraft(asked[asked.length - 1]);
                       }
                     }} />
-          <div className="as-ask-row">
-            <span className="as-foot">
-              {left <= 3 && conv.questions > 0
-                ? `${left} ${left === 1 ? 'question' : 'questions'} left in this conversation`
-                : asked.length && !draft ? 'Enter to ask · ↑ for your last question'
-                  : 'Enter to ask · Shift+Enter for a new line'}
-            </span>
-            <button type="submit" className="primary as-send" disabled={!draft.trim() || !!asking}>
-              <Glyph kind="send" />{asking ? 'Asking…' : 'Ask'}
-            </button>
-          </div>
+          <button type="submit" className="primary as-send" aria-label="Ask" title="Ask (Enter)"
+                  disabled={!draft.trim() || !!asking}>
+            <Glyph kind="send" />
+          </button>
         </form>
+      )}
+      {/* Said only when it matters: the last three questions of a conversation. */}
+      {conv && !full && left <= 3 && conv.questions > 0 && (
+        <p className="as-foot as-left">
+          {left} {left === 1 ? 'question' : 'questions'} left in this conversation
+        </p>
       )}
     </section>
   );

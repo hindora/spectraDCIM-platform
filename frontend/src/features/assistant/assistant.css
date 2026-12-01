@@ -160,18 +160,18 @@
 /* --------------------------------------------------------------- composer */
 
 .as-ask {
-  display: grid; gap: 4px; padding: 8px 9px 7px;
+  display: flex; align-items: flex-end; gap: 8px; padding: 6px 6px 6px 10px;
   background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius);
 }
 .as-ask:focus-within { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .as-ask textarea {
-  display: block; width: 100%; min-width: 0; resize: none; field-sizing: content;
-  min-height: 22px; max-height: 132px; padding: 0;
+  display: block; flex: 1; min-width: 0; resize: none; field-sizing: content;
+  min-height: 22px; max-height: 132px; padding: 3px 0;
   font: inherit; font-size: 13px; line-height: 1.5; color: var(--text);
   background: none; border: none; outline: none;
 }
-.as-ask-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.as-send { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; font-size: 12px; }
+.as-send { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; }
+.as-left { margin: -6px 0 0; text-align: right; }
 
 /* A suggested action. The page's own action area, not chat text: a solid
    edge, its own label, and a button that names what it does. */

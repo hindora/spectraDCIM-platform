@@ -212,8 +212,8 @@ drawer with the page's own subject, never a new chat style. The plan is
   same line, and under them, full width with an ellipsis, what the
   conversation is about (the incident's title).
 - A tool is a glyph and its word (`.as-tool`: 26px, 12px, quiet until
-  hovered). Only the two votes are glyph-only, with `aria-label` and
-  `title`. Glyphs are the 16-unit grid at 1.4 stroke, drawn at 14px.
+  hovered). Only the two votes and the send button are glyph-only, with
+  `aria-label` and `title`. Glyphs are the 16-unit grid at 1.4 stroke, drawn at 14px.
 
 ### What it has, in this order
 
@@ -237,10 +237,12 @@ drawer with the page's own subject, never a new chat style. The plan is
 7. **Latest**: a pill at the bottom of the thread when the reader has
    scrolled up; new messages do not drag them down.
 8. **Composer**: one bordered box that takes the focus ring - a textarea
-   that grows to 132px, and under it a hint at the left and `Ask` at the
-   right. Enter asks, Shift+Enter breaks the line, Up in an empty box
-   brings back the last question. The hint becomes "N questions left" for
-   the last three. It takes focus when the drawer opens.
+   that grows to 132px and, at its right, a 28px send button that is the
+   up-arrow glyph alone (`aria-label="Ask"`). No hint line and no word on
+   the button (operator's rule, 2026-12-01). Enter asks, Shift+Enter
+   breaks the line, Up in an empty box brings back the last question.
+   "N questions left in this conversation" appears under the box for the
+   last three only. It takes focus when the drawer opens.
 
 ### What it never shows
 
