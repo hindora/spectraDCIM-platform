@@ -111,3 +111,9 @@ after the fact, and the system must work fully with it switched off.
 | Doc | Contents |
 |---|---|
 | `39-security-owasp-review.md` | **Findings, nothing fixed yet**, 2026-11-16: code review of backend, frontend, collector and deploy against the OWASP Top 10 (2021); verdict per category, every finding with severity, confidence and file:line, and a ranked fix checklist (F1-F21). Start with F1 user store, F2 login throttling, F3 dev collector config in packages. The simulator has its own in its repo, `docs/SECURITY_OWASP_REVIEW.md`. |
+
+## AI assistant (`41`)
+
+| File | What it is |
+|---|---|
+| `41-ai-assistant-plan.md` | **Plan, phase 1 built**, 2026-12-01: a chat assistant on the incident page, backed by a language model an administrator chooses in Settings (Anthropic, OpenAI, Gemini or a self-hosted one). Architecture, the provider settings module, the incident summary and read tools, source checking, actions as proposals a person confirms, safety, what leaves the site, audit findings, UI and UX design, and the build plan phase by phase. Phase 1 (Settings > AI providers) is built; the chat is not. Replaces the explainer (§9) and two exclusions of doc 38. |

@@ -3141,6 +3141,66 @@ export interface Instance {
 
 /** Settings > Notifications: the mail relay. The password never comes back -
  *  only whether one is saved. */
+/** A kind of model provider that can be configured (docs/41 section 4). */
+export interface LlmKind {
+  id: string;
+  label: string;
+  /** Who receives what is sent, for the sentence the form shows. */
+  recipient: string;
+  /** Used when the address is left empty; empty means one must be given. */
+  default_base_url: string;
+  needs_key: boolean;
+  /** A vendor's API: what is sent always leaves the site. */
+  vendor: boolean;
+  /** Suggestions for the model field. */
+  models: string[];
+  note: string;
+}
+/** A configured provider. The API key is never here: only that one is saved. */
+export interface LlmProvider {
+  id: string;
+  name: string;
+  kind: string;
+  kind_label: string;
+  recipient: string;
+  base_url: string;
+  effective_base_url: string;
+  model: string;
+  api_key_set: boolean;
+  api_key_hint: string | null;
+  on_site: boolean;
+  /** Whether a question, and the data used to answer it, leaves the site. */
+  leaves_site: boolean;
+  timeout_s: number;
+  is_active: boolean;
+  tested_at: string | null;
+  tested_ok: boolean | null;
+  tested_detail: string | null;
+  tested_ms: number | null;
+  tested_by: string | null;
+  updated_at: string | null;
+  updated_by: string | null;
+  /** On a save: the change needs a new test / took the provider out of use. */
+  retest_needed?: boolean;
+  taken_out_of_use?: boolean;
+}
+export interface LlmProviderBody {
+  kind?: string;
+  name: string;
+  model: string;
+  base_url: string;
+  /** Write-only. Absent keeps the saved key; an empty string removes it. */
+  api_key?: string;
+  on_site: boolean;
+  timeout_s: number;
+}
+/** What every page may know: whether the assistant is on, and where a
+ *  question would be sent. */
+export type LlmStatus =
+  | { enabled: false }
+  | { enabled: true; name: string; kind: string; kind_label: string;
+      recipient: string; model: string; leaves_site: boolean };
+
 export interface SmtpSettings {
   enabled: boolean;
   host: string;
@@ -6074,6 +6134,27 @@ export const api = {
   instance: () => request<Instance>('/instance'),
 
   organisation: () => request<OrganisationSetting>('/settings/organisation'),
+
+  llmStatus: () => request<LlmStatus>('/settings/llm/status'),
+  llmKinds: () => request<{ kinds: LlmKind[];
+                            limits: { timeout_s: [number, number]; default_timeout_s: number } }>(
+    '/settings/llm/kinds'),
+  llmProviders: () => request<{ providers: LlmProvider[] }>('/settings/llm/providers'),
+  createLlmProvider: (body: LlmProviderBody) =>
+    request<LlmProvider>('/settings/llm/providers', { method: 'POST', body: JSON.stringify(body) }),
+  updateLlmProvider: (id: string, body: LlmProviderBody) =>
+    request<LlmProvider>(`/settings/llm/providers/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteLlmProvider: (id: string) =>
+    request<void>(`/settings/llm/providers/${id}`, { method: 'DELETE' }),
+  /** Always resolves: a failed test is an answer (`ok: false`), not an error. */
+  testLlmProvider: (id: string) =>
+    request<{ ok: boolean; detail: string; ms: number; provider: LlmProvider }>(
+      `/settings/llm/providers/${id}/test`, { method: 'POST' }),
+  llmProviderModels: (id: string) =>
+    request<{ models: string[] }>(`/settings/llm/providers/${id}/models`),
+  activateLlmProvider: (id: string) =>
+    request<LlmProvider>(`/settings/llm/providers/${id}/activate`, { method: 'POST' }),
+  deactivateLlm: () => request<{ enabled: false }>('/settings/llm/deactivate', { method: 'POST' }),
 
   smtp: () => request<SmtpSettings>('/settings/smtp'),
   saveSmtp: (body: SmtpUpdate) =>

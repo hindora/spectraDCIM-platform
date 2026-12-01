@@ -11,6 +11,7 @@ import { PlatformHealth } from './features/platform/PlatformHealth';
 import { Appearance } from './features/settings/Appearance';
 import { Organisation } from './features/settings/Organisation';
 import { Notifications } from './features/settings/Notifications';
+import { AiProviders } from './features/settings/AiProviders';
 import { AnomalyDetectors } from './features/settings/AnomalyDetectors';
 import { Collectors } from './features/settings/Collectors';
 import { CollectorDetail } from './features/settings/CollectorDetail';
@@ -372,6 +373,7 @@ export default function App() {
             <Route path="anomaly-detectors" element={<AnomalyDetectors />} />
             <Route path="alarm-rules" element={<AlarmRules />} />
             <Route path="notifications" element={<Notifications />} />
+            <Route path="ai-providers" element={<AiProviders />} />
             <Route path="organisation" element={<Organisation />} />
             <Route path="appearance" element={<Appearance />} />
             <Route path="*" element={<NotFoundPage />} />

@@ -58,6 +58,11 @@ export const SETTINGS_NAV = [
     blurb: 'Who is emailed about which alarms, and the mail server it goes through',
   },
   {
+    to: 'ai-providers',
+    label: 'AI providers',
+    blurb: 'Which language model the assistant uses, and whether data leaves the site',
+  },
+  {
     to: 'anomaly-detectors',
     label: 'Anomaly detectors',
     blurb: 'Which checks run, how sensitive they are, and what they ignore',

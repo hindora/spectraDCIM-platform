@@ -19,6 +19,10 @@ dependencies = [
     "msgpack>=1.0",
     "zstandard>=0.22",
     "httpx>=0.27",
+    # Claude, for the assistant (docs/41). Imported only when a Claude
+    # provider is tested or used, so an install with no provider, or with a
+    # self-hosted one, never loads it.
+    "anthropic>=2.0",
     "structlog>=24.1",
     "PyJWT>=2.8",
     "passlib[bcrypt]>=1.7",
