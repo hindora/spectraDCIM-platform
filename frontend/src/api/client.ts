@@ -4932,6 +4932,9 @@ export interface IncidentImpact {
   /** Hottest first, at most twelve; `rooms_total` is how many had readings. */
   rooms: IncidentImpactRoom[];
   rooms_total: number;
+  /** Rooms the incident reached that hold racks and gave no intake reading
+   *  in the window. A plant room, with no racks, is in neither list. */
+  unmeasured?: { room_id: string; room_name: string | null }[];
 }
 
 export interface AnomalyIncidentDetail extends AnomalyIncident {

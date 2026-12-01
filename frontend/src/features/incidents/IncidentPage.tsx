@@ -647,12 +647,10 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
     start: ms(root.first_seen), end: root.cleared_at ? ms(root.cleared_at) : null,
     severity: root.severity, label: `${root.device_name} ${humanise(root.alarm_type)}`,
   }] : [];
-  // Rooms the incident reached that have no intake reading to give: rows
-  // of their own in the table, so four rooms reached is four rows.
-  const measured = new Set(rooms.map((r) => r.room_id));
-  const unmeasured = !data || data.rooms_total > rooms.length ? []
-    : (inc.evidence.by_room ?? []).filter((b) => b.room_id && !measured.has(b.room_id))
-        .map((b) => b.room_name ?? 'a room');
+  // Rooms with racks that gave no intake reading, as the server names
+  // them: rows of their own, so a hall is never silently absent. A plant
+  // room has no racks and is not one of them.
+  const unmeasured = (data?.unmeasured ?? []).map((r) => r.room_name ?? 'a room');
   // One scale for every room's chart, the limit included.
   const drawnValues = drawn.flatMap((r) => r.points.map((p) => p[1])).filter((v) => Number.isFinite(v));
   const shared: [number, number] | undefined = data && drawnValues.length
@@ -737,7 +735,7 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
                 {unmeasured.map((name) => (
                   <tr key={name} className="is-none">
                     <td>{name}</td>
-                    <td colSpan={open ? 5 : 4}>no intake-air sensors</td>
+                    <td colSpan={open ? 5 : 4}>no intake-air reading in this window</td>
                   </tr>
                 ))}
               </tbody>

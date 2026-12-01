@@ -55,7 +55,10 @@ _BUCKET_S = {"1m": 60, "5m": 300, "1h": 3600, "1d": 86400}
 
 #: A closed incident's impact, kept: versioned so a change to its shape is a
 #: new key, not a stale answer.
-CACHE_PREFIX = "dcim:incident-impact:v1:"
+#: v2: v1 answers were read from the membership array alone, which by the
+#: time an incident resolves names only the alarms that were last open - a
+#: hall whose alarms had all cleared was missing from them.
+CACHE_PREFIX = "dcim:incident-impact:v2:"
 CACHE_S = 30 * 86400
 #: Kept only once the rollup has had time to settle past the window's end.
 SETTLE = timedelta(minutes=10)
@@ -115,17 +118,26 @@ def summarise(points: list[tuple[datetime, float]], opened: datetime, *,
 
 async def _rooms(session: AsyncSession, incident_id: str) -> list[dict[str, Any]]:
     """The rooms the incident reached: every room holding a device with a
-    condition the incident held, kept or let go. The cause's own room is
-    among them; a plant room has no racks, so no intake, and drops out below
-    for having no readings."""
-    # Two indexed lookups joined, not one join on "this OR that": an OR across
-    # the member array and the released column cannot use either index, and
-    # reads the alarm table once per incident (the 69 s incident page of
+    condition the incident EVER held, kept or let go. The cause's own room is
+    among them; a plant room has no racks, so no intake, and drops out below.
+
+    Three sources, as the incident page reads its alarms (correlator.detail):
+    the membership array, the `incident_id` an alarm keeps after it clears,
+    and what the incident let go. The array alone is rewritten each pass to
+    the alarms still open, so a resolved incident named its last few: one
+    that reached two halls showed the air in one, because the other hall's
+    alarms had all cleared first (2892e5fa, 2026-11-30: 3 members of 520).
+    """
+    # Indexed lookups joined, not one join on "this OR that": an OR across
+    # the member array and the two columns cannot use any of their indexes,
+    # and reads the alarm table once per incident (the 69 s incident page of
     # 2026-11-30 was this shape).
     rows = (await session.execute(text("""
         WITH ids AS (
             SELECT unnest(member_alarm_ids) AS id FROM anomaly_incident
              WHERE id = CAST(:id AS uuid)
+            UNION
+            SELECT id FROM alarm WHERE incident_id = CAST(:id AS uuid)
             UNION
             SELECT id FROM alarm WHERE released_from_incident = CAST(:id AS uuid)
         )
@@ -159,6 +171,10 @@ async def impact(session: AsyncSession, incident_id: str,
         "bucket_s": _BUCKET_S.get(label, 60),
         "limit_c": BAND_HIGH_C, "allowable_c": ALLOWABLE_HIGH_C,
         "rooms": [], "rooms_total": 0, "live": live,
+        # Rooms with racks in them and no intake reading in the window: said,
+        # so a hall is never silently absent. A plant room has no racks and
+        # no air to speak of, and is in neither list.
+        "unmeasured": [],
     }
     rooms = await _rooms(session, incident_id)
     if not rooms:
@@ -181,6 +197,7 @@ async def impact(session: AsyncSession, incident_id: str,
     if not devices:
         return out
     room_of = {d["id"]: d["room_id"] for d in devices}
+    racked = set(room_of.values())
     metric_ids = (await session.execute(text(
         "SELECT id FROM metric WHERE key = ANY(:keys)"),
         {"keys": list(INTAKE_METRICS)})).scalars().all()
@@ -217,6 +234,9 @@ async def impact(session: AsyncSession, incident_id: str,
     for room in rooms:
         points = by_room.get(room["room_id"])
         if not points:
+            if room["room_id"] in racked:
+                out["unmeasured"].append({"room_id": room["room_id"],
+                                          "room_name": room["room_name"]})
             continue
         read.append({
             **room, "sensors": sensors[room["room_id"]],

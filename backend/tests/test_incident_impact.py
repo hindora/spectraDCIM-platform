@@ -63,6 +63,20 @@ def test_the_read_is_bounded_and_ignores_sensors_that_report_nothing():
     assert "t.max_value > 0" in src
     # Intake is air at a rack: a plant room's wall probe is not in it.
     assert "rack_id IS NOT NULL" in src
+    # Every room the incident EVER reached, not the ones whose alarms were
+    # last open: the membership array is rewritten to the open alarms, and a
+    # hall that had cleared was missing from a resolved incident's impact.
+    rooms = inspect.getsource(imp._rooms)
+    assert "WHERE incident_id = CAST(:id AS uuid)" in rooms
+    assert "released_from_incident = CAST(:id AS uuid)" in rooms
+    assert "unnest(member_alarm_ids)" in rooms
+    # Joined lookups, each on its own index; never one OR across the three.
+    sql = rooms.split('text("""')[1]
+    assert sql.count("UNION") == 2 and " OR " not in sql
+    # A racked room with no reading is named; a plant room is in neither list.
+    assert '"unmeasured"' in src and "in racked" in src
+    # Answers kept from before this are not served.
+    assert imp.CACHE_PREFIX.endswith(":v2:")
     # Driven from the rooms' devices by the rollup's own key, never a scan of
     # every intake reading in the window.
     assert "t.device_id = ANY(CAST(:devices AS uuid[]))" in src
@@ -83,4 +97,4 @@ def test_a_closed_incidents_impact_is_read_once():
     # And a cache that is down, or absent, costs a slower answer, not an error.
     assert "except Exception" in src and "contextlib.suppress(Exception)" in src
     assert "redis is not None" in src
-    assert imp.CACHE_PREFIX.endswith(":v1:")
+    assert imp.CACHE_PREFIX.endswith(":v2:")
