@@ -9,7 +9,7 @@ import { Notice } from '../../components/Notice';
 import { humanise } from '../../lib/format';
 import './assistant.css';
 
-/** The assistant, in the incident page's rail (docs/41 section 13.2).
+/** The assistant, in the drawer on the incident page (docs/41 section 13.2).
  *
  *  An operator asks about the incident in front of them. The answer comes
  *  from this incident's data and names its sources: every bracketed id in
@@ -43,6 +43,95 @@ const clock = (iso: string | null | undefined) => (iso
   ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '');
 /** A time the summary wrote: already in the reader's zone, so read as written. */
 const written = (iso: string | null | undefined) => (iso ? iso.slice(11, 16) : '');
+
+/** Copies text, also where the page is not served over https: the async
+ *  clipboard exists only in a secure context, and a LAN address is not one. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* fall through to the older way */ }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+/** "Copy" that says "Copied" for two seconds. */
+function useCopied(): [boolean, (text: string) => void] {
+  const [done, setDone] = useState(false);
+  const copy = (text: string) => {
+    void copyText(text).then((ok) => {
+      if (!ok) return;
+      setDone(true);
+      window.setTimeout(() => setDone(false), 2000);
+    });
+  };
+  return [done, copy];
+}
+
+type GlyphKind = 'new' | 'copy' | 'close' | 'up' | 'down' | 'list' | 'send' | 'latest';
+
+/** The panel's own small glyphs: the 16-unit grid and line weight of the
+ *  page's action glyphs (components/ActionGlyph), a size down. */
+function Glyph({ kind }: { kind: GlyphKind }) {
+  const common = {
+    width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.4, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const,
+    'aria-hidden': true, focusable: false as const, className: 'as-glyph',
+  };
+  switch (kind) {
+    case 'new': return <svg {...common}><path d="M3 3h10v10H3z" /><path d="M8 5.6v4.8M5.6 8h4.8" /></svg>;
+    case 'copy': return <svg {...common}><path d="M5.6 5.6h7.2v7.2H5.6z" /><path d="M3.2 10.4V3.2h7.2" /></svg>;
+    case 'close': return <svg {...common}><path d="M4 4l8 8M12 4l-8 8" /></svg>;
+    case 'list': return <svg {...common}><path d="M2.8 4.4h10.4M2.8 8h10.4M2.8 11.6h6.4" /></svg>;
+    case 'send': return <svg {...common}><path d="M8 13V3.4M4.2 7.1L8 3.4l3.8 3.7" /></svg>;
+    case 'latest': return <svg {...common}><path d="M8 3v9.6M4.2 8.9L8 12.6l3.8-3.7" /></svg>;
+    case 'up':
+    case 'down':
+      return (
+        <svg {...common} style={kind === 'down' ? { transform: 'rotate(180deg)' } : undefined}>
+          <path d="M5.6 13V7.3l2.5-4.5c.9.1 1.5.9 1.3 1.8l-.5 2.2h3c.8 0 1.4.8 1.2 1.6l-.9 3.6c-.2.6-.7 1-1.3 1H5.6z" />
+          <path d="M2.8 7.3h2.8V13H2.8z" />
+        </svg>
+      );
+  }
+}
+
+type Starter = { q: string; hint: string };
+
+/** Where a conversation can start, by what the reader gets back. */
+function starters(open: boolean): Starter[] {
+  return open ? [
+    { q: 'Why was this incident created?', hint: 'The cause, and how it was worked out' },
+    { q: 'What is affected right now?', hint: 'Rooms, devices and how hot they are' },
+    { q: 'What should I do first?', hint: 'The response guidance for this kind of failure' },
+    { q: 'Summarise this for shift handover.', hint: 'A short account to pass on' },
+  ] : [
+    { q: 'Why was this incident created?', hint: 'The cause, and how it was worked out' },
+    { q: 'What was affected?', hint: 'Rooms, devices and peak temperatures' },
+    { q: 'What ended it?', hint: 'What cleared, and when' },
+    { q: 'Summarise this for shift handover.', hint: 'A short account to pass on' },
+  ];
+}
+
+/** What is worth asking next, once the first answer is in. */
+function followUps(open: boolean): string[] {
+  return open
+    ? ['Which rooms are hottest right now?', 'Which alarms are still open?',
+       'Has this machine failed before?']
+    : ['How hot did the rooms get?', 'How long did the recovery take?',
+       'Has this machine failed before?', 'Draft a closing note.'];
+}
 
 export function AssistantPanel({ inc, onAlarm, onClose }: {
   inc: AnomalyIncidentDetail; onAlarm: (id: string) => void;
@@ -99,87 +188,147 @@ export function AssistantPanel({ inc, onAlarm, onClose }: {
   }, [asking]);
   const waited = asking ? Math.max(0, Math.round((Date.now() - since) / 1000)) : 0;
 
-  // Keep the newest message in view.
-  const end = useRef<HTMLDivElement>(null);
+  // The newest message is brought into view; a reader who has scrolled back
+  // to an earlier answer is offered the way down instead of being moved.
+  const thread = useRef<HTMLDivElement>(null);
+  const [atEnd, setAtEnd] = useState(true);
+  const toEnd = (smooth = false) => {
+    const el = thread.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  };
+  const onScroll = () => {
+    const el = thread.current;
+    if (el) setAtEnd(el.scrollHeight - el.scrollTop - el.clientHeight < 72);
+  };
   const count = (conv?.messages.length ?? 0) + (asking ? 1 : 0) + (unsaved ? 1 : 0);
-  useEffect(() => { end.current?.scrollIntoView({ block: 'nearest' }); }, [count, waited > 0]);
+  useEffect(() => { toEnd(); }, [count]);
 
   const sources = useSources(inc, summaryQ.data?.summary, onAlarm, navigate);
 
   const full = !!conv && (conv.full || conv.closed);
+  const input = useRef<HTMLTextAreaElement>(null);
   const submit = (text: string) => {
     const q = text.trim();
     if (!q || !conv || asking || full) return;
     setDraft('');
     ask.mutate(q);
+    input.current?.focus();
   };
+  // Opened to be typed into.
+  useEffect(() => { if (conv && onClose) input.current?.focus(); }, [!!conv]);
 
-  const suggestions = open
-    ? ['Why was this incident created?', 'What is affected right now?',
-       'What should I do first?', 'Summarise this for shift handover.']
-    : ['Why was this incident created?', 'What was affected?',
-       'What ended it?', 'Summarise this for shift handover.'];
+  const asked = (conv?.messages ?? []).filter((m) => m.role === 'user').map((m) => m.text);
+  const answers = (conv?.messages ?? []).filter((m) => m.role === 'assistant').length;
   const empty = !!conv && conv.messages.length === 0 && !asking && !unsaved;
+  const next = !empty && !asking && !full && answers > 0
+    ? [...followUps(open), ...starters(open).map((s) => s.q)]
+        .filter((q) => !asked.some((a) => a.trim().toLowerCase() === q.toLowerCase())).slice(0, 3)
+    : [];
+  const left = conv ? conv.max_questions - conv.questions : 0;
+
+  const [copiedAll, copyAll] = useCopied();
+  const transcript = () => [
+    `Incident: ${inc.title}`,
+    ...(conv?.messages ?? []).map((m) => (m.role === 'user'
+      ? `\nQ (${clock(m.created_at)}): ${m.text}` : `A: ${m.text}`)),
+  ].join('\n');
 
   return (
-    <aside className="dv-card ip-rail as-panel" aria-label="Assistant">
-      <h3>Assistant
-        <span className="as-head-tools">
+    <section className="as-panel" aria-label="Assistant">
+      <header className="as-head">
+        <div className="as-head-title">
+          <h3>Assistant</h3>
+          <p className="as-about" title={inc.title}>{inc.title}</p>
+        </div>
+        <div className="as-head-tools">
           {conv && conv.messages.length > 0 && (
-            <button type="button" className="linklike as-restart" disabled={restart.isPending || !!asking}
-                    onClick={() => restart.mutate()}>
-              Start over
-            </button>
+            <>
+              <button type="button" className="as-tool" title="Copy the whole conversation"
+                      onClick={() => copyAll(transcript())}>
+                <Glyph kind="copy" />{copiedAll ? 'Copied' : 'Copy all'}
+              </button>
+              <button type="button" className="as-tool" title="Start a new conversation"
+                      disabled={restart.isPending || !!asking} onClick={() => restart.mutate()}>
+                <Glyph kind="new" />New
+              </button>
+            </>
           )}
           {onClose && (
-            <button type="button" className="linklike as-restart" aria-label="Close the assistant"
-                    onClick={onClose}>
-              Close
+            <button type="button" className="as-tool" aria-label="Close the assistant"
+                    title="Close (Esc)" onClick={onClose}>
+              <Glyph kind="close" />Close
             </button>
           )}
-        </span>
-      </h3>
+        </div>
+      </header>
 
       {convQ.isLoading && <p className="dv-empty">Opening the conversation…</p>}
       {convQ.error && <Notice tone="error">{errText(convQ.error)}</Notice>}
 
       {conv && (
-        <div className="as-thread" role="log" aria-live="polite" aria-label="Conversation">
-          {conv.messages.map((m) => (m.role === 'user'
-            ? <Question key={m.id} text={m.text} at={m.created_at} />
-            : <Answer key={m.id} m={m} sources={sources} open={open} incidentId={inc.id} />))}
-          {unsaved && (
-            <>
-              <Question text={unsaved.question} />
-              <div className="as-answer is-unavailable">
-                <p>{unsaved.answer.text}</p>
-                {unsaved.answer.reason && <p className="as-foot">{unsaved.answer.reason}</p>}
-                <button type="button" onClick={() => submit(unsaved.question)}>Try again</button>
+        <div className="as-scroll">
+          <div className="as-thread" ref={thread} onScroll={onScroll}
+               role="log" aria-live="polite" aria-label="Conversation">
+            {empty && (
+              <div className="as-start">
+                <p className="as-lede">
+                  Ask about this incident. Every answer names the alarms, rooms and readings
+                  it comes from, and each of those can be opened.
+                </p>
+                <span className="as-label">Start with</span>
+                <ul className="as-starters">
+                  {starters(open).map((s) => (
+                    <li key={s.q}>
+                      <button type="button" onClick={() => submit(s.q)}>
+                        <b>{s.q}</b>
+                        <span>{s.hint}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               </div>
-            </>
-          )}
-          {asking && (
-            <>
-              <Question text={asking} />
-              <div className="as-answer is-pending" role="status">
-                <span className="as-working">
-                  {waited < 4 ? 'Reading the incident…' : 'Working on an answer…'}
-                </span>
-                <span className="as-foot">
-                  {waited}s{waited >= 8 ? ' · an answer can take up to 20 seconds' : ''}
-                </span>
+            )}
+            {conv.messages.map((m) => (m.role === 'user'
+              ? <Question key={m.id} text={m.text} at={m.created_at} />
+              : <Answer key={m.id} m={m} sources={sources} open={open} incidentId={inc.id} />))}
+            {unsaved && (
+              <>
+                <Question text={unsaved.question} />
+                <div className="as-answer is-unavailable">
+                  <p>{unsaved.answer.text}</p>
+                  {unsaved.answer.reason && <p className="as-foot">{unsaved.answer.reason}</p>}
+                  <button type="button" onClick={() => submit(unsaved.question)}>Try again</button>
+                </div>
+              </>
+            )}
+            {asking && (
+              <>
+                <Question text={asking} />
+                <div className="as-answer is-pending" role="status">
+                  <span className="as-working">
+                    {waited < 4 ? 'Reading the incident…' : 'Working on an answer…'}
+                  </span>
+                  <span className="as-foot">
+                    {waited}s{waited >= 8 ? ' · this can take up to 20 seconds' : ''}
+                  </span>
+                  <span className="as-progress" aria-hidden />
+                </div>
+              </>
+            )}
+            {next.length > 0 && (
+              <div className="as-next">
+                <span className="as-label">Ask next</span>
+                {next.map((q) => (
+                  <button key={q} type="button" onClick={() => submit(q)}>{q}</button>
+                ))}
               </div>
-            </>
+            )}
+          </div>
+          {!atEnd && (
+            <button type="button" className="as-jump" onClick={() => toEnd(true)}>
+              <Glyph kind="latest" />Latest
+            </button>
           )}
-          <div ref={end} />
-        </div>
-      )}
-
-      {empty && (
-        <div className="as-suggest">
-          {suggestions.map((s) => (
-            <button key={s} type="button" onClick={() => submit(s)}>{s}</button>
-          ))}
         </div>
       )}
 
@@ -199,29 +348,39 @@ export function AssistantPanel({ inc, onAlarm, onClose }: {
 
       {conv && !full && (
         <form className="as-ask" onSubmit={(e) => { e.preventDefault(); submit(draft); }}>
-          <textarea value={draft} rows={1} maxLength={2000} disabled={!!asking}
+          <textarea ref={input} value={draft} rows={1} maxLength={2000} disabled={!!asking}
                     aria-label="Ask about this incident" placeholder="Ask about this incident…"
                     onChange={(e) => setDraft(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(draft); }
+                      // The last question back, to ask it again or change a word.
+                      if (e.key === 'ArrowUp' && !draft && asked.length) {
+                        e.preventDefault();
+                        setDraft(asked[asked.length - 1]);
+                      }
                     }} />
-          <button type="submit" className="primary" disabled={!draft.trim() || !!asking}>
-            {asking ? 'Asking…' : 'Ask'}
-          </button>
+          <div className="as-ask-row">
+            <span className="as-foot">
+              {left <= 3 && conv.questions > 0
+                ? `${left} ${left === 1 ? 'question' : 'questions'} left in this conversation`
+                : asked.length && !draft ? 'Enter to ask · ↑ for your last question'
+                  : 'Enter to ask · Shift+Enter for a new line'}
+            </span>
+            <button type="submit" className="primary as-send" disabled={!draft.trim() || !!asking}>
+              <Glyph kind="send" />{asking ? 'Asking…' : 'Ask'}
+            </button>
+          </div>
         </form>
       )}
-      {conv && conv.questions > 0 && !full && (
-        <p className="as-foot as-count">{conv.questions} of {conv.max_questions} questions in this conversation.</p>
-      )}
-    </aside>
+    </section>
   );
 }
 
 function Question({ text, at }: { text: string; at?: string }) {
   return (
     <div className="as-question">
-      <span className="sr-only">You asked: </span>{text}
-      {at && <span className="as-foot"> · {clock(at)}</span>}
+      <span className="as-who">You{at && <time> · {clock(at)}</time>}</span>
+      <p>{text}</p>
     </div>
   );
 }
@@ -248,13 +407,16 @@ function Answer({ m, sources: named, open, incidentId }: {
     onMutate: (v) => setHelpful(v),
     onError: () => setHelpful(m.helpful),
   });
+  const [copied, copy] = useCopied();
   const answered = m.status === 'answered';
   const [confirmed, unconfirmed] = splitUnconfirmed(m.text);
   const cited = (m.cited ?? []).map(sources);
 
   return (
     <div className={`as-answer${answered ? '' : ' is-refused'}`}>
-      <span className="sr-only">The assistant answered: </span>
+      <span className="as-who">Assistant<time> · {clock(m.created_at)}</time>
+        {open && answered && m.data_age_s != null && <span> · readings {age(m.data_age_s)} old</span>}
+      </span>
       <Body text={confirmed} sources={sources} />
       {unconfirmed && (
         <div className="as-unconfirmed">
@@ -270,23 +432,22 @@ function Answer({ m, sources: named, open, incidentId }: {
       )}
       {answered && (
         <div className="as-meta">
-          <span className="as-foot">
-            {clock(m.created_at)}
-            {open && m.data_age_s != null ? ` · readings ${age(m.data_age_s)} old` : ''}
-            {/* How the model worked - lookups, seconds, tokens - is not the
-                conversation. Settings > AI providers has the usage table. */}
-          </span>
           {cited.length > 0 && (
-            <button type="button" className="linklike" aria-expanded={showSources}
-                    onClick={() => setShowSources((v) => !v)}>
-              {cited.length} {cited.length === 1 ? 'source' : 'sources'}
+            <button type="button" className={`as-tool${showSources ? ' is-on' : ''}`}
+                    aria-expanded={showSources} onClick={() => setShowSources((v) => !v)}>
+              <Glyph kind="list" />{cited.length} {cited.length === 1 ? 'source' : 'sources'}
             </button>
           )}
+          <button type="button" className="as-tool" onClick={() => copy(m.text)}>
+            <Glyph kind="copy" />{copied ? 'Copied' : 'Copy'}
+          </button>
           <span className="as-votes">
-            <button type="button" className={`linklike${helpful === true ? ' is-on' : ''}`}
-                    aria-pressed={helpful === true} onClick={() => vote.mutate(true)}>Helpful</button>
-            <button type="button" className={`linklike${helpful === false ? ' is-on' : ''}`}
-                    aria-pressed={helpful === false} onClick={() => vote.mutate(false)}>Not helpful</button>
+            <button type="button" className={`as-tool is-icon${helpful === true ? ' is-on' : ''}`}
+                    aria-pressed={helpful === true} aria-label="Helpful" title="Helpful"
+                    onClick={() => vote.mutate(true)}><Glyph kind="up" /></button>
+            <button type="button" className={`as-tool is-icon${helpful === false ? ' is-on' : ''}`}
+                    aria-pressed={helpful === false} aria-label="Not helpful" title="Not helpful"
+                    onClick={() => vote.mutate(false)}><Glyph kind="down" /></button>
           </span>
         </div>
       )}
@@ -294,10 +455,13 @@ function Answer({ m, sources: named, open, incidentId }: {
         <ul className="as-sources">
           {cited.map((s) => (
             <li key={s.id}>
-              <span className="as-id">{s.id}</span>
-              {s.open
-                ? <button type="button" className="linklike" onClick={s.open}>{s.label}</button>
-                : <span>{s.label}</span>}
+              {s.open ? (
+                <button type="button" onClick={s.open}>
+                  <span className="as-id">{s.id}</span><span>{s.label}</span>
+                </button>
+              ) : (
+                <div><span className="as-id">{s.id}</span><span>{s.label}</span></div>
+              )}
             </li>
           ))}
         </ul>

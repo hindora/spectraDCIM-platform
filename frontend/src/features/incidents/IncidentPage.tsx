@@ -10,6 +10,7 @@ import { Seg } from '../../components/estate';
 import { TicketChip } from '../alarms/TicketChip';
 import { CategoryGlyph } from '../../components/CategoryGlyph';
 import { ActionGlyph } from '../../components/ActionGlyph';
+import { toCss } from '../../lib/zoom';
 import { Notice } from '../../components/Notice';
 import { RecordNotFound, isNotFound, isUuid } from '../../components/PageState';
 import { TimeChart, type ChartMark } from '../../components/TimeChart';
@@ -1032,10 +1033,34 @@ function Rail(props: {
   const enabled = !!data && data.enabled === true && atLeast('operator');
   const docked = enabled && open && !narrow;
   useEffect(() => { sessionStorage.setItem(DRAWER_KEY, open ? '1' : '0'); }, [open]);
+  // How wide the reader left it. Its left edge drags; the page beside it
+  // takes what is left.
+  const [width, setWidth] = useState(() => clampWidth(Number(localStorage.getItem(WIDTH_KEY)) || DRAWER_W));
+  const [dragging, setDragging] = useState(false);
   useEffect(() => {
     document.body.classList.toggle('has-assistant-drawer', docked);
-    return () => document.body.classList.remove('has-assistant-drawer');
-  }, [docked]);
+    if (docked) document.body.style.setProperty('--as-w', `${width}px`);
+    return () => {
+      document.body.classList.remove('has-assistant-drawer');
+      document.body.style.removeProperty('--as-w');
+    };
+  }, [docked, width]);
+  useEffect(() => { localStorage.setItem(WIDTH_KEY, String(width)); }, [width]);
+  const grip = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragging(true);
+    document.body.classList.add('as-resizing');
+    // The pointer is in screen pixels and the width is the page's own.
+    const move = (ev: PointerEvent) => setWidth(clampWidth(toCss(window.innerWidth - ev.clientX)));
+    const up = () => {
+      setDragging(false);
+      document.body.classList.remove('as-resizing');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1059,7 +1084,18 @@ function Rail(props: {
           <div className="as-sheet" id="as-drawer" role="dialog" aria-label="Assistant">{panel}</div>
         </div>
       ) : (
-        <div className="as-drawer" id="as-drawer">{panel}</div>
+        <div className="as-drawer" id="as-drawer">
+          <div className={`as-grip${dragging ? ' is-dragging' : ''}`} role="separator" tabIndex={0}
+               aria-orientation="vertical" aria-label="Resize the assistant"
+               aria-valuemin={DRAWER_MIN} aria-valuemax={DRAWER_MAX} aria-valuenow={width}
+               title="Drag to resize. Double-click to reset."
+               onPointerDown={grip} onDoubleClick={() => setWidth(DRAWER_W)}
+               onKeyDown={(e) => {
+                 if (e.key === 'ArrowLeft') { e.preventDefault(); setWidth((w) => clampWidth(w + 24)); }
+                 if (e.key === 'ArrowRight') { e.preventDefault(); setWidth((w) => clampWidth(w - 24)); }
+               }} />
+          {panel}
+        </div>
       ), document.body)}
     </>
   );
@@ -1067,6 +1103,12 @@ function Rail(props: {
 
 /** Whether the drawer was left open, for this tab's session. */
 const DRAWER_KEY = 'dcim.assistant.open';
+/** How wide it was left, kept across sessions. */
+const WIDTH_KEY = 'dcim.assistant.width';
+const DRAWER_W = 420;
+const DRAWER_MIN = 360;
+const DRAWER_MAX = 720;
+const clampWidth = (w: number) => Math.round(Math.min(DRAWER_MAX, Math.max(DRAWER_MIN, w)));
 
 function Timeline({ inc, root, onAlarm }: {
   inc: AnomalyIncidentDetail; root: AnomalyIncidentAlarm | null; onAlarm: (id: string) => void;

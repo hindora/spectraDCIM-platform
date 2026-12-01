@@ -1,28 +1,77 @@
-/* The assistant, in the incident page's rail. Tokens only; the card, the
-   tabs and the buttons are the page's own. */
+/* The assistant: a drawer on the incident page's right edge. Tokens only.
 
-.as-panel { display: flex; flex-direction: column; gap: 10px; }
-.as-panel h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.as-restart { font-size: 12px; text-transform: none; letter-spacing: 0; }
+   It is a transcript, not a messenger. A question and its answer are entries
+   down one rule, the way the page's timeline is: who, when, then the text.
+   No bubbles - an answer is something to read and quote, with its sources
+   and its tools under it. */
 
-.as-thread { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.as-question {
-  align-self: flex-end; max-width: 88%;
-  padding: 7px 10px; border-radius: var(--radius);
-  background: var(--bg-inset); border: 1px solid var(--border);
-  font-size: 13px; line-height: 1.45; overflow-wrap: anywhere;
+.as-panel { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; padding: 14px 18px 16px; }
+
+.as-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+           padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.as-head-title { min-width: 0; }
+.as-head h3 { margin: 0; font-size: 0.86rem; letter-spacing: .03em; text-transform: uppercase; color: var(--text-muted); }
+.as-about { margin: 3px 0 0; font-size: 12px; color: var(--text-faint);
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.as-head-tools { display: flex; gap: 2px; flex: none; }
+
+/* A quiet tool: a glyph and its word. Used in the head and under an answer. */
+.as-tool {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px;
+  font: inherit; font-size: 12px; color: var(--text-muted); white-space: nowrap;
+  background: none; border: 1px solid transparent; border-radius: var(--radius); cursor: pointer;
 }
-.as-answer {
-  padding: 9px 11px; border-radius: var(--radius);
-  border: 1px solid var(--border); border-left: 2px solid var(--accent);
-  font-size: 13px; line-height: 1.55; min-width: 0;
+.as-tool:hover:not(:disabled) { color: var(--text); background: var(--bg-inset); border-color: var(--border); }
+.as-tool:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.as-tool:disabled { opacity: .5; cursor: default; }
+.as-tool.is-on { color: var(--text); border-color: var(--border-strong); background: var(--bg-inset); }
+.as-tool.is-icon { padding: 0 6px; }
+.as-glyph { flex: none; }
+
+/* ---------------------------------------------------------------- thread */
+
+.as-scroll { position: relative; flex: 1; min-height: 0; display: flex; }
+.as-thread {
+  flex: 1; min-width: 0; overflow-y: auto; padding: 2px 6px 4px 0;
+  display: flex; flex-direction: column; gap: 14px;
+  scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
 }
-.as-answer.is-refused, .as-answer.is-unavailable { border-left-color: var(--border-strong); color: var(--text-muted); }
-.as-answer.is-pending { border-left-color: var(--border-strong); display: flex; justify-content: space-between; gap: 10px; }
+
+.as-question, .as-answer { position: relative; padding-left: 18px; min-width: 0; font-size: 13px; line-height: 1.55; }
+/* The rule the entries hang from, and each entry's mark on it. */
+.as-question::after, .as-answer::after {
+  content: ''; position: absolute; left: 3px; top: 16px; bottom: -14px; width: 1px; background: var(--border);
+}
+.as-thread > :last-child::after, .as-answer:has(+ .as-next)::after { display: none; }
+.as-question::before, .as-answer::before {
+  content: ''; position: absolute; left: 0; top: 6px; width: 7px; height: 7px; box-sizing: border-box;
+}
+.as-question::before { border: 1.5px solid var(--text-faint); border-radius: 1px; }
+.as-answer::before { background: var(--accent); border-radius: 50%; }
+.as-answer.is-refused::before, .as-answer.is-unavailable::before, .as-answer.is-pending::before {
+  background: none; border: 1.5px solid var(--border-strong);
+}
+
+.as-who { display: block; margin-bottom: 2px; font-size: 11.5px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.as-who time { font: inherit; }
+.as-question p { margin: 0; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .as-answer p { margin: 0 0 6px; }
 .as-answer p:last-child { margin-bottom: 0; }
-.as-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.as-answer.is-refused, .as-answer.is-unavailable { color: var(--text-muted); }
+.as-text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+
+/* Waiting: what is happening, how long it has been, and a bar that moves. */
+.as-answer.is-pending { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: baseline; }
 .as-working { color: var(--text-muted); }
+.as-progress { grid-column: 1 / -1; height: 2px; border-radius: 1px; background: var(--bg-inset); overflow: hidden; position: relative; }
+.as-progress::after {
+  content: ''; position: absolute; inset: 0 auto 0 0; width: 34%; border-radius: 1px;
+  background: var(--accent); animation: as-slide 1.4s ease-in-out infinite;
+}
+@keyframes as-slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+@media (prefers-reduced-motion: reduce) {
+  .as-progress::after { animation: none; width: 100%; opacity: .45; }
+}
 
 /* What the model could not confirm, kept apart from what it could. */
 .as-unconfirmed {
@@ -30,7 +79,7 @@
   background: var(--bg-inset); border: 1px dashed var(--border-strong);
 }
 .as-label {
-  display: block; margin-bottom: 3px;
+  display: block; margin-bottom: 4px;
   font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase;
   color: var(--text-faint);
 }
@@ -47,29 +96,72 @@
 .as-src.is-link:hover { border-color: var(--accent); }
 .as-src:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-.as-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 8px; }
+/* Under an answer: its sources, a copy, and whether it helped. */
+.as-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 6px 0 0 -7px; }
+.as-votes { margin-left: auto; display: flex; gap: 2px; }
 .as-foot { font-size: 11.5px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
-.as-meta .linklike, .as-votes .linklike { font-size: 11.5px; }
-.as-votes { margin-left: auto; display: flex; gap: 10px; }
-.as-votes .is-on { color: var(--text); font-weight: 600; }
-.as-count { margin: 0; text-align: right; }
 
-.as-sources { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--border); display: grid; gap: 4px; }
-.as-sources li { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; font-size: 12px; }
+.as-sources { list-style: none; margin: 6px 0 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.as-sources li + li { border-top: 1px solid var(--border); }
+.as-sources li > * {
+  display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 8px; width: 100%;
+  padding: 5px 9px; font: inherit; font-size: 12px; line-height: 1.45; text-align: left;
+  color: var(--text-muted); background: none; border: none; border-radius: 0; height: auto;
+}
+.as-sources li > button { cursor: pointer; color: var(--text); }
+.as-sources li > button:hover { background: var(--bg-inset); }
+.as-sources li > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .as-sources .as-id { color: var(--text-faint); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.as-sources .linklike { text-align: left; }
+.as-sources li > button .as-id { color: var(--accent); }
 
-.as-suggest { display: grid; gap: 6px; }
-.as-suggest button { text-align: left; font-size: 13px; padding: 7px 10px; white-space: normal; height: auto; }
+/* ------------------------------------------------- starting, and going on */
 
-.as-ask { display: flex; gap: 8px; align-items: flex-end; }
-.as-ask textarea {
-  flex: 1; min-width: 0; resize: none; field-sizing: content;
-  min-height: 34px; max-height: 110px; padding: 7px 9px;
-  font: inherit; font-size: 13px; line-height: 1.4; color: var(--text);
+.as-lede { margin: 0 0 14px; font-size: 13px; line-height: 1.55; color: var(--text-muted); }
+.as-starters { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.as-starters li + li { border-top: 1px solid var(--border); }
+.as-starters button {
+  display: grid; gap: 1px; width: 100%; height: auto; padding: 9px 11px; text-align: left;
+  font: inherit; background: none; border: none; border-radius: 0; cursor: pointer; white-space: normal;
+}
+.as-starters button b { font-size: 13px; font-weight: 600; color: var(--text); }
+.as-starters button span { font-size: 12px; color: var(--text-faint); }
+.as-starters button:hover { background: var(--bg-inset); }
+.as-starters button:hover b { color: var(--accent); }
+.as-starters button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.as-next { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 18px; }
+.as-next .as-label { flex-basis: 100%; margin-bottom: 0; }
+.as-next button {
+  height: auto; padding: 4px 9px; font: inherit; font-size: 12px; line-height: 1.4; text-align: left; white-space: normal;
+  color: var(--text-muted); background: none; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer;
+}
+.as-next button:hover { color: var(--text); border-color: var(--accent); }
+.as-next button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Back to the newest answer, for a reader who scrolled up. */
+.as-jump {
+  position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%);
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px;
+  font: inherit; font-size: 12px; color: var(--text);
+  background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 13px; cursor: pointer;
+}
+.as-jump:hover { border-color: var(--accent); }
+
+/* --------------------------------------------------------------- composer */
+
+.as-ask {
+  display: grid; gap: 4px; padding: 8px 9px 7px;
   background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius);
 }
-.as-ask textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.as-ask:focus-within { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.as-ask textarea {
+  display: block; width: 100%; min-width: 0; resize: none; field-sizing: content;
+  min-height: 22px; max-height: 132px; padding: 0;
+  font: inherit; font-size: 13px; line-height: 1.5; color: var(--text);
+  background: none; border: none; outline: none;
+}
+.as-ask-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.as-send { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; font-size: 12px; }
 
 /* A suggested action. The page's own action area, not chat text: a solid
    edge, its own label, and a button that names what it does. */
@@ -77,6 +169,7 @@
   margin-top: 9px; padding: 9px 10px; border-radius: var(--radius);
   background: var(--bg-raised); border: 1px solid var(--border-strong);
 }
+.as-drawer .as-card, .as-sheet .as-card { background: var(--bg); }
 .as-card.is-done { border-color: var(--ok); }
 .as-card.is-failed { border-color: var(--warn); }
 .as-card-what { margin: 0 0 8px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
@@ -95,39 +188,6 @@
 .as-card.is-done .as-card-outcome { color: var(--text); }
 .as-card-outcome.is-error { color: var(--critical); margin-top: 6px; }
 
-/* The drawer. Opened from the page's header; docked on the right edge, the
-   page narrows beside it and nothing is covered. Where the page is already
-   one column there is nothing to narrow, so it is a sheet over the page. */
-.ip-assistant-slot:empty { display: none; }
-.dv-act.as-open[aria-expanded="true"] { border-color: var(--accent); color: var(--text); }
-body.has-assistant-drawer { padding-right: 420px; }
-.as-drawer {
-  position: fixed; top: 0; right: 0; bottom: 0; width: 420px; z-index: 30;
-  display: flex; flex-direction: column;
-  background: var(--bg-raised); border-left: 1px solid var(--border-strong);
-}
-.as-sheet-scrim { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .45); display: flex; justify-content: flex-end; }
-.as-sheet {
-  width: min(440px, 100%); height: 100%; display: flex; flex-direction: column;
-  background: var(--bg-raised); border-left: 1px solid var(--border-strong);
-}
-/* Inside either, the panel is the whole surface: the conversation scrolls,
-   the question box stays at the bottom. */
-.as-drawer .as-panel, .as-sheet .as-panel {
-  flex: 1; min-height: 0; position: static; max-height: none; overflow: hidden;
-  border: none; border-radius: 0; background: none; padding: 16px 18px;
-}
-.as-drawer .as-thread, .as-sheet .as-thread {
-  flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px;
-  scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
-}
-.as-head-tools { display: inline-flex; gap: 14px; }
-/* With the drawer taking 420px, the page is one column a little sooner. */
-@media (max-width: 1500px) {
-  body.has-assistant-drawer .ip-grid { grid-template-columns: minmax(0, 1fr); }
-  body.has-assistant-drawer .ip-rail { position: static; max-height: none; }
-}
-
 /* An action on equipment: what it takes down, and the device's name typed. */
 .as-card-impact { margin: 0 0 8px; color: var(--text-muted); }
 .as-card-impact p { margin: 0 0 4px; overflow-wrap: anywhere; }
@@ -137,4 +197,37 @@ body.has-assistant-drawer { padding-right: 420px; }
   display: block; width: 100%; height: 28px; margin-top: 4px; padding: 0 9px;
   font: inherit; font-size: 13px; color: var(--text);
   background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius);
+}
+
+/* ---------------------------------------------------------------- drawer
+
+   Opened from the page's header; docked on the right edge, the page narrows
+   beside it and nothing is covered. Its left edge drags to make it wider.
+   Where the page is already one column there is nothing to narrow, so it is
+   a sheet over the page. */
+.ip-assistant-slot:empty { display: none; }
+.dv-act.as-open[aria-expanded="true"] { border-color: var(--accent); color: var(--text); }
+body.has-assistant-drawer { padding-right: var(--as-w, 420px); }
+.as-drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; width: var(--as-w, 420px); z-index: 30;
+  display: flex; flex-direction: column;
+  background: var(--bg-raised); border-left: 1px solid var(--border-strong);
+}
+.as-grip {
+  position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; z-index: 1;
+  cursor: col-resize; touch-action: none;
+}
+.as-grip::after { content: ''; position: absolute; left: 3px; top: 0; bottom: 0; width: 2px; background: transparent; }
+.as-grip:hover::after, .as-grip:focus-visible::after, .as-grip.is-dragging::after { background: var(--accent); }
+.as-grip:focus-visible { outline: none; }
+body.as-resizing { cursor: col-resize; user-select: none; }
+.as-sheet-scrim { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .45); display: flex; justify-content: flex-end; }
+.as-sheet {
+  width: min(440px, 100%); height: 100%; display: flex; flex-direction: column;
+  background: var(--bg-raised); border-left: 1px solid var(--border-strong);
+}
+/* With the drawer taking its width, the page is one column a little sooner. */
+@media (max-width: 1500px) {
+  body.has-assistant-drawer .ip-grid { grid-template-columns: minmax(0, 1fr); }
+  body.has-assistant-drawer .ip-rail { position: static; max-height: none; }
 }
