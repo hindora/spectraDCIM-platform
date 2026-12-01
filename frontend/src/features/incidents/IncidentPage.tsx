@@ -712,7 +712,7 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
                     </td>
                     {r.before_c != null && r.before_c > data.limit_c ? (
                       <td className="num is-rising" title="Already above the limit in the half hour before this incident">
-                        {degC(r.before_c)}<span className="ip-impact-n"> already hot</span>
+                        {degC(r.before_c)}<span className="ip-impact-n"> above limit</span>
                       </td>
                     ) : <td className="num">{degC(r.before_c)}</td>}
                     <td className={`num${r.peak_c != null && r.peak_c > data.allowable_c ? ' is-over' : ''}`}>
@@ -728,7 +728,9 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
                       {!r.above_since ? 'Stayed within'
                         : r.back_at
                           ? `${duration(ms(r.above_since), ms(r.back_at))}, back ${clock(r.back_at).slice(0, 5)}`
-                          : `${duration(ms(r.above_since), ms(r.now_at ?? data.until))} so far`}
+                          : open ? `${duration(ms(r.above_since), ms(r.now_at ?? data.until))} so far`
+                            // Over, and this room had not come back when its window ended.
+                            : `${duration(ms(r.above_since), ms(r.now_at ?? data.until))}, still above at the end`}
                     </td>
                   </tr>
                 ))}
