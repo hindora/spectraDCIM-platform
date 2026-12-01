@@ -22,6 +22,7 @@ pass an update of the same row.
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
@@ -81,6 +82,27 @@ def device_summary(root_name: str, root_type: str, members: list[dict[str, Any]]
         summary += (" Racks are tied to the unit by room, not by a measured zone: "
                     "every unit in the hall is taken to serve every rack in it.")
     return title, summary
+
+
+#: What `device_summary` says of an incident held open by its cause alone.
+#: True while it is open, and left on the row when it resolves.
+_HELD_OPEN = re.compile(r"\s*\S+'s [^.]+ is still open\. Everything it caused has "
+                        r"cleared; the incident stays open until the cause does\.")
+
+
+def settled_summary(summary: str | None) -> str | None:
+    """A resolved incident's summary, without the sentence that it is open.
+
+    The summary is written on each pass while the incident is open, and the
+    last one written before it resolved says the cause "is still open" and
+    the incident "stays open until the cause does". Read after the end, that
+    is a resolved incident describing itself as open - on its own page, and
+    to anything summarising it (found 2026-12-01, reading one aloud).
+    """
+    if not summary:
+        return summary
+    rest = _HELD_OPEN.sub("", summary).strip()
+    return rest or "It ended when its cause cleared."
 
 
 def _at(v: Any) -> float:
@@ -956,6 +978,8 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
     if row is None:
         return None
     out = dict(row)
+    if out.get("state") == "resolved":
+        out["summary"] = settled_summary(out.get("summary"))
     ids = out.pop("member_alarm_ids") or []
     # The incident's own summary alarm, by the id it was raised with (its
     # incident_id stamp lets go when the incident ends). It is the platform

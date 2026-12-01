@@ -75,9 +75,12 @@ def test_the_read_is_bounded_and_ignores_sensors_that_report_nothing():
 def test_a_closed_incidents_impact_is_read_once():
     from app.api.v1 import anomalies as api
 
-    src = inspect.getsource(api.get_incident_impact)
+    # One cache, whoever asks: the incident page and the assistant both.
+    assert "incident_impact.cached(" in inspect.getsource(api.get_incident_impact)
+    src = inspect.getsource(imp.cached)
     # Only a closed, settled window is kept; a live one is always re-read.
-    assert 'not row["live"]' in src and "IMPACT_SETTLE" in src
-    # And a cache that is down costs a slower answer, not an error.
-    assert src.count("except Exception") == 2
-    assert api.IMPACT_CACHE_PREFIX.endswith(":v1:")
+    assert 'not row["live"]' in src and "SETTLE" in src
+    # And a cache that is down, or absent, costs a slower answer, not an error.
+    assert "except Exception" in src and "contextlib.suppress(Exception)" in src
+    assert "redis is not None" in src
+    assert imp.CACHE_PREFIX.endswith(":v1:")

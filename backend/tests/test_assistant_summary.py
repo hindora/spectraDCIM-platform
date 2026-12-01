@@ -253,3 +253,37 @@ def test_nothing_here_writes_and_nothing_selects_a_secret_or_an_address():
     for route in api.router.routes:
         assert 'require_role("operator")' in inspect.getsource(route.endpoint), route.path
     assert "uuid.UUID(incident_id)" in inspect.getsource(api._scope)
+
+
+def test_the_summary_is_not_cut_again_by_a_lookups_smaller_ceiling():
+    """The summary holds its own, larger ceiling. Capped a second time as an
+    ordinary lookup, it lost fourteen rows of its own timeline and kinds on
+    the first real incident it was run against."""
+    assert summ.MAX_BYTES > tools.MAX_RESULT_BYTES
+    assert tools.TOOLS["get_incident_summary"].capped is False
+    assert all(t.capped for n, t in tools.TOOLS.items() if n != "get_incident_summary")
+    out = run(incident(650, kinds=14), "get_incident_summary")
+    assert "shortened" not in out or isinstance(out["shortened"], list)
+    assert len(out["conditions_by_kind"]) == 14
+    assert [e["kind"] for e in out["timeline"]][-1] == "resolved"
+
+
+def test_a_resolved_incident_does_not_say_its_cause_is_still_open():
+    from app.analytics import correlator
+
+    held = ("3 chillers at the site stopped or faulted in sequence. CHL3-DC1-CP's chiller "
+            "high pressure is still open. Everything it caused has cleared; the incident "
+            "stays open until the cause does.")
+    assert correlator.settled_summary(held) == (
+        "3 chillers at the site stopped or faulted in sequence.")
+    only = ("CHL1-DC1-CP's chiller high pressure is still open. Everything it caused has "
+            "cleared; the incident stays open until the cause does.")
+    assert correlator.settled_summary(only) == "It ended when its cause cleared."
+    # What device_summary writes is what is removed, so the two cannot drift.
+    _, written = correlator.device_summary("CHL1-DC1-CP", "chiller_high_pressure", [], 0, False)
+    assert correlator.settled_summary(written) == "It ended when its cause cleared."
+    plain = "12 downstream alarms follow."
+    assert correlator.settled_summary(plain) == plain
+    assert correlator.settled_summary(None) is None
+    src = inspect.getsource(correlator.get_incident)
+    assert 'out.get("state") == "resolved"' in src and "settled_summary" in src

@@ -23,9 +23,12 @@ however many devices the rooms hold.
 
 from __future__ import annotations
 
+import contextlib
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,6 +52,13 @@ TREND_OVER = timedelta(minutes=10)
 STEADY_C = 0.5
 
 _BUCKET_S = {"1m": 60, "5m": 300, "1h": 3600, "1d": 86400}
+
+#: A closed incident's impact, kept: versioned so a change to its shape is a
+#: new key, not a stale answer.
+CACHE_PREFIX = "dcim:incident-impact:v1:"
+CACHE_S = 30 * 86400
+#: Kept only once the rollup has had time to settle past the window's end.
+SETTLE = timedelta(minutes=10)
 
 
 def direction(points: list[tuple[datetime, float]], *,
@@ -219,3 +229,36 @@ async def impact(session: AsyncSession, incident_id: str,
     out["rooms_total"] = len(read)
     out["rooms"] = read[:MAX_ROOMS]
     return out
+
+
+async def cached(session: AsyncSession, redis: Any, incident_id: str,
+                 *, now: datetime | None = None) -> dict[str, Any] | None:
+    """`impact`, read once for a closed incident and kept.
+
+    A closed incident's window is in the past and its answer never changes.
+    The read is cheap when the pages are warm and was 15-30 s when they were
+    not (a week-old incident on a busy disk, 2026-11-30), and both the
+    incident page and the assistant ask for it - so there is one cache,
+    here, whoever asks. The value comes back as JSON would carry it: times
+    are ISO strings on a hit and on a miss alike.
+
+    `redis` may be None, and a cache that is down costs a slower answer,
+    never an error.
+    """
+    key = f"{CACHE_PREFIX}{incident_id}"
+    if redis is not None:
+        try:
+            kept = await redis.get(key)
+            if kept:
+                return json.loads(kept)
+        except Exception:  # the cache is a convenience, never the answer
+            pass
+    row = await impact(session, incident_id, now=now)
+    if row is None:
+        return None
+    body = jsonable_encoder(row)
+    if (redis is not None and not row["live"]
+            and row["until"] < (now or datetime.now(UTC)) - SETTLE):
+        with contextlib.suppress(Exception):
+            await redis.set(key, json.dumps(body), ex=CACHE_S)
+    return body

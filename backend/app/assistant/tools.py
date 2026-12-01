@@ -57,6 +57,9 @@ class Scope:
     username: str
     role: str
     now: datetime = field(default_factory=lambda: datetime.now(UTC))
+    #: Where a closed incident's impact is kept once read. Optional: without
+    #: it every read goes to the rollups, which is correct and can be slow.
+    redis: Any = None
     _incident: dict[str, Any] | None = None
     _impact: dict[str, Any] | None = None
     _health: dict[str, Any] | None = None
@@ -71,8 +74,8 @@ class Scope:
 
     async def impact(self) -> dict[str, Any] | None:
         if self._impact is None:
-            self._impact = await incident_impact.impact(self.session, self.incident_id,
-                                                        now=self.now)
+            self._impact = await incident_impact.cached(
+                self.session, self.redis, self.incident_id, now=self.now)
         return self._impact
 
     async def health(self) -> dict[str, Any]:
@@ -99,6 +102,10 @@ class Tool:
     properties: dict[str, dict[str, Any]]
     handler: Handler
     required: tuple[str, ...] = ()
+    #: False for a result that holds a ceiling of its own. The summary's is
+    #: larger than a lookup's and chosen for it: capped again here, it lost
+    #: fourteen rows of its own timeline and kinds on the first real incident.
+    capped: bool = True
 
     @property
     def input_schema(self) -> dict[str, Any]:
@@ -161,7 +168,7 @@ async def call(scope: Scope, name: str, args: Any) -> dict[str, Any]:
         result = await tool.handler(scope, args)
     except NotInScopeError as exc:
         return _bad(str(exc))
-    return _capped(result)
+    return _capped(result) if tool.capped else result
 
 
 def _capped(result: dict[str, Any]) -> dict[str, Any]:
@@ -443,7 +450,7 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
          "ran, the conditions counted by kind with a few examples, the timeline, and "
          "earlier incidents on the same machine. Start here. Counts are exact; the "
          "example alarms are a few of many.",
-         {}, _summary),
+         {}, _summary, capped=False),
     Tool("list_alarms",
          "Alarms of this incident, filtered and paged (at most 25 a call). Use it to "
          "see alarms the summary only counted. Every filter is optional and they "

@@ -17,8 +17,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.anomalies import get_redis
 from app.assistant import summary as summ
 from app.assistant import tools
 from app.core.security import Principal, require_role
@@ -27,7 +29,8 @@ from app.db.session import get_session
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 
 
-def _scope(incident_id: str, session: AsyncSession, principal: Principal) -> tools.Scope:
+def _scope(incident_id: str, session: AsyncSession, principal: Principal,
+           redis: Redis) -> tools.Scope:
     # The id comes from the browser, so it is checked here and the incident is
     # read here: nothing a page sends is taken as context on its word.
     try:
@@ -35,7 +38,7 @@ def _scope(incident_id: str, session: AsyncSession, principal: Principal) -> too
     except ValueError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "incident not found") from None
     return tools.Scope(session=session, incident_id=incident_id,
-                       username=principal.username, role=principal.role)
+                       username=principal.username, role=principal.role, redis=redis)
 
 
 @router.get("/tools", summary="The lookups the assistant may make")
@@ -48,9 +51,10 @@ async def list_tools(_: Principal = Depends(require_role("operator"))) -> dict[s
 async def incident_summary(
     incident_id: str,
     session: AsyncSession = Depends(get_session),
+    redis: Redis = Depends(get_redis),
     principal: Principal = Depends(require_role("operator")),
 ) -> dict[str, Any]:
-    scope = _scope(incident_id, session, principal)
+    scope = _scope(incident_id, session, principal, redis)
     result = await tools.call(scope, "get_incident_summary", {})
     if "error" in result:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "incident not found")
@@ -70,11 +74,12 @@ async def lookup(
     incident_id: str,
     body: Lookup,
     session: AsyncSession = Depends(get_session),
+    redis: Redis = Depends(get_redis),
     principal: Principal = Depends(require_role("operator")),
 ) -> dict[str, Any]:
     """Always 200 for a known incident: a lookup that cannot answer says why
     under `error`, exactly as the model would be told."""
-    scope = _scope(incident_id, session, principal)
+    scope = _scope(incident_id, session, principal, redis)
     try:
         await scope.incident()
     except tools.NotInScopeError:
