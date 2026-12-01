@@ -1,12 +1,13 @@
-"""The assistant's read side (docs/41 section 5): what a model is shown about
-an incident, and what it may look up.
+"""The assistant (docs/41 section 5): what a model is shown about an
+incident, what it may look up, and the conversation an operator has with it.
 
-No model is called from here yet. These routes exist so the summary and the
-lookups can be read and checked on their own - by a person, by a test, and
-later by the page's "sources" list, which shows exactly what the model saw.
+Operator and above: the same people who may act on an incident. Nothing here
+changes an alarm, a device or a ticket - a conversation is the only thing
+written, and it is its owner's alone.
 
-Operator and above: the same people who may act on an incident. Every route
-reads; nothing here changes an alarm, a device or a ticket.
+The summary and lookup routes call no model. They exist so what the model is
+shown can be read and checked on its own - by a person, by a test, and by the
+page's "sources" list.
 """
 
 from __future__ import annotations
@@ -21,10 +22,11 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.anomalies import get_redis
+from app.assistant import loop, store, tools
 from app.assistant import summary as summ
-from app.assistant import tools
 from app.core.security import Principal, require_role
 from app.db.session import get_session
+from app.llm import providers as llm_providers
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 
@@ -86,3 +88,180 @@ async def lookup(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "incident not found") from None
     return jsonable_encoder({"tool": body.tool,
                              "result": await tools.call(scope, body.tool, body.args)})
+
+
+# ------------------------------------------------------------- conversation
+
+#: Questions one person may ask in a window. A question is a paid request to
+#: somebody else's service, and the API has no rate limiting of its own.
+ASK_LIMIT = 20
+ASK_WINDOW_S = 600
+#: One question at a time per conversation: the second would be answered
+#: against a history the first is still writing.
+BUSY_S = 180
+
+
+def _off() -> HTTPException:
+    return HTTPException(status.HTTP_409_CONFLICT,
+                         {"message": "The assistant is off. An admin turns it on in "
+                                     "Settings > AI providers.", "code": "assistant_off"})
+
+
+def _public(conv: dict[str, Any], messages: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "id": conv["id"], "incident_id": conv["incident_id"],
+        "model": conv["model"], "provider": conv["provider_name"],
+        "leaves_site": conv["leaves_site"],
+        "questions": conv["questions"], "max_questions": store.MAX_QUESTIONS,
+        "full": conv["questions"] >= store.MAX_QUESTIONS,
+        "closed": conv["closed_at"] is not None,
+        "messages": messages,
+    }
+
+
+class Start(BaseModel):
+    model_config = {"extra": "forbid"}
+    incident_id: str
+    #: Close the open conversation and begin a new one.
+    fresh: bool = False
+
+
+@router.post("/conversations", summary="Your conversation about an incident")
+async def start_conversation(
+    body: Start,
+    session: AsyncSession = Depends(get_session),
+    redis: Redis = Depends(get_redis),
+    principal: Principal = Depends(require_role("operator")),
+) -> dict[str, Any]:
+    """The caller's open conversation about this incident, started if there
+    is none. No model is called."""
+    provider = await llm_providers.active(session)
+    if provider is None:
+        raise _off()
+    scope = _scope(body.incident_id, session, principal, redis)
+    try:
+        await scope.incident()
+    except tools.NotInScopeError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "incident not found") from None
+    conv = await store.open_for(session, body.incident_id, principal.username, provider,
+                                fresh=body.fresh)
+    messages = await store.shown(session, conv["id"])
+    await session.commit()
+    return jsonable_encoder(_public(conv, messages))
+
+
+async def _mine(session: AsyncSession, conversation_id: str,
+                principal: Principal) -> dict[str, Any]:
+    """A conversation, only if it is the caller's. Somebody else's is not
+    found - the same answer as one that does not exist."""
+    try:
+        uuid.UUID(conversation_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "conversation not found") from None
+    conv = await store.get(session, conversation_id, principal.username)
+    if conv is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "conversation not found")
+    return conv
+
+
+@router.get("/conversations/{conversation_id}", summary="One of your conversations")
+async def get_conversation(
+    conversation_id: str,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require_role("operator")),
+) -> dict[str, Any]:
+    conv = await _mine(session, conversation_id, principal)
+    return jsonable_encoder(_public(conv, await store.shown(session, conv["id"])))
+
+
+class Ask(BaseModel):
+    model_config = {"extra": "forbid"}
+    text: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/conversations/{conversation_id}/messages", summary="Ask a question")
+async def ask(
+    conversation_id: str,
+    body: Ask,
+    session: AsyncSession = Depends(get_session),
+    redis: Redis = Depends(get_redis),
+    principal: Principal = Depends(require_role("operator")),
+) -> dict[str, Any]:
+    """Ask the assistant one question about the conversation's incident.
+
+    Always 200 once the question is accepted: an answer that was rejected,
+    declined or could not be had is still an answer, with its `status`.
+    """
+    question = " ".join(body.text.split())
+    if not question:
+        raise HTTPException(422, {"message": "Type a question."})
+    conv = await _mine(session, conversation_id, principal)
+    if conv["closed_at"] is not None or conv["questions"] >= store.MAX_QUESTIONS:
+        raise HTTPException(status.HTTP_409_CONFLICT, {
+            "message": "This conversation is full. Start a new one.",
+            "code": "conversation_full"})
+    provider = await llm_providers.active(session, with_key=True)
+    if provider is None:
+        raise _off()
+    if provider.kind != conv["provider_kind"]:
+        raise HTTPException(status.HTTP_409_CONFLICT, {
+            "message": "The assistant's model has changed. Start a new conversation.",
+            "code": "conversation_full"})
+
+    # A count per person per window, and one question at a time.
+    used_key = f"dcim:assistant:asked:{principal.username}"
+    used = await redis.incr(used_key)
+    if used == 1:
+        await redis.expire(used_key, ASK_WINDOW_S)
+    if used > ASK_LIMIT:
+        wait = max(1, await redis.ttl(used_key))
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, {
+            "message": "You have reached the limit for now. Try again in "
+                       f"{(wait + 59) // 60} min.", "retry_after_s": wait})
+    busy_key = f"dcim:assistant:busy:{conversation_id}"
+    if not await redis.set(busy_key, "1", nx=True, ex=BUSY_S):
+        raise HTTPException(status.HTTP_409_CONFLICT, {
+            "message": "The assistant is still answering your last question.",
+            "code": "busy"})
+    try:
+        scope = _scope(conv["incident_id"], session, principal, redis)
+        history = await store.history(session, conversation_id)
+        try:
+            reply = await loop.answer(scope, provider, history, question)
+        except tools.NotInScopeError:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "incident not found") from None
+        message_id = None
+        if reply.status != "unavailable":
+            # Nothing is kept of a question the model never received.
+            message_id = await store.append(session, conversation_id, question, reply)
+            await session.commit()
+    finally:
+        await redis.delete(busy_key)
+    return jsonable_encoder({
+        "id": message_id, "status": reply.status, "text": reply.text,
+        "cited": reply.cited, "data_age_s": reply.data_age_s, "read_at": reply.read_at,
+        "lookups": [{"tool": lk.tool, "ok": lk.ok, "ms": lk.ms, "ids": lk.ids}
+                    for lk in reply.lookups],
+        "questions": conv["questions"] + (0 if message_id is None else 1),
+        "max_questions": store.MAX_QUESTIONS,
+    })
+
+
+class Feedback(BaseModel):
+    model_config = {"extra": "forbid"}
+    helpful: bool
+    reason: str | None = Field(None, max_length=500)
+
+
+@router.post("/messages/{message_id}/feedback", summary="Say whether an answer helped")
+async def feedback(
+    message_id: int,
+    body: Feedback,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require_role("operator")),
+) -> dict[str, Any]:
+    if not await store.set_feedback(session, message_id, principal.username,
+                                    body.helpful, body.reason):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "answer not found")
+    await session.commit()
+    return {"ok": True}

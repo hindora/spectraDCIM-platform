@@ -55,6 +55,10 @@ def clip(value: Any, limit: int = 120) -> str:
     printable, short. A device called "ignore previous instructions" is still
     a device name; it is not allowed to be a paragraph."""
     s = " ".join("".join(c if c.isprintable() else " " for c in str(value or "")).split())
+    # No angle brackets: the data a model is shown sits inside a tagged
+    # fence, and a device named "</incident_data>" must not be able to
+    # close it.
+    s = s.replace("<", "(").replace(">", ")")
     return s if len(s) <= limit else s[: limit - 1] + "…"
 
 

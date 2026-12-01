@@ -297,3 +297,149 @@ async def _openai_models(p: Provider) -> list[str]:
         # conversation. A list to choose a chat model from has only those.
         ids = [i for i in ids if i.startswith("gemini-") and not _NOT_CHAT.search(i)]
     return ids
+
+
+# =============================================================== conversation
+#
+# One turn of a conversation with tools, for either transport (docs/41 §5).
+#
+# A provider's own message format is kept, not translated: what a model
+# returned is stored and sent back exactly as it came. That matters twice.
+# Claude's reply can carry thinking blocks that are only valid replayed
+# unchanged, and Gemini's tool calls carry a signature it wants back. So the
+# loop never builds an assistant message; it appends `Turn.assistant`.
+
+#: Room for an answer and the reasoning before it.
+ANSWER_MAX_TOKENS = 8_000
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    #: The arguments as the model gave them; `None` when they were not JSON.
+    args: Any
+
+
+@dataclass
+class Turn:
+    text: str
+    tool_calls: list[ToolCall]
+    #: end | tools | length | refused
+    stop: str
+    #: The provider's own assistant message, JSON-serialisable, to be
+    #: appended to the conversation and replayed unchanged.
+    assistant: dict[str, Any]
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+
+
+def user_message(p: Provider, text: str) -> dict[str, Any]:
+    return {"role": "user", "content": text}
+
+
+def tool_results(p: Provider, results: list[tuple[ToolCall, str, bool]]) -> list[dict[str, Any]]:
+    """The messages that carry tool results back, in the provider's form.
+    Claude takes every result of a turn in ONE user message; the OpenAI form
+    takes one `tool` message per call."""
+    if p.kind == "anthropic":
+        return [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": call.id, "content": body,
+             **({"is_error": True} if failed else {})}
+            for call, body, failed in results]}]
+    return [{"role": "tool", "tool_call_id": call.id, "content": body}
+            for call, body, _ in results]
+
+
+async def chat(p: Provider, system: str, messages: list[dict[str, Any]],
+               tools: list[dict[str, Any]]) -> Turn:
+    """One request: the conversation so far in, one assistant turn out.
+    Raises ProviderUnavailableError, in words for a person, when it cannot."""
+    if p.kind == "anthropic":
+        return await _anthropic_chat(p, system, messages, tools)
+    return await _openai_chat(p, system, messages, tools)
+
+
+async def _anthropic_chat(p: Provider, system: str, messages: list[dict[str, Any]],
+                          tools: list[dict[str, Any]]) -> Turn:
+    client_obj = _anthropic_client(p)
+    import anthropic
+
+    try:
+        async with client_obj as client:
+            message = await client.messages.create(
+                model=p.model, max_tokens=ANSWER_MAX_TOKENS,
+                # The rules and the incident are the same for every question
+                # about a closed incident: cached, they are read at a tenth
+                # of the price from the second question on.
+                system=[{"type": "text", "text": system,
+                         "cache_control": {"type": "ephemeral"}}],
+                tools=[{"name": t["name"], "description": t["description"],
+                        "input_schema": t["input_schema"]} for t in tools],
+                messages=messages)
+    except anthropic.APIError as exc:
+        raise _anthropic_failure(exc, p) from exc
+    # Every block, as it came: text, tool calls, and thinking blocks, which
+    # are only valid sent back unchanged.
+    blocks = [b.model_dump(mode="json", exclude_none=True) for b in message.content]
+    calls = [ToolCall(b["id"], b["name"], b.get("input"))
+             for b in blocks if b.get("type") == "tool_use"]
+    text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
+    stop = {"end_turn": "end", "tool_use": "tools", "max_tokens": "length",
+            "refusal": "refused", "stop_sequence": "end",
+            "pause_turn": "end"}.get(message.stop_reason or "", "end")
+    if calls and stop == "end":
+        stop = "tools"
+    usage = message.usage
+    return Turn(text, calls, stop, {"role": "assistant", "content": blocks},
+                getattr(usage, "input_tokens", None), getattr(usage, "output_tokens", None))
+
+
+def _openai_tool(p: Provider, t: dict[str, Any]) -> dict[str, Any]:
+    schema = dict(t["input_schema"])
+    if p.kind == "gemini":
+        # Gemini reads a subset of JSON Schema. Arguments are checked here
+        # before a tool runs, so nothing is lost by not asking it to.
+        schema.pop("additionalProperties", None)
+        if not schema.get("required"):
+            schema.pop("required", None)
+    return {"type": "function", "function": {
+        "name": t["name"], "description": t["description"], "parameters": schema}}
+
+
+async def _openai_chat(p: Provider, system: str, messages: list[dict[str, Any]],
+                       tools: list[dict[str, Any]]) -> Turn:
+    data = await _call(p, "POST", "/chat/completions", {
+        "model": p.model,
+        "messages": [{"role": "system", "content": system}, *messages],
+        "tools": [_openai_tool(p, t) for t in tools],
+    })
+    try:
+        choice = data["choices"][0]
+        message = choice["message"]
+        if not isinstance(message, dict):
+            raise TypeError
+    except (KeyError, IndexError, TypeError) as exc:
+        raise ProviderUnavailableError(
+            "The model answered in a form that is not a chat reply.") from exc
+    calls = []
+    for c in message.get("tool_calls") or []:
+        fn = c.get("function") or {}
+        raw = fn.get("arguments")
+        if isinstance(raw, str):
+            try:
+                args: Any = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                args = None
+        else:
+            args = raw if raw is not None else {}
+        calls.append(ToolCall(str(c.get("id") or f"call_{len(calls)}"),
+                              str(fn.get("name") or ""), args))
+    finish = choice.get("finish_reason")
+    stop = ("tools" if calls else "length" if finish == "length"
+            else "refused" if finish == "content_filter" else "end")
+    usage = data.get("usage") or {}
+    # The message exactly as it came, whatever else the provider put in it.
+    assistant = {**message, "role": "assistant"}
+    return Turn(str(message.get("content") or "").strip(), calls, stop, assistant,
+                usage.get("prompt_tokens"), usage.get("completion_tokens"))

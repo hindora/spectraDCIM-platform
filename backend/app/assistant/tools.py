@@ -21,6 +21,7 @@ selects them.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -351,8 +352,10 @@ async def _get_readings(scope: Scope, args: dict[str, Any]) -> dict[str, Any]:
             return datetime.fromtimestamp(ms / 1000, UTC).isoformat(timespec="seconds")
 
         out.append({
-            "id": f"S-{device_id[:8]}-{metric}" + (f"-{summ.clip(s['instance'], 24)}"
-                                                    if s.get("instance") else ""),
+            # A token with no spaces, so it can be cited inside brackets.
+            "id": f"S-{device_id[:8]}-{metric}" + (
+                "-" + re.sub(r"[^A-Za-z0-9_.:-]", "_", s["instance"])[:24]
+                if s.get("instance") else ""),
             "on": summ.clip(s.get("instance"), 40) or None, "unit": s.get("unit"),
             "first": round(values[0], 2), "last": round(values[-1], 2),
             "lowest": round(low[1], 2), "lowest_at": at(low[0]),
