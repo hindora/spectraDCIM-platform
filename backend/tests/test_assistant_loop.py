@@ -360,8 +360,11 @@ def test_a_conversation_is_its_owners_and_has_a_length():
     # A limit per person, one question at a time, and the lock always released.
     assert "ASK_LIMIT" in src and "nx=True" in src
     assert src.index("finally:") < src.index("redis.delete(busy_key)")
-    # Nothing is kept of a question the model never received.
+    # Nothing is kept of a question the model never received - so why it
+    # could not be reached is logged, and told to the person who asked.
     assert 'reply.status != "unavailable"' in src
+    assert "log.warning(" in src and "reason=reply.detail" in src
+    assert '"reason": reply.detail if reply.status == "unavailable"' in src
     # The key is read only where a model is called.
     assert "with_key=True" in src
     assert "with_key" not in inspect.getsource(api.start_conversation)

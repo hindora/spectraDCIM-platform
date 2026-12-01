@@ -24,11 +24,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.anomalies import get_redis
 from app.assistant import loop, store, tools
 from app.assistant import summary as summ
+from app.core.logging import get_logger
 from app.core.security import Principal, require_role
 from app.db.session import get_session
 from app.llm import providers as llm_providers
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
+log = get_logger("api.assistant")
 
 
 def _scope(incident_id: str, session: AsyncSession, principal: Principal,
@@ -231,6 +233,13 @@ async def ask(
         except tools.NotInScopeError:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "incident not found") from None
         message_id = None
+        if reply.status == "unavailable":
+            # Not stored, so it is logged: the second real question ever
+            # asked came back "cannot reach its model" and nothing anywhere
+            # said why (2026-12-01).
+            log.warning("assistant model unavailable", provider=provider.name,
+                        model=provider.model, reason=reply.detail,
+                        conversation=conversation_id)
         if reply.status != "unavailable":
             # Nothing is kept of a question the model never received.
             message_id = await store.append(session, conversation_id, question, reply)
@@ -239,6 +248,10 @@ async def ask(
         await redis.delete(busy_key)
     return jsonable_encoder({
         "id": message_id, "status": reply.status, "text": reply.text,
+        # Why the model could not be reached, in the provider's own terms
+        # ("the provider is limiting requests"). Already a sentence for a
+        # person, and it never carries the key.
+        "reason": reply.detail if reply.status == "unavailable" else None,
         "cited": reply.cited, "data_age_s": reply.data_age_s, "read_at": reply.read_at,
         "lookups": [{"tool": lk.tool, "ok": lk.ok, "ms": lk.ms, "ids": lk.ids}
                     for lk in reply.lookups],
