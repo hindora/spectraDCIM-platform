@@ -316,7 +316,7 @@ button.ip-ev-title:hover { text-decoration: underline; }
 .ip-maxable { position: relative; min-width: 0; }
 /* The maximize glyph sits on the caption's line, above the frame's right
    end. Inside the frame it lay over the plot once the chart was full width. */
-.ip-maxable > .ip-max { position: absolute; top: -22px; right: 0; z-index: 1; padding: 4px; }
+.ip-maxable > .ip-max { position: absolute; top: -26px; right: 0; z-index: 1; padding: 4px; }
 
 /* Impact on the air: one chart of the hottest rooms, and every room in the
    table under it. */
