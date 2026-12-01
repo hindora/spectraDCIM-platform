@@ -255,10 +255,11 @@ export function IncidentPage() {
       </header>
       {ack.error && <Notice tone="error">{String((ack.error as Error).message)}</Notice>}
 
-      <ShapeCard inc={inc} />
-
       <div className="ip-grid">
         <div className="dv-col">
+          {/* In the column with the other cards, so it is their width and
+              the rail starts level with it. */}
+          <ShapeCard inc={inc} />
           <ResponseCard inc={inc} />
           <CauseCard inc={inc} root={root} peers={peers} folded={folded} onAlarm={openAlarm} />
           <ReachCard inc={inc} rooms={rooms} cause={cause.glyph} />
