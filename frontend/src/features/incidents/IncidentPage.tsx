@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -125,6 +125,17 @@ export function IncidentPage() {
     enabled: Boolean(id),
     refetchInterval: (query) => (query.state.data?.state === 'open' ? 30_000 : false),
     retry: false,
+  });
+  // Asked for with the record, not after it. Both need only what the address
+  // already holds, and both used to wait for the record to land before they
+  // were even requested: the page painted, then the button and the card
+  // arrived a round trip later. The components that show them read the same
+  // keys, so each is still one request.
+  useQuery({ queryKey: ['llm-status'], queryFn: api.llmStatus, staleTime: 60_000, retry: false });
+  useQuery({
+    queryKey: ['incident-impact', id],
+    queryFn: () => api.incidentImpact(id),
+    enabled: isUuid(id), staleTime: IMPACT_STALE_MS, retry: false,
   });
 
   // The alarm modal, in place: ?alarm=<id> opens it over this page, and
@@ -622,6 +633,16 @@ function ReachCard({ inc, rooms, cause }: {
 /** How many rooms one chart holds: the rulebook facets past three lines,
  *  and here the table under the chart is the facet - every room is in it. */
 const IMPACT_LINES = 3;
+/** How long an impact reading stands before a card mounting on it asks
+ *  again: the page asks for it ahead of the card, and without this the card
+ *  would ask a second time the moment it appeared. */
+const IMPACT_STALE_MS = 30_000;
+
+/** A chart that has not arrived, at the height it will have: the cards under
+ *  it stay where they are when the lines land. */
+function ChartSkeleton() {
+  return <div className="dv-skel ip-chart-skel" role="status" aria-label="Reading" />;
+}
 const DIRECTION: Record<string, string> = { rising: 'Rising', falling: 'Falling', steady: 'Steady' };
 const degC = (v: number | null | undefined) => (v == null ? '-' : `${v.toFixed(1)} °C`);
 
@@ -639,9 +660,12 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
     queryFn: () => api.incidentImpact(inc.id),
     // Only an open incident is still moving.
     refetchInterval: open ? 60_000 : false,
-    retry: false,
+    staleTime: IMPACT_STALE_MS, retry: false,
   });
   const rooms = data?.rooms ?? [];
+  // What the record already says it reached: how many charts and rows to
+  // hold room for until the temperatures arrive.
+  const expected = Math.max(1, (inc.evidence.by_room ?? []).length);
   const drawn = rooms.slice(0, IMPACT_LINES);
   // Named by the room alone: the caption already says what is measured, and
   // "Hottest intake · Server Hall B" at a line's end took a quarter of the
@@ -674,7 +698,20 @@ function ImpactCard({ inc, root }: { inc: AnomalyIncidentDetail; root: AnomalyIn
   return (
     <section className="dv-card ip-impact">
       <h3>Impact on the air<span className="lead">{lead}</span></h3>
-      {isLoading && <p className="dv-empty">Reading…</p>}
+      {isLoading && (
+        <div aria-busy>
+          <p className="ip-chart-cap"><span className="dv-skel">Hottest intake air, room by room</span></p>
+          <div className="ip-rooms-grid">
+            {Array.from({ length: Math.min(IMPACT_LINES, expected) }, (_, i) => (
+              <div key={i} className="ip-chart">
+                <p className="ip-facet-cap"><span className="dv-skel">A room and its peak</span></p>
+                <ChartSkeleton />
+              </div>
+            ))}
+          </div>
+          <div className="dv-skel ip-table-skel" style={{ height: (expected + 1) * 34 }} />
+        </div>
+      )}
       {error && <Notice tone="error">{String((error as Error).message)}</Notice>}
       {data && rooms.length === 0 && (
         <p className="dv-empty">
@@ -893,7 +930,7 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
           <p className="ip-chart-cap">
             {failedChillers.length === 1 ? 'The failed chiller' : `The ${failedChillers.length} failed chillers`}: compressor load
           </p>
-          {loadHist.isLoading && <p className="dv-empty">Reading…</p>}
+          {loadHist.isLoading && <ChartSkeleton />}
           {!loadHist.isLoading && loadSeries.length === 0 && <p className="dv-empty">No compressor load was recorded for this window.</p>}
           {loadSeries.length > 0 && (
             <Maxable title="The failed chillers: compressor load">
@@ -906,7 +943,7 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
       {failedChillers.length > 0 && (
         <div className="ip-chart">
           <p className="ip-chart-cap">Chilled water leaving {failedChillers.length === 1 ? 'the failed chiller' : 'each failed chiller'}</p>
-          {supplyHist.isLoading && <p className="dv-empty">Reading…</p>}
+          {supplyHist.isLoading && <ChartSkeleton />}
           {!supplyHist.isLoading && supplySeries.length === 0 && <p className="dv-empty">No chilled-water temperature was recorded for this window.</p>}
           {supplySeries.length > 0 && (
             <>
@@ -927,7 +964,7 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
       {root && failedChillers.length === 0 && (
         <div className="ip-chart">
           <p className="ip-chart-cap">{rootCaption}</p>
-          {rootHist.isLoading && <p className="dv-empty">Reading…</p>}
+          {rootHist.isLoading && <ChartSkeleton />}
           {!rootHist.isLoading && rootSeries.length === 0 && (
             <p className="dv-empty">No {humanise(rootMetricsList[0]).toLowerCase()} history for this window.</p>
           )}
@@ -943,7 +980,7 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
       {units.length > 0 && (
         <div className="ip-chart">
           <p className="ip-chart-cap">Supply air from cooling units in the rooms it reached</p>
-          {airHist.isLoading && <p className="dv-empty">Reading…</p>}
+          {airHist.isLoading && <ChartSkeleton />}
           {!airHist.isLoading && airSeries.length === 0 && <p className="dv-empty">No supply-air history for this window.</p>}
           {airSeries.length > 0 && (
             <Maxable title="Supply air from cooling units in the rooms it reached">
@@ -1179,7 +1216,9 @@ function Rail(props: {
     () => !window.matchMedia('(max-width: 1400px)').matches
       && sessionStorage.getItem(DRAWER_KEY) === '1');
   const [slot, setSlot] = useState<HTMLElement | null>(null);
-  useEffect(() => { setSlot(document.getElementById('ip-assistant-slot')); }, [narrow]);
+  // Before the paint, not after it: with the status already in hand the
+  // button belongs to the header's first frame.
+  useLayoutEffect(() => { setSlot(document.getElementById('ip-assistant-slot')); }, [narrow]);
   const data = status.data;
   const enabled = !!data && data.enabled === true && atLeast('operator');
   const docked = enabled && open && !narrow;

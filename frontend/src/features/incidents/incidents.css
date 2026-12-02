@@ -134,6 +134,10 @@ main:has(.ip-page) { overflow: visible; }
 
 .ip-chart + .ip-chart { margin-top: 16px; }
 .ip-chart-cap { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; }
+/* A chart still being read, at the height TimeChart `fit` gives it: a fifth
+   of its width, never under 180 nor over 260. */
+.ip-chart-skel { display: block; width: 100%; aspect-ratio: 5 / 1; min-height: 180px; max-height: 260px; }
+.ip-table-skel { display: block; width: 100%; margin-top: 10px; }
 /* A chart for each room, side by side while there is room for two. */
 .ip-rooms-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); gap: 16px; }
 .ip-rooms-grid .ip-chart { margin-top: 0; min-width: 0; }
