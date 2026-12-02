@@ -32,7 +32,14 @@ export default defineConfig({
         // deploy/docker-compose.yml already sets VITE_API_PROXY; honouring it
         // here is what makes that setting do anything, and it lets a developer
         // point the dev server at a backend on another port.
-        target: process.env.VITE_API_PROXY || 'http://localhost:8000',
+        // 127.0.0.1, not localhost. The proxy opens a connection per request
+        // and resolves the name each time; on the run host that lookup took
+        // a median 310 ms inside the dev server (the simulator binds ~960
+        // addresses on that machine, which is the likely reason), so every
+        // API call through the dev server cost 100-500 ms against 4 ms
+        // direct. With the address literal there is nothing to look up:
+        // median 6 ms, measured by swapping this one line (2026-12-02).
+        target: process.env.VITE_API_PROXY || 'http://127.0.0.1:8000',
         changeOrigin: true,
         // Without this the /api/v1/ws upgrade is never forwarded: vite answers
         // the handshake itself, the socket closes, and the client retries for
