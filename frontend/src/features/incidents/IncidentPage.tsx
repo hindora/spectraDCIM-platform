@@ -661,7 +661,7 @@ const IMPACT_STALE_MS = 30_000;
  *  For a section below the fold with a read of its own: what is on screen
  *  is asked for first, and the rest follows without waiting to be scrolled
  *  to, so it is there by the time the reader arrives. */
-function useNear(ref: React.RefObject<HTMLElement>, afterMs = 600): boolean {
+function useNear(ref: React.RefObject<HTMLElement>, afterMs = 250): boolean {
   const [near, setNear] = useState(false);
   useEffect(() => {
     const el = ref.current;
