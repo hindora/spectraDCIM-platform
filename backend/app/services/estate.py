@@ -1095,7 +1095,7 @@ async def power(session: AsyncSession, *, start: datetime | None = None,
             else {"sites": {}, "total": {}}
         window = {"mode": "hour" if hour else mode, "start": start, "end": end,
                   "bucket_seconds": int(bucket.total_seconds()),
-                  "source": repo.power_source(bucket),
+                  "source": repo.power_source(bucket, span),
                   "compare_start": start - span, "compare_end": start,
                   "label": "last hour" if hour else _span_label(start, end),
                   "compare_label": "the hour before" if hour
@@ -1158,7 +1158,7 @@ async def power(session: AsyncSession, *, start: datetime | None = None,
     src = window.get("source")
     if src == "telemetry_5m":
         notes.append("This window reads the five-minute rollup, which trails the "
-                     "readings by about five minutes.")
+                     "readings by five minutes or so, longer on a busy server.")
     elif src == "telemetry_1h":
         notes.append("This window reads the hourly rollup, which trails the "
                      "readings by up to an hour.")

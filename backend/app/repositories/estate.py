@@ -1387,15 +1387,19 @@ async def thermal_alarms(session: AsyncSession, *,
 
 # Where a windowed power query reads from, by bucket width.
 #
-# Five-minute buckets come from the raw samples; anything coarser reads the
-# rollup one step finer than the bucket, the way the thermal trend does. A
+# Five-minute buckets come from the raw samples when the window is an hour or
+# two, where the newest minutes are the point. Over a day they come from
+# `telemetry_5m`, which IS those buckets: the raw read was 48 hours (window
+# and comparison) of every load's and every metered outlet's samples, per
+# tier, and had not returned in ten minutes on a busy disk (2026-12-02).
+# Anything coarser reads the rollup one step finer than the bucket, the way the thermal trend does. A
 # week of raw power_draw is three scans of four seconds each on this host;
 # the same week from `telemetry_5m` is a fraction of that, and a mean of
 # five-minute means over a thirty-minute bucket is the same number. The cost
 # is the rollup's refresh lag - five minutes on `telemetry_5m`, an hour on
 # `telemetry_1h` - which the response names so the page can say it.
-def power_source(bucket: timedelta) -> str:
-    if bucket <= timedelta(minutes=5):
+def power_source(bucket: timedelta, span: timedelta) -> str:
+    if bucket <= timedelta(minutes=5) and span <= timedelta(hours=2):
         return "telemetry_sample"
     if bucket < timedelta(hours=1):
         return "telemetry_5m"
@@ -1650,7 +1654,7 @@ async def power_window(session: AsyncSession, *, start: datetime, end: datetime,
     the site KPI drawer follows.
     """
     rows = (await session.execute(text(f"""
-        {_power_buckets(power_source(bucket))},
+        {_power_buckets(power_source(bucket, end - start))},
         agg AS (
             SELECT room_id,
                    avg(it_kw)      FILTER (WHERE is_focus) AS avg_it,
@@ -1706,7 +1710,7 @@ async def power_window_peaks(session: AsyncSession, *, start: datetime,
     prev_peak_total for the comparison window.
     """
     rows = (await session.execute(text(f"""
-        {_power_buckets(power_source(bucket))},
+        {_power_buckets(power_source(bucket, end - start))},
         site_bucket AS (
             SELECT pb.bkt, rooms.datacenter_id, pb.is_focus,
                    sum(pb.it_kw)      AS it_kw,
@@ -1884,7 +1888,7 @@ async def power_racks_window(session: AsyncSession, *, start: datetime, end: dat
     clock as its room's, and the same population (IT and network loads).
     """
     rows = (await session.execute(text(f"""
-        {_power_buckets(power_source(bucket))},
+        {_power_buckets(power_source(bucket, end - start))},
         racks AS ({_RACKS}),
         rb AS (
             SELECT bkt, rack_id, is_focus,

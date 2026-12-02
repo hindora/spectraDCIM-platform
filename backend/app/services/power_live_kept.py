@@ -11,7 +11,8 @@ only when somebody asks would be last night's, labelled "now".
 * under `SERVE_S` old - returned at once;
 * older, or none - the reader waits, sharing one read with everyone else;
 * on a host where the read is slow the loop spaces itself out, so it never
-  takes more than about a tenth of the time.
+  takes more than about a fifth of the time. (A tenth left gaps past
+  `SERVE_S` after any read over nine seconds, and readers waited in them.)
 
 `totals.as_of` in the answer is when its newest reading was written.
 
@@ -109,20 +110,23 @@ def _shared(compute: Compute) -> asyncio.Task[dict[str, Any]]:
 
 
 def due(kept: dict[str, Any] | None, now: float) -> bool:
-    return kept is None or now - kept["at"] >= max(EVERY_S, 10 * kept["took"])
+    return kept is None or now - kept["at"] >= max(EVERY_S, 4 * kept["took"])
 
 
 async def tick() -> None:
     """Read it if it is due and no other API process is reading it."""
     if _compute is None or not due(await _kept(), time.time()):
         return
-    if not await _redis.set(f"{KEY}:reading", "1", nx=True, ex=LOCK_S):
+    # Held here: `stop` clears the module's while this may still be reading,
+    # and a lock left behind would keep the next process from reading.
+    redis = _redis
+    if not await redis.set(f"{KEY}:reading", "1", nx=True, ex=LOCK_S):
         return
     try:
         await asyncio.shield(_shared(_compute))
     finally:
         with contextlib.suppress(Exception):
-            await _redis.delete(f"{KEY}:reading")
+            await redis.delete(f"{KEY}:reading")
 
 
 async def _run() -> None:

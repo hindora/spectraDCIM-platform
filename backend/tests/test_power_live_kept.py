@@ -107,7 +107,9 @@ def test_the_loop_spaces_itself_out_on_a_slow_host():
     assert kept.due(None, now)
     assert kept.due(answer(kept.EVERY_S + 1), now)
     assert not kept.due(answer(kept.EVERY_S + 1, took=20), now)
-    assert kept.due(answer(201, took=20), now)
+    assert kept.due(answer(81, took=20), now)
+    # A slowish read still leaves no gap in which readers would wait.
+    assert kept.due(answer(kept.SERVE_S - 25, took=16), now)
 
 
 def test_a_reader_who_leaves_does_not_stop_the_read_for_the_rest(store):
@@ -123,6 +125,19 @@ def test_a_reader_who_leaves_does_not_stop_the_read_for_the_rest(store):
     assert asyncio.run(go()) == {"n": 1} and compute.calls == 1
 
 
+def test_stopping_mid_read_leaves_no_lock_behind(store):
+    redis, compute = store
+
+    async def go():
+        kept.start(redis, compute)
+        await asyncio.sleep(0.005)
+        assert f"{kept.KEY}:reading" in redis.data
+        await kept.stop()
+
+    asyncio.run(go())
+    assert f"{kept.KEY}:reading" not in redis.data
+
+
 def test_start_reads_and_stop_lets_go(store):
     redis, compute = store
 
@@ -133,3 +148,14 @@ def test_start_reads_and_stop_lets_go(store):
 
     asyncio.run(go())
     assert compute.calls == 1 and kept._redis is None and kept._memo is None
+
+
+def test_a_day_of_five_minute_buckets_is_not_read_from_raw_samples():
+    from datetime import timedelta as td
+
+    from app.repositories.estate import power_source
+
+    assert power_source(td(minutes=5), td(hours=1)) == "telemetry_sample"
+    assert power_source(td(minutes=5), td(days=1)) == "telemetry_5m"
+    assert power_source(td(minutes=30), td(days=7)) == "telemetry_5m"
+    assert power_source(td(hours=1), td(days=30)) == "telemetry_1h"
