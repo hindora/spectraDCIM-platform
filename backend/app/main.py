@@ -47,6 +47,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await hub.start()
     set_hub(hub)
 
+    # The Power page's seven-day p95 is kept between reads, and read now if
+    # it has gone stale: the server waits for it, not the first reader.
+    from app.repositories import estate as estate_repo
+    from app.services import power_p95_kept
+
+    power_p95_kept.use(redis)
+    await power_p95_kept.warm(estate_repo.power_p95)
+
     # Scheduled discovery sweeps. Queued here, claimed and run by a collector.
     import asyncio
 

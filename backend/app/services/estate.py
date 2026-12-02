@@ -37,6 +37,7 @@ from app.core.ashrae import DEFAULT_CLASS, envelope_for
 from app.repositories import estate as repo
 from app.repositories import thermal as thermal_repo
 from app.services import plant as plant_service
+from app.services import power_p95_kept
 
 # ASHRAE TC 9.9 recommended envelope for class A1-A4 equipment intake air.
 # Compliance on this page means "inside the RECOMMENDED band", which is a
@@ -2698,7 +2699,9 @@ async def _attach_headroom(session: AsyncSession, rooms: list[dict[str, Any]],
     summed per room and site, with the racks that hold most of it named, so
     "where can the next rack go" has an answer that is not "nowhere".
     """
-    p = await repo.power_p95(session)
+    # A week of the hourly rollup: 33 s to read, and it cannot change until
+    # the next hour's bucket exists. Kept, and refreshed behind the reader.
+    p = await power_p95_kept.read(session, repo.power_p95)
     totals["p95_days"] = p["days"]
     for rk in racks:
         p95 = p["racks"].get(rk["id"])
