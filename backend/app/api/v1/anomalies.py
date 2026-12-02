@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.alarms.service import AlarmAction
 from app.analytics import budget as budget_mod
 from app.analytics import catalogue as cat
-from app.analytics import correlator, incident_impact
+from app.analytics import correlator, incident_impact, incident_record
 from app.analytics import expected as expected_mod
 from app.analytics import sweep as anomaly_sweep
 from app.analytics.catalogue import DERIVED_SEVERITY_CAP
@@ -277,12 +277,15 @@ async def put_incident_note(incident_id: str, body: ClosingNote, request: Reques
 
 @router.get("/incidents/{incident_id}", summary="One incident, with its alarms and findings")
 async def get_incident(incident_id: str, session: AsyncSession = Depends(get_session),
-                       _: Principal = Depends(require_role("viewer"))) -> dict[str, Any]:
+                       redis: Redis = Depends(get_redis),
+                       _: Principal = Depends(require_role("viewer"))) -> Any:
     _check_uuid(incident_id, "incident_id")
-    row = await correlator.get_incident(session, incident_id)
-    if row is None:
+    # Built every time while it is open; a resolved one is kept, and checked
+    # against what can still change under it: incident_record.cached.
+    body = await incident_record.cached(session, redis, incident_id)
+    if body is None:
         raise _fail(404, "not_found", "no such incident")
-    return jsonable_encoder(row)
+    return body
 
 
 @router.get("/incidents/{incident_id}/impact",
