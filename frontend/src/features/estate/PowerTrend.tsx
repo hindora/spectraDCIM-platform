@@ -43,11 +43,11 @@ const whereOf = (scope?: PowerTrendScope) =>
 function usePowerTrend(scope: PowerTrendScope | undefined, range: TrendRange) {
   return useQuery({
     queryKey: ['power-trend', scope?.kind ?? '', scope?.id ?? '', range.key, range.bucket],
-    queryFn: () => api.powerTrend({
+    queryFn: ({ signal }) => api.powerTrend({
       site: scope?.kind === 'site' ? scope.id : undefined,
       room: scope?.kind === 'room' ? scope.id : undefined,
       rack: scope?.kind === 'rack' ? scope.id : undefined,
-    }, range.days, range.bucket, range.window),
+    }, range.days, range.bucket, range.window, signal),
     enabled: !range.custom || range.windowOk,
     // Hourly points move every five minutes; a wall display should follow.
     refetchInterval: range.bucket === 'hour' ? 300_000 : false,

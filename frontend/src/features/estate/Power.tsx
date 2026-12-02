@@ -247,10 +247,11 @@ export function Power() {
 
   const { data, isLoading, isFetching, error } = useQuery({
     queryKey: ['estate-power', win, stat, from, to],
-    queryFn: () => api.estatePower(
+    queryFn: ({ signal }) => api.estatePower(
       win === 'now' ? { live: true }
         : win === 'hour' ? { hour: true, mode: stat }
           : { mode: stat, start: new Date(`${from}T00:00:00Z`).toISOString(), end: endOfDay(to) },
+      signal,
     ),
     // NOW is the hot mirror and moves every poll; the hour window moves by
     // a bucket every five minutes; a day range does not move at all.

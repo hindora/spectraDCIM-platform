@@ -9,6 +9,7 @@ different instants and call it the same screen.
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from functools import partial
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -29,7 +30,7 @@ from app.core.security import Principal, current_principal
 from app.db.session import get_session
 from app.services import estate as service
 from app.services import plant as plant_service
-from app.services import taxonomy
+from app.services import power_live_kept, taxonomy
 
 router = APIRouter(prefix="/estate", tags=["estate"])
 
@@ -92,6 +93,9 @@ async def power(
         start = start.replace(tzinfo=UTC)
     if end and end.tzinfo is None:
         end = end.replace(tzinfo=UTC)
+    if live:
+        # Kept under a minute old by the API: see power_live_kept.
+        return await power_live_kept.read(session, partial(service.power, live=True))
     return await service.power(session, start=start, end=end, mode=mode, live=live,
                                hour=hour)
 

@@ -312,12 +312,12 @@ export function Thermal() {
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['estate-thermal', mode, focus, compare, source],
-    queryFn: () => api.estateThermal({
+    queryFn: ({ signal }) => api.estateThermal({
       mode,
       focus: mode === 'daily' ? (focus || undefined) : undefined,
       compare: mode === 'daily' ? (compare || undefined) : undefined,
       source: source === 'auto' ? undefined : source,
-    }),
+    }, signal),
     // An instant is worth re-asking often; the probes behind it are polled
     // every two to four minutes, so half a minute keeps the page ahead of
     // them without asking for the same answer twice.

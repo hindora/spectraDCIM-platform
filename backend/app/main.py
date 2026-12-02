@@ -22,6 +22,7 @@ from app import __version__
 from app.api.v1 import api_router
 from app.core import metrics
 from app.core.config import get_settings
+from app.core.disconnect import CancelOnDisconnect
 from app.core.logging import configure_logging, get_logger
 from app.db.session import dispose_engine
 from app.services import topology as topology_service
@@ -55,6 +56,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     power_p95_kept.use(redis)
     await power_p95_kept.warm(estate_repo.power_p95)
 
+    # And its NOW answer, read by one loop instead of by every open tab.
+    from functools import partial
+
+    from app.services import estate as estate_service
+    from app.services import power_live_kept
+
+    power_live_kept.start(redis, partial(estate_service.power, live=True))
+
     # Scheduled discovery sweeps. Queued here, claimed and run by a collector.
     import asyncio
 
@@ -76,6 +85,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await topology_service.close_cache()
     # Before the store closes: a keeper left holding a closed store would
     # read as one whose store is failing.
+    await power_live_kept.stop()
     power_p95_kept.use(None)
     await redis.aclose()
     await dispose_engine()
@@ -112,7 +122,6 @@ def create_app() -> FastAPI:
     # its time. Small bodies are left alone.
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
-
     @app.middleware("http")
     async def access_log(request: Request, call_next):
         started = time.perf_counter()
@@ -131,6 +140,9 @@ def create_app() -> FastAPI:
                                     status=str(response.status_code)).inc()
         metrics.api_duration.labels(method=request.method, path=path).observe(elapsed)
         return response
+
+    # Added last, so outermost: it must see the client hang up first.
+    app.add_middleware(CancelOnDisconnect)
 
     # Deliberately outside the /api/v1 prefix and unauthenticated, matching the
     # collector's own :9100/metrics. Prometheus scrapers do not carry JWTs, and

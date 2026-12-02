@@ -374,11 +374,11 @@ export function ThermalTrend({ scope, unit, source = 'auto', range }: {
   const { data, error } = useQuery({
     queryKey: ['thermal-trend', scope?.kind ?? '', scope?.id ?? '',
                range.key, range.bucket, source],
-    queryFn: () => api.thermalTrend({
+    queryFn: ({ signal }) => api.thermalTrend({
       site: scope?.kind === 'site' ? scope.id : undefined,
       room: scope?.kind === 'room' ? scope.id : undefined,
       rack: scope?.kind === 'rack' ? scope.id : undefined,
-    }, range.days, range.bucket, range.window, source),
+    }, range.days, range.bucket, range.window, source, signal),
     enabled: !range.custom || range.windowOk,
     // Hourly points move every five minutes; a wall display should follow.
     refetchInterval: range.bucket === 'hour' ? 300_000 : false,
@@ -427,11 +427,11 @@ export function ThermalCompliance({ scope, unit, source = 'auto', range }: {
   const { data, error } = useQuery({
     queryKey: ['thermal-compliance-trend', scope?.kind ?? '', scope?.id ?? '',
                range.key, range.bucket, source],
-    queryFn: () => api.thermalComplianceTrend({
+    queryFn: ({ signal }) => api.thermalComplianceTrend({
       site: scope?.kind === 'site' ? scope.id : undefined,
       room: scope?.kind === 'room' ? scope.id : undefined,
       rack: scope?.kind === 'rack' ? scope.id : undefined,
-    }, range.days, range.bucket, range.window, source),
+    }, range.days, range.bucket, range.window, source, signal),
     enabled: !range.custom || range.windowOk,
     refetchInterval: range.bucket === 'hour' ? 300_000 : false,
     staleTime: 60_000,
@@ -550,10 +550,10 @@ export function ThermalDelta({ scope, unit, source = 'auto', range }: {
   const { data, error } = useQuery({
     queryKey: ['thermal-delta-trend', scope?.kind ?? '', scope?.id ?? '',
                range.key, range.bucket, source],
-    queryFn: () => api.thermalDeltaTrend({
+    queryFn: ({ signal }) => api.thermalDeltaTrend({
       room: scope?.kind === 'room' ? scope.id : undefined,
       rack: scope?.kind === 'rack' ? scope.id : undefined,
-    }, range.days, range.bucket, range.window, source),
+    }, range.days, range.bucket, range.window, source, signal),
     enabled: drawable && (!range.custom || range.windowOk),
     refetchInterval: range.bucket === 'hour' ? 300_000 : false,
     staleTime: 60_000,

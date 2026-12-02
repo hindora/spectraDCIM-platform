@@ -6079,11 +6079,11 @@ export const api = {
     /** Pin every rack to one intake source, for reading a hall by probe and
      *  again by BMC. Omitted means the platform picks per rack. */
     source?: string;
-  } = {}) => {
+  } = {}, signal?: AbortSignal) => {
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
     const qs = q.toString();
-    return request<ThermalPage>(`/estate/thermal${qs ? `?${qs}` : ''}`);
+    return request<ThermalPage>(`/estate/thermal${qs ? `?${qs}` : ''}`, { signal });
   },
 
   /** The cooling chain. No window: a plant view is a NOW view by definition.
@@ -6091,12 +6091,14 @@ export const api = {
    *  `view: 'facility'` reads only the rooms with no racks and what stands in
    *  them - five rows, where the full payload is 160 KB including every CRAH
    *  in both halls. */
-  estatePlant: (view: 'all' | 'facility' = 'all') =>
-    request<PlantPage>(`/estate/plant${view === 'all' ? '' : `?view=${view}`}`),
+  estatePlant: (view: 'all' | 'facility' = 'all', signal?: AbortSignal) =>
+    request<PlantPage>(`/estate/plant${view === 'all' ? '' : `?view=${view}`}`, { signal }),
 
+  /** `signal` on the estate reads: hand over the query's own, and leaving the
+   *  page (or switching the window) stops the read in the database too. */
   estatePower: (params: {
     start?: string; end?: string; mode?: string; live?: boolean; hour?: boolean;
-  } = {}) => {
+  } = {}, signal?: AbortSignal) => {
     const q = new URLSearchParams();
     if (params.start) q.set('start', params.start);
     if (params.end) q.set('end', params.end);
@@ -6104,7 +6106,7 @@ export const api = {
     if (params.live) q.set('live', 'true');
     if (params.hour) q.set('hour', 'true');
     const qs = q.toString();
-    return request<PowerPage>(`/estate/power${qs ? `?${qs}` : ''}`);
+    return request<PowerPage>(`/estate/power${qs ? `?${qs}` : ''}`, { signal });
   },
 
   estateUtilization: () => request<UtilPage>('/estate/utilization'),
@@ -6160,50 +6162,50 @@ export const api = {
                  /** The intake pin the tables are using. The chart has to
                   *  follow it, or the page shows two measurements of one
                   *  estate with nothing saying they differ. */
-                 source?: string) =>
+                 source?: string, signal?: AbortSignal) =>
     request<ThermalTrend>(`/estate/thermal-trend?days=${days}&bucket=${bucket}`
       + (scope.site ? `&site=${encodeURIComponent(scope.site)}` : '')
       + (scope.room ? `&room=${encodeURIComponent(scope.room)}` : '')
       + (scope.rack ? `&rack=${encodeURIComponent(scope.rack)}` : '')
       + (window ? `&since=${window.since}&until=${window.until}` : '')
-      + (source && source !== 'auto' ? `&source=${source}` : '')),
+      + (source && source !== 'auto' ? `&source=${source}` : ''), { signal }),
 
   /** The power table's figures over time, same scope and window grammar as
    *  `thermalTrend`. */
   powerTrend: (scope: { site?: string; room?: string; rack?: string },
                days = 7, bucket: 'hour' | 'day' = 'hour',
-               window?: { since: string; until: string }) =>
+               window?: { since: string; until: string }, signal?: AbortSignal) =>
     request<PowerTrend>(`/estate/power-trend?days=${days}&bucket=${bucket}`
       + (scope.site ? `&site=${encodeURIComponent(scope.site)}` : '')
       + (scope.room ? `&room=${encodeURIComponent(scope.room)}` : '')
       + (scope.rack ? `&rack=${encodeURIComponent(scope.rack)}` : '')
-      + (window ? `&since=${window.since}&until=${window.until}` : '')),
+      + (window ? `&since=${window.since}&until=${window.until}` : ''), { signal }),
 
   /** The same scope and window as `thermalTrend`, read as time in band
    *  rather than as temperature. */
   thermalComplianceTrend: (scope: { site?: string; room?: string; rack?: string },
                            days = 7, bucket: 'hour' | 'day' = 'hour',
                            window?: { since: string; until: string },
-                           source?: string) =>
+                           source?: string, signal?: AbortSignal) =>
     request<ThermalComplianceTrend>(
       `/estate/thermal-compliance-trend?days=${days}&bucket=${bucket}`
       + (scope.site ? `&site=${encodeURIComponent(scope.site)}` : '')
       + (scope.room ? `&room=${encodeURIComponent(scope.room)}` : '')
       + (scope.rack ? `&rack=${encodeURIComponent(scope.rack)}` : '')
       + (window ? `&since=${window.since}&until=${window.until}` : '')
-      + (source && source !== 'auto' ? `&source=${source}` : '')),
+      + (source && source !== 'auto' ? `&source=${source}` : ''), { signal }),
 
   /** ΔT for one room or one rack. The server refuses a wider scope. */
   thermalDeltaTrend: (scope: { room?: string; rack?: string },
                       days = 7, bucket: 'hour' | 'day' = 'hour',
                       window?: { since: string; until: string },
-                      source?: string) =>
+                      source?: string, signal?: AbortSignal) =>
     request<ThermalDeltaTrend>(
       `/estate/thermal-delta-trend?days=${days}&bucket=${bucket}`
       + (scope.room ? `&room=${encodeURIComponent(scope.room)}` : '')
       + (scope.rack ? `&rack=${encodeURIComponent(scope.rack)}` : '')
       + (window ? `&since=${window.since}&until=${window.until}` : '')
-      + (source && source !== 'auto' ? `&source=${source}` : '')),
+      + (source && source !== 'auto' ? `&source=${source}` : ''), { signal }),
 
   alarmTrend: (categories: string[], scope?: { room?: string; site?: string },
                days = 30, bucket: 'day' | 'week' = 'day',
