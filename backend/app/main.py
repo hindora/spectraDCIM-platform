@@ -14,6 +14,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import DBAPIError
 
@@ -94,6 +95,12 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
         expose_headers=["ETag"],
     )
+    # JSON compresses about ten to one, and the big reads are JSON: an
+    # incident with 292 conditions was 208 KB on the wire and took as long to
+    # download as to build. Level 5: most of level 9's ratio at a fraction of
+    # its time. Small bodies are left alone.
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+
 
     @app.middleware("http")
     async def access_log(request: Request, call_next):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -180,6 +180,49 @@ async def endpoint_options(
         "default_ports": endpoint_config.DEFAULT_PORT,
         "addressing": endpoint_config.ADDRESSING_FIELDS,
     }
+
+
+#: Devices one batched history read may name. A page that draws more lines
+#: than this has stopped being a chart.
+HISTORY_BATCH_MAX = 16
+
+
+@router.get("/history", summary="Historical telemetry of several devices, in one read")
+async def history_batch(
+    device_id: list[str] = Query(..., description="repeatable, up to 16"),
+    metric: list[str] = Query(..., description="repeatable; asked of every device"),
+    start: datetime | None = None,
+    end: datetime | None = None,
+    interval: str = Query("auto", pattern="^(auto|raw|1m|5m|1h)$"),
+    agg: str = Query("avg", pattern="^(avg|min|max|last)$"),
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(current_principal),
+) -> dict[str, Any]:
+    """`/devices/{id}/history` for a set of devices: one item per device, in
+    the order asked, each shaped exactly as the single read returns it. A
+    metric a device does not report is simply absent from its series.
+
+    A page that charts a dozen devices used to make a dozen requests; a
+    browser sends six at a time to one host, so the rest waited their turn
+    (the incident page's last three charts: 1.2 s in the queue, 2026-12-02).
+    """
+    ids = list(dict.fromkeys(device_id))
+    if len(ids) > HISTORY_BATCH_MAX:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"at most {HISTORY_BATCH_MAX} devices in one read")
+    for d in ids:
+        try:
+            uuid.UUID(d)
+        except ValueError:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                                "device_id must be a uuid") from None
+    # One window for all of them: "now" read once, not once per device.
+    end = end or datetime.now(UTC)
+    start = start or (end - timedelta(hours=6))
+    items = [await dashboard_service.history(
+        session, device_id=d, metrics=metric, start=start, end=end,
+        interval=interval, agg=agg) for d in ids]
+    return {"items": jsonable_encoder(items)}
 
 
 @router.get("/{device_id}", response_model=DeviceDetail, summary="Device detail")
