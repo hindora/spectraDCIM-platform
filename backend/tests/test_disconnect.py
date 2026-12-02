@@ -19,13 +19,20 @@ def build():
 
     @app.middleware("http")
     async def outer(request: Request, call_next):
-        return await call_next(request)
+        response = await call_next(request)
+        await asyncio.sleep(0)
+        return response
+
+    async def close():
+        await asyncio.sleep(0.02)
+        seen.append("session closed")
 
     async def session():
         try:
             yield
         finally:
-            seen.append("session closed")
+            # As AsyncSession.__aexit__ does it: a task of its own, shielded.
+            await asyncio.shield(asyncio.ensure_future(close()))
 
     @app.api_route("/slow", methods=["GET", "POST"])
     async def slow(_=Depends(session)):
@@ -38,6 +45,12 @@ def build():
         seen.append("finished")
         return {"ok": True}
 
+    @app.get("/api/v1/collector/claim")
+    async def claim():
+        await asyncio.sleep(0.2)
+        seen.append("claimed")
+        return {}
+
     @app.get("/broken")
     async def broken():
         raise RuntimeError("its own fault")
@@ -47,11 +60,15 @@ def build():
 
 
 async def call(app, method, path, leave_after=None):
+    """As uvicorn does: "disconnect" when the client leaves AND when the
+    response is complete."""
     sent, inbox = [], asyncio.Queue()
     inbox.put_nowait({"type": "http.request", "body": b"", "more_body": False})
 
     async def send(m):
         sent.append(m)
+        if m["type"] == "http.response.body" and not m.get("more_body"):
+            inbox.put_nowait({"type": "http.disconnect"})
 
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
              "method": method, "path": path, "raw_path": path.encode(), "root_path": "",
@@ -66,20 +83,33 @@ async def call(app, method, path, leave_after=None):
 
 def test_leaving_stops_a_get_and_gives_back_its_session():
     app, seen = build()
-    asyncio.run(call(app, "GET", "/slow", leave_after=0.05))
+
+    async def go():
+        await call(app, "GET", "/slow", leave_after=0.05)
+        await asyncio.sleep(0.05)
+
+    asyncio.run(go())
     assert seen == ["started", "cancelled", "session closed"]
 
 
 def test_staying_gets_the_answer():
     app, seen = build()
     sent = asyncio.run(call(app, "GET", "/slow"))
-    assert sent[0]["status"] == 200 and "cancelled" not in seen
+    assert sent[0]["status"] == 200
+    # What runs after the answer is not cut short by the answer being complete.
+    assert seen == ["started", "finished", "session closed"]
 
 
 def test_a_write_is_finished_whoever_left():
     app, seen = build()
     asyncio.run(call(app, "POST", "/slow", leave_after=0.05))
     assert "finished" in seen and "cancelled" not in seen
+
+
+def test_a_collectors_request_is_left_alone():
+    app, seen = build()
+    asyncio.run(call(app, "GET", "/api/v1/collector/claim", leave_after=0.05))
+    assert seen == ["claimed"]
 
 
 def test_a_handlers_own_failure_still_reaches_the_server():

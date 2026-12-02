@@ -47,6 +47,15 @@ export default defineConfig({
         // through the same proxy works fine. The banner is the only symptom,
         // which is why it reads as a backend fault and is not one.
         ws: true,
+        // Pass a hang-up on. The proxy listens for the request's `aborted`,
+        // which Node no longer emits once a GET has been fully received, so
+        // the API never heard that the browser had left and its query ran to
+        // the end. A production reverse proxy does this by itself.
+        configure: (proxy) => {
+          proxy.on('proxyReq', (proxyReq, _req, res) => {
+            res.on('close', () => { if (!res.writableFinished) proxyReq.destroy(); });
+          });
+        },
       },
     },
   },
