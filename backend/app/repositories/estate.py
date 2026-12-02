@@ -1392,8 +1392,8 @@ async def thermal_alarms(session: AsyncSession, *,
 # `telemetry_5m`, which IS those buckets: the raw read was 48 hours (window
 # and comparison) of every load's and every metered outlet's samples, per
 # tier, and had not returned in ten minutes on a busy disk (2026-12-02).
-# Anything coarser reads the rollup one step finer than the bucket, the way the thermal trend does. A
-# week of raw power_draw is three scans of four seconds each on this host;
+# Anything coarser reads the rollup one step finer than the bucket, the way
+# the thermal trend does. A week of raw power_draw is three scans of four seconds each on this host;
 # the same week from `telemetry_5m` is a fraction of that, and a mean of
 # five-minute means over a thirty-minute bucket is the same number. The cost
 # is the rollup's refresh lag - five minutes on `telemetry_5m`, an hour on
@@ -1410,6 +1410,18 @@ def power_source(bucket: timedelta, span: timedelta) -> str:
 # tagged with its room, category and whether the bucket is in the focus or the
 # comparison window. The room table, the site peaks and the rack table all
 # start here, so a bucket is the same bucket in all three.
+#
+# The comparison window always ends where the focus begins (`_window_params`
+# insists), so the two are ONE range. Written as "in this one OR in that one"
+# the planner walked every entry of the chunk's time index, 7.8 million of
+# them, where the range walks the one metric's (2026-12-02).
+def _window_params(start: datetime, end: datetime, compare_start: datetime,
+                   compare_end: datetime, bucket: timedelta) -> dict[str, Any]:
+    if compare_end != start:
+        raise ValueError("the comparison window must end where the window starts")
+    return {"s": start, "e": end, "c0": compare_start, "bucket": bucket}
+
+
 def _power_buckets(source: str) -> str:
     tcol = "ts" if source == "telemetry_sample" else "bucket"
     vcol = "value" if source == "telemetry_sample" else "avg_value"
@@ -1431,39 +1443,44 @@ def _power_buckets(source: str) -> str:
         JOIN device_type dt ON dt.code = d.device_type
         WHERE m.key = 'power_draw'
           AND t.instance = ''
-          AND ((t.{tcol} >= :s AND t.{tcol} < :e)
-               OR (t.{tcol} >= :c0 AND t.{tcol} < :c1))
+          AND t.{tcol} >= :c0 AND t.{tcol} < :e
         GROUP BY 1, 2, 3, 4, 5, 6
     ),
     -- Loads with no reading of their own anywhere in the window, read at
     -- the strip: each cord's outlet averaged per bucket, the cords summed.
-    b_strip AS (
-        SELECT x.bkt, dev.room_id AS room_id, dt.category AS cat,
-               c.b_device_id AS device_id, d.rack_id AS rack_id, x.is_focus,
-               sum(x.w) AS w
-          FROM (
-            SELECT time_bucket(:bucket, t.{tcol}) AS bkt,
-                   t.device_id, t.instance,
-                   (t.{tcol} >= :s AND t.{tcol} < :e) AS is_focus,
-                   avg(t.{vcol}) AS w
-              FROM {source} t
-              JOIN metric m ON m.id = t.metric_id
-             WHERE m.key = 'outlet_active_power'
-               AND ((t.{tcol} >= :s AND t.{tcol} < :e)
-                    OR (t.{tcol} >= :c0 AND t.{tcol} < :c1))
-             GROUP BY 1, 2, 3, 4
-          ) x
-          JOIN outlet o ON o.device_id = x.device_id
-                       AND x.instance ~ '^[0-9]+$' AND o.number = x.instance::int
-          JOIN connection c ON c.a_termination_type::text = 'outlet'
-                           AND c.a_termination_id = o.id
-                           AND c.layer = CAST('power' AS layer_t)
-                           AND c.admin_state = 'enabled'
+    -- The cords of those loads FIRST, then only their outlets' readings:
+    -- every metered outlet's two days were read to keep almost none of them.
+    cords AS MATERIALIZED (
+        SELECT o.device_id AS strip_id, o.number::text AS instance,
+               c.b_device_id AS device_id, dev.room_id, dt.category AS cat, d.rack_id
+          FROM connection c
+          JOIN outlet o       ON o.id = c.a_termination_id
           JOIN dev            ON dev.device_id = c.b_device_id
           JOIN device d       ON d.id = c.b_device_id
           JOIN device_type dt ON dt.code = d.device_type
-         WHERE dt.category IN ('it', 'network')
+         WHERE c.a_termination_type::text = 'outlet'
+           AND c.layer = CAST('power' AS layer_t)
+           AND c.admin_state = 'enabled'
+           AND dt.category IN ('it', 'network')
            AND NOT EXISTS (SELECT 1 FROM b_self s WHERE s.device_id = c.b_device_id)
+    ),
+    b_strip AS (
+        SELECT x.bkt, x.room_id, x.cat, x.device_id, x.rack_id, x.is_focus,
+               sum(x.w) AS w
+          FROM (
+            SELECT time_bucket(:bucket, t.{tcol}) AS bkt,
+                   cords.room_id, cords.cat, cords.device_id, cords.rack_id,
+                   cords.strip_id, cords.instance,
+                   (t.{tcol} >= :s AND t.{tcol} < :e) AS is_focus,
+                   avg(t.{vcol}) AS w
+              FROM cords
+              JOIN metric m ON m.key = 'outlet_active_power'
+              JOIN {source} t ON t.device_id = cords.strip_id
+                             AND t.metric_id = m.id
+                             AND t.instance = cords.instance
+             WHERE t.{tcol} >= :c0 AND t.{tcol} < :e
+             GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
+          ) x
          GROUP BY 1, 2, 3, 4, 5, 6
     ),
     b AS (
@@ -1688,8 +1705,8 @@ async def power_window(session: AsyncSession, *, start: datetime, end: datetime,
         FROM rooms
         LEFT JOIN agg ON agg.room_id = rooms.room_id
         ORDER BY rooms.site_code, rooms.room_name
-    """), {"s": start, "e": end, "c0": compare_start, "c1": compare_end,
-           "bucket": bucket})).mappings().all()
+    """), _window_params(start, end, compare_start, compare_end,
+                         bucket))).mappings().all()
     return [dict(r) for r in rows]
 
 
@@ -1741,8 +1758,8 @@ async def power_window_peaks(session: AsyncSession, *, start: datetime,
                max(other_kw)   FILTER (WHERE is_focus),
                max(it_kw + cooling_kw + other_kw) FILTER (WHERE NOT is_focus)
           FROM estate_bucket
-    """), {"s": start, "e": end, "c0": compare_start, "c1": compare_end,
-           "bucket": bucket})).mappings().all()
+    """), _window_params(start, end, compare_start, compare_end,
+                         bucket))).mappings().all()
     out: dict[str, Any] = {"sites": {}, "total": {}}
     for r in rows:
         row = dict(r)
@@ -1920,8 +1937,8 @@ async def power_racks_window(session: AsyncSession, *, start: datetime, end: dat
           LEFT JOIN agg   ON agg.rack_id = racks.rack_id
           LEFT JOIN loads ON loads.rack_id = racks.rack_id
          ORDER BY racks.site_code, racks.room_name, racks.rack_name
-    """), {"s": start, "e": end, "c0": compare_start, "c1": compare_end,
-           "bucket": bucket})).mappings().all()
+    """), _window_params(start, end, compare_start, compare_end,
+                         bucket))).mappings().all()
     return [dict(r) for r in rows]
 
 

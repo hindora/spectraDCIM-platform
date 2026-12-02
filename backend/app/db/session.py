@@ -28,6 +28,11 @@ def get_engine() -> AsyncEngine:
             max_overflow=s.db_max_overflow,
             pool_pre_ping=True,      # a recycled connection after a DB restart is silent otherwise
             echo=s.db_echo,
+            # A statement whose client has gone is stopped by Postgres itself.
+            # Cancelling a request asks for that too, but the ask is a second
+            # connection that does not always get through on a busy host: an
+            # abandoned read was still running two minutes on (2026-12-02).
+            connect_args={"server_settings": {"client_connection_check_interval": "3s"}},
         )
     return _engine
 
