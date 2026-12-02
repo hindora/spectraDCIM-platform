@@ -32,6 +32,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, type ThermalUnit } from '../../api/client';
 import { Column, DataTable, Num } from '../../components/estate';
 import { Tip } from '../../components/HoverTip';
+import { LineSkeleton } from '../../components/Skeleton';
 
 type Unit = 'c' | 'f';
 
@@ -218,7 +219,7 @@ export function RoomCooling({ roomId, roomName, unit }: {
       <h3>Cooling units in {roomName}</h3>
       <p className="muted">
         {error ? 'Could not load the cooling units.'
-          : isLoading ? 'Loading the cooling units…'
+          : isLoading ? <LineSkeleton width={320} />
             : !units.length ? 'No cooling unit reports into this room.'
               : <>
                   <b>{units.length}</b> unit{units.length === 1 ? '' : 's'}
@@ -229,8 +230,9 @@ export function RoomCooling({ roomId, roomName, unit }: {
                   {' '}· these stand on the floor, so they appear in no rack above
                 </>}
       </p>
-      {!!units.length && (
+      {(isLoading || !!units.length) && (
         <DataTable
+          loading={isLoading}
           rows={rows}
           columns={columns}
           lead={(r) => (VERDICT[r.state]?.tone ?? 'none') as 'ok' | 'warn' | 'critical' | 'none'}

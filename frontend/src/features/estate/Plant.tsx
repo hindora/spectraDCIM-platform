@@ -584,9 +584,8 @@ export function Plant({ unit }: { unit: Unit }) {
       ]));
   }
 
-  if (isLoading) return <p className="muted">Loading…</p>;
   if (error) return <Notice tone="error">Failed to load: {String(error)}</Notice>;
-  if (!data) return null;
+  if (!data && !isLoading) return null;
 
   return (
     <>
@@ -609,6 +608,7 @@ export function Plant({ unit }: { unit: Unit }) {
               rows={visible as PlantMachine[]}
               columns={machineColumns}
               lead={(m) => verdictTone(m.verdict)}
+              loading={isLoading}
               empty="no machine in this stage matches" />
           )
           : (
@@ -617,14 +617,15 @@ export function Plant({ unit }: { unit: Unit }) {
               columns={stageColumns}
               lead={(s) => verdictTone(s.verdict)}
               onRowClick={open}
+              loading={isLoading}
               empty="no cooling machine is imported into this estate" />
           )}
         <TableFoot total={total} page={current} pageSize={pageSize}
                    onPage={setPage} onPageSize={setPageSize} onCsv={csv}
-                   noun={stage ? 'machines' : 'stages'} />
+                   noun={stage ? 'machines' : 'stages'} loading={isLoading} />
       </div>
 
-      <Notes items={data.notes} />
+      <Notes items={data?.notes ?? []} />
     </>
   );
 }

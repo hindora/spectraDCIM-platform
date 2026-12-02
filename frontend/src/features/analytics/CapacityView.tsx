@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, type CapacityReport, type RoomSummary } from '../../api/client';
 import { Meter } from '../../components/Meter';
 import { Notice } from '../../components/Notice';
+import { ChartSkeleton } from '../../components/Skeleton';
 
 /** Four constraints at once, because the useful answer is not "this room is at
  *  40% power" - it is "this room runs out of SPACE first, and no amount of
@@ -27,7 +28,7 @@ export function CapacityView({ room }: { room: RoomSummary }) {
     staleTime: 60_000,
   });
 
-  if (isLoading) return <p className="muted">Loading…</p>;
+  if (isLoading) return <ChartSkeleton height={320} />;
   if (error) return <Notice tone="error">Failed to load: {String(error)}</Notice>;
   if (!data) return null;
 

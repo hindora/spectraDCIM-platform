@@ -6,6 +6,7 @@ import { Seg } from '../../../components/estate';
 import { Tip } from '../../../components/HoverTip';
 import { oneLine, relativeTime } from '../../../lib/format';
 import { Notice } from '../../../components/Notice';
+import { ChartSkeleton } from '../../../components/Skeleton';
 
 const STATES = ['dead', 'pending', 'done'] as const;
 
@@ -53,7 +54,7 @@ export function OutboxTable({ integrationId }: { integrationId: string }) {
         <Notice tone="error">{String((retry.error as Error).message)}</Notice>
       )}
 
-      {shown.length === 0 ? (
+      {rows.isLoading ? <ChartSkeleton height={160} /> : shown.length === 0 ? (
         <p className="muted">
           {state === 'dead'
             ? 'Nothing has been given up on.'

@@ -5,6 +5,7 @@ import { metricLabel, unitSymbol } from '../../lib/format';
 import { TimeChart, type ChartMark } from '../../components/TimeChart';
 import { Tip } from '../../components/HoverTip';
 import { useDeviceAlarms } from './DeviceAlarms';
+import { ChartSkeleton, LineSkeleton } from '../../components/Skeleton';
 
 const RANGES = [
   { key: '1h', label: '1 h', ms: 3600_000 },
@@ -198,7 +199,12 @@ export function DeviceHistory({ deviceId, metrics, groups }: {
         )}
       </div>
 
-      {q.isLoading && <p className="muted">Loading…</p>}
+      {q.isLoading && (panels ?? [null, null]).map((p, i) => (
+        <figure key={p?.title ?? i} className="chart-figure">
+          <figcaption>{p?.title ?? <LineSkeleton width={160} />}</figcaption>
+          <ChartSkeleton height={180} />
+        </figure>
+      ))}
       {q.isError && <p className="warn">Could not load history.</p>}
 
       {q.data && (

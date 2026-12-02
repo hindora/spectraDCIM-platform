@@ -715,8 +715,28 @@ a.asset-tile:hover { border-color: var(--border-strong); }
   50% { opacity: 0.45; }
 }
 
+/* Its uses in components/Skeleton.tsx: a line, a chart, a table's cells, a
+   headline figure. In --border, because they also sit on the page itself and
+   on strips painted --bg-inset, where the plain one cannot be seen. */
+.asset-skeleton.sk-line, .asset-skeleton.sk-chart, .sk-row .asset-skeleton,
+.asset-skeleton.kpi-skel { background: var(--border); }
+.sk-line { display: inline-block; max-width: 100%; vertical-align: middle; }
+.sk-chart { width: 100%; }
+.sk-row .asset-skeleton { display: inline-block; max-width: 160px; vertical-align: middle; }
+tr.sk-row, tr.sk-row:hover { background: none; cursor: default; }
+
+/* Figures of the last question while the next is asked: the captions stay,
+   the numbers become blocks of their own width. */
+.sk-figures .v {
+  border-radius: 3px;
+  color: transparent;
+  background: var(--border);
+  animation: asset-pulse 1.4s ease-in-out infinite;
+}
+.sk-figures .v > * { visibility: hidden; }
+
 @media (prefers-reduced-motion: reduce) {
-  .asset-skeleton { animation: none; }
+  .asset-skeleton, .sk-figures .v { animation: none; }
 }
 
 /* ------------------------------------------------------ lifecycle + windows */

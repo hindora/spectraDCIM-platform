@@ -29,6 +29,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, type LiquidUnit } from '../../api/client';
 import { Column, DataTable, Num } from '../../components/estate';
 import { Tip } from '../../components/HoverTip';
+import { LineSkeleton } from '../../components/Skeleton';
 
 type Unit = 'c' | 'f';
 
@@ -224,7 +225,7 @@ export function RoomLiquid({ roomId, roomName, unit }: {
       <h3>Liquid cooling in {roomName}</h3>
       <p className="muted">
         {error ? 'Could not load the coolant units.'
-          : isLoading ? 'Loading the coolant units…'
+          : isLoading ? <LineSkeleton width={320} />
             : <>
                 <b>{units.length}</b> CDU{units.length === 1 ? '' : 's'}
                 {faults > 0

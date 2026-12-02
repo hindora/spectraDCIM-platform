@@ -13,15 +13,16 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api } from '../../api/client';
 import { PanelMetering, meteringWords } from '../../components/PanelMetering';
+import { ChartSkeleton } from '../../components/Skeleton';
 
 export function RoomPanels({ roomId, roomName }: { roomId: string; roomName: string }) {
+  // No data of the last room's under this room's name.
   const { data, error, isLoading } = useQuery({
     queryKey: ['room-panels', roomId],
     queryFn: () => api.roomPanels(roomId),
     refetchInterval: 60_000,
-    placeholderData: (prev) => prev,
   });
-  if (isLoading) return <div className="estate-panel"><p className="muted">Loading the panels…</p></div>;
+  if (isLoading) return <div className="estate-panel"><ChartSkeleton height={180} /></div>;
   if (error) return <div className="estate-panel"><p className="muted">Could not load the room's panels.</p></div>;
   if (!data || data.panels.length === 0) return null;
   return (

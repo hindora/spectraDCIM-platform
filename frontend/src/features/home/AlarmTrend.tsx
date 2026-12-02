@@ -22,6 +22,7 @@ import { Seg } from '../../components/estate';
 import { useHoverTip } from '../../components/HoverTip';
 import { MaxGlyph, MaxModal } from '../../components/MaxModal';
 import { toCss } from '../../lib/zoom';
+import { ChartSkeleton, LineSkeleton, useSwitching } from '../../components/Skeleton';
 
 /** Whether a maximized chart is up. The sheet and the drawers close on
  *  Escape from a window listener of their own; while a modal is open the
@@ -170,7 +171,7 @@ export function AlarmTrend({ categories, scope, window: given, facets }: {
   const bucket: 'day' | 'week' = custom
     ? (span > WEEKLY_FROM_DAYS ? 'week' : 'day')
     : range.bucket;
-  const { data, error } = useQuery({
+  const q = useQuery({
     queryKey: ['alarm-trend', scope?.kind ?? '', scope?.id ?? '',
                custom ? `${since}..${until}` : range.days, bucket, ...categories,
                JSON.stringify(facets ?? {})],
@@ -182,10 +183,10 @@ export function AlarmTrend({ categories, scope, window: given, facets }: {
     // chips says what is wrong with it instead.
     enabled: !custom || windowOk,
     staleTime: 60_000,
-    // Keep the old bars up while the new range loads: a chart that blanks
-    // on every click reads as broken, and the ranges are compared by eye.
     placeholderData: (prev) => prev,
   });
+  const { data, error } = q;
+  const loading = useSwitching(q);
 
   // The same segmented control the asset trend panels wear, on the title
   // row, right-aligned: a range is a slice of one series, not a filter on
@@ -242,22 +243,24 @@ export function AlarmTrend({ categories, scope, window: given, facets }: {
 
   const caption = error ? 'Could not load the trend.'
     : custom && !windowOk ? 'Pick a window to draw.'
-      : !data ? 'Loading the trend…'
+      : loading || !data ? <LineSkeleton width={260} />
         : <>
             <b>{data.total.toLocaleString()}</b> condition{data.total === 1 ? '' : 's'}
             {' '}raised {said} {where}
             {data.bucket === 'week' ? ', by week' : ''}
           </>;
   const drawable = !error && data && !(custom && !windowOk);
+  const body = loading ? <ChartSkeleton height={228} />
+    : drawable && <TrendBars data={data} said={said} />;
 
   return (
     <div>
       {head(caption, true)}
-      {drawable && <TrendBars data={data} said={said} />}
+      {body}
       {maxed && (
         <MaxModal title={title} onClose={() => setMaxed(false)}>
           {head(caption, false)}
-          {drawable && <TrendBars data={data} said={said} />}
+          {body}
         </MaxModal>
       )}
     </div>

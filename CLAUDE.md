@@ -64,6 +64,13 @@ otherwise copy its CSS values verbatim. Never invent a new chart style.
   there is more than one series; swatch 9–10px, radius 2.
 - Empty state is a `<p className="muted">` sentence that says why. One
   snapshot is a dot and a sentence, not a line. Loading is `.asset-skeleton`.
+- A SWITCH that has to wait (a window, a range, a tab, a scope, a filter, a
+  page) shows skeletons where the old figures were - tiles, rows, charts,
+  captions - never the last question's numbers with an "updating" note
+  (operator's rule, 2026-12-02). Use `components/Skeleton.tsx`:
+  `useSwitching(query)` with `placeholderData: (prev) => prev`, and the
+  `loading` prop on `PageHead`, `DataTable`, `TableFoot` and `TrendPanel`.
+  Controls stay live. A background refresh of the same question shows nothing.
 - Panel chrome is `.asset-panel`: 1px `--border`, `--radius`,
   `--bg-raised`, padding 14px 16px. Its `h3` is uppercase 0.86rem,
   letter-spacing .03em, `--text-muted`. A total floats right in

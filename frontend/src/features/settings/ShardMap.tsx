@@ -11,6 +11,7 @@ import { Tip } from '../../components/HoverTip';
 import { Pagination } from '../../components/Pagination';
 import { KpiBand, type Kpi } from '../../components/estate';
 import { Notice } from '../../components/Notice';
+import { ChartSkeleton, SkeletonRows, useSwitching } from '../../components/Skeleton';
 
 /** The shard map (docs/26 Phase 5): which collector polls every endpoint,
  *  and every move it made.
@@ -58,7 +59,8 @@ export function ShardMap() {
     refetchInterval: 15_000,
   });
 
-  if (q.isLoading) return <p className="muted">Loading…</p>;
+  const switching = useSwitching(q);
+  if (q.isLoading) return <ChartSkeleton height={320} />;
   if (q.error || !q.data) return <Notice tone="error">Could not load the shard map.</Notice>;
   const { summary, items, total } = q.data;
   const moves = Object.values(summary.moves_24h).reduce((a, b) => a + b, 0);
@@ -176,7 +178,7 @@ export function ShardMap() {
             </tr>
           </thead>
           <tbody>
-            {items.map((r) => (
+            {switching ? <SkeletonRows rows={items.length} cols={6} /> : items.map((r) => (
               <tr key={r.id} onClick={() => set({ endpoint: r.id }, true)}
                   style={{ cursor: 'pointer' }}>
                 <td><Link to={`/devices/${r.device_id}`}
@@ -197,7 +199,7 @@ export function ShardMap() {
           </tbody>
         </table>
       </div>
-      {items.length === 0 && <p className="muted">No endpoints match.</p>}
+      {!switching && items.length === 0 && <p className="muted">No endpoints match.</p>}
       {(items.length > 0 || page > 1) && (
         <Pagination page={page} pageSize={pageSize} shown={items.length} total={total}
                     hasNext={page * pageSize < total} noun="endpoints"

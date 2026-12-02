@@ -57,6 +57,7 @@ import { Pagination } from '../../components/Pagination';
 import { IncidentRail } from './IncidentRail';
 import { toCss } from '../../lib/zoom';
 import { Notice } from '../../components/Notice';
+import { SkeletonRows } from '../../components/Skeleton';
 
 
 type Tab = 'sites' | 'rooms';
@@ -563,7 +564,7 @@ export function Home() {
             </thead>
             <tbody>
               {isLoading && (
-                <tr><td colSpan={13} className="muted" style={{ padding: 20 }}>Loading…</td></tr>
+                <SkeletonRows rows={6} cols={13} />
               )}
 
               {!isLoading && rows.length === 0 && (

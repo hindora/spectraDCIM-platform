@@ -43,6 +43,7 @@ import { Pagination } from '../../components/Pagination';
 import { metaFor } from '../../components/alertMeta';
 import { humanise, relativeTime } from '../../lib/format';
 import { Notice } from '../../components/Notice';
+import { ChartSkeleton, LineSkeleton, SkeletonRows, useSwitching } from '../../components/Skeleton';
 
 const SEVERITIES = ['critical', 'major', 'minor', 'warning'] as const;
 
@@ -290,12 +291,12 @@ function RoomConditions({ roomId, categories, span, tab, facets, window, version
   const [page, setPage] = useState(0);
   const [size, setSize] = useState(SUB_PAGE);
   const q: SubList = { roomId, categories, tab, facets, window, version };
-  const { data, isLoading, error } = useQuery({
+  const list = useQuery({
     ...subListQuery(q, page, size),
-    // The old page stays up while the next loads: a list that blanks on
-    // every click reads as broken.
     placeholderData: keepPreviousData,
   });
+  const { data, error } = list;
+  const loading = useSwitching(list);
   // The next two pages, fetched once this one has landed - after it, not
   // beside it, so the page on screen is never queued behind lookahead -
   // and not past the end. Click, and they are already there.
@@ -318,7 +319,9 @@ function RoomConditions({ roomId, categories, span, tab, facets, window, version
   return (
     <td className="sub-cell" colSpan={span}>
       <div className="sub-wrap">
-        {isLoading && <p className="muted small">Loading the conditions…</p>}
+        {loading && !data && (
+          <table className="sub-table"><tbody><SkeletonRows rows={4} cols={7} /></tbody></table>
+        )}
         {error && <p className="muted small">Could not load this room.</p>}
         {data && total === 0 && (
           <p className="muted small">
@@ -343,7 +346,7 @@ function RoomConditions({ roomId, categories, span, tab, facets, window, version
                 </tr>
               </thead>
               <tbody>
-                {shown.map((a) => {
+                {loading ? <SkeletonRows rows={shown.length} cols={7} /> : shown.map((a) => {
                   const alert = a.response_class === 'alert';
                   return (
                     <tr key={a.id} className="row-open"
@@ -460,7 +463,7 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
   const chips: Facets = { ...facets, standing: [], cause: [],
     ...(alarmsOnly ? { response_class: ['alarm'] } : {}) };
   useEffect(() => { setPage(0); }, [q, facetKey(chips).join('|')]);
-  const { data, isLoading, error } = useQuery({
+  const board = useQuery({
     queryKey: ['alarm-board', ...categories, scope?.kind ?? '', scope?.id ?? '',
                ...facetKey(chips), q, page, pageSize],
     queryFn: () => api.alarmBoard(categories, chips, scope
@@ -469,6 +472,8 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
     refetchInterval: refresh,
     placeholderData: keepPreviousData,
   });
+  const { data, error } = board;
+  const loading = useSwitching(board);
   const keyOf = (i: AlarmBoardItem) => `${i.kind}:${i.key ?? 'none'}`;
   const openAlarm = (id: string | null) => {
     if (id) void api.alarm(id).then(onOpen).catch(() => undefined);
@@ -477,8 +482,7 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
   const total = data?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   if (error) return <Notice tone="error">Could not load the open conditions.</Notice>;
-  if (isLoading) return <p className="muted">Loading…</p>;
-  if (total === 0) {
+  if (!loading && total === 0) {
     return <p className="muted">{q ? `Nothing matches “${search}”.`
       : 'Nothing open here. Cleared conditions are under History.'}</p>;
   }
@@ -503,7 +507,7 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
             </tr>
           </thead>
           <tbody>
-            {items.map((i) => {
+            {loading ? <SkeletonRows rows={items.length} cols={alarmsOnly ? 7 : 9} /> : items.map((i) => {
               const k = keyOf(i);
               // A broken link is one condition with two ends: flat, like an alarm.
               // An incident has its own page, which says everything: its row
@@ -912,23 +916,28 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
   // same rooms, and the server does the arithmetic for whichever is asked.
   // This one is UNFILTERED: what a row's chips count while nothing else
   // is pressed.
-  const { data: whole, isLoading, error } = useQuery({
+  const wholeQ = useQuery({
     queryKey: ['estate-alarms', tab, ...categories, ...wkey],
     queryFn: () => api.estateAlarms(categories, history ? 'all' : 'open', undefined, win),
     enabled: askable,
     refetchInterval: refresh,
     placeholderData: (prev) => prev,
   });
+  const { data: whole, error } = wholeQ;
   // And the narrowed one, only while something is pressed: the rows, the
   // headline and the device counts come from here then.
-  const { data: narrowed, isFetching: narrowing } = useQuery({
+  const narrowedQ = useQuery({
     queryKey: ['estate-alarms', tab, ...categories, ...wkey, ...facetKey(facets)],
     queryFn: () => api.estateAlarms(categories, history ? 'all' : 'open', facets, win),
     enabled: filtering && askable,
     refetchInterval: refresh,
     placeholderData: (prev) => prev,
   });
+  const { data: narrowed } = narrowedQ;
   const data = filtering ? narrowed : whole;
+  const wholeWaits = useSwitching(wholeQ);
+  const narrowedWaits = useSwitching(narrowedQ);
+  const switching = filtering ? narrowedWaits : wholeWaits;
 
   // Each row's chips count every OTHER row's filter and never their own:
   // press Server and the conditions narrow to what servers raise, while
@@ -1245,13 +1254,12 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
                 <CategoryGlyph kind={meta.glyph} size={20} />
               </span>
               {title}{scope ? ` in ${scope.label}` : ''}:
-              <span className="count"> {data ? total : '—'}</span>
+              <span className="count"> {switching ? <LineSkeleton width={28} /> : data ? total : '—'}</span>
               {/* Filtered, the headline says what it is a share of; the
                   strips below say which share. */}
               {data && filtering && (
                 <span className="of-which filtered">
                   of {wholeTotal.toLocaleString()} · filtered
-                  {narrowing ? '…' : ''}
                 </span>
               )}
               {data && !filtering && !alarmsOnly && (
@@ -1271,8 +1279,6 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
 
         <div className="sheet-body">
           {error && <Notice tone="error">Could not load the rooms behind this counter.</Notice>}
-          {isLoading && <p className="muted">Loading…</p>}
-
           {/* Two populations of the same rooms: what is open now, and
               everything that has been raised. The trend lives inside the
               history, per room, where "is this normal for here" is asked. */}
@@ -1356,7 +1362,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
             </div>
           )}
 
-          {data && history && sorted.length === 0 && (
+          {data && !switching && history && sorted.length === 0 && (
             q ? (
               <p className="muted">No room matches “{search}”.</p>
             ) : (
@@ -1374,6 +1380,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
             )
           )}
 
+          {board && !whole && !error && <ChartSkeleton height={260} />}
           {board && whole && (
             <BoardTable categories={categories} scope={scope} alarmsOnly={alarmsOnly}
                         facets={facets} search={search} refresh={refresh}
@@ -1381,8 +1388,8 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
           )}
           {board && <ShelvedList onOpen={setOpenAlarm} />}
 
-          {sorted.length > 0 && !board && (
-            <div className="estate-scroll">
+          {(switching || sorted.length > 0) && !board && (
+            <div className="estate-scroll" aria-busy={switching || undefined}>
               <table className="estate-table">
                 <thead>
                   <tr>
@@ -1404,7 +1411,9 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((r) => {
+                  {switching ? (
+                    <SkeletonRows rows={rows.length} cols={(withAlerts ? 9 : 8) + (history ? 1 : 0)} />
+                  ) : rows.map((r) => {
                     const isOpen = open.has(r.room_id);
                     const trendOn = history && trendOpen.has(r.room_id);
                     // One narrower than it was: the ENTER column went with

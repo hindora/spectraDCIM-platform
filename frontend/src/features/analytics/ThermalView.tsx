@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { api, type RoomSummary, type ThermalRoom } from '../../api/client';
 import { Notice } from '../../components/Notice';
+import { ChartSkeleton } from '../../components/Skeleton';
 
 /** Rack ΔT, hot spots, and the distinction that decides where an engineer goes.
  *
@@ -52,7 +53,7 @@ export function ThermalView({ room }: { room: RoomSummary }) {
     refetchInterval: 60_000,
   });
 
-  if (isLoading) return <p className="muted">Loading…</p>;
+  if (isLoading) return <ChartSkeleton height={320} />;
   if (error) return <Notice tone="error">Failed to load: {String(error)}</Notice>;
   if (!data) return null;
 

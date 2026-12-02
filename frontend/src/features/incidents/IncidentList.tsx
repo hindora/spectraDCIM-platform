@@ -4,6 +4,7 @@ import { api, type AnomalyIncident } from '../../api/client';
 import { Pagination } from '../../components/Pagination';
 import { Notice } from '../../components/Notice';
 import { relativeTime } from '../../lib/format';
+import { useSwitching } from '../../components/Skeleton';
 import '../devices/devices.css';
 import './incidents.css';
 
@@ -91,7 +92,7 @@ export function IncidentList() {
   /* eslint-enable react-hooks/rules-of-hooks */
   const sites = useQuery({ queryKey: ['sites-overview'], queryFn: api.sitesOverview, staleTime: 300_000 });
 
-  const loading = list.isLoading;
+  const loading = useSwitching(list);
   const rows: AnomalyIncident[] = list.data?.items ?? [];
   const total = list.data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / pageSize));

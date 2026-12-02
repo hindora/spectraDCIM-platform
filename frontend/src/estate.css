@@ -117,6 +117,7 @@
   font-size: 27px; font-weight: 600; line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
+.kpi-band .val .kpi-skel { align-self: center; width: 92px; height: 20px; margin: 4.8px 0; }
 .kpi-band .val .u { font-size: 12px; font-weight: 500; color: var(--text-muted); }
 .kpi-band .rule { height: 2px; width: 26px; border-radius: 1px; background: var(--accent); }
 .kpi-band .kpi.ok       .rule { background: var(--ok); }

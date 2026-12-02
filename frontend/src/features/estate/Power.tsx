@@ -18,6 +18,7 @@ import { useTrendRange } from './ThermalTrend';
 import { PowerDraw, PowerLoad, PowerPue } from './PowerTrend';
 import { PowerSupply, useSupply } from './PowerSupply';
 import { RoomPanels } from './RoomPanels';
+import { LineSkeleton, useSwitching } from '../../components/Skeleton';
 
 /** Power: where the estate's kilowatts go, how close each rack and hall is
  *  to what it was built for, and what that does to PUE.
@@ -241,11 +242,12 @@ export function Power() {
   const supplyTab = params.get('scope') === 'supply';
   const supplySite = params.get('site');
   const supply = useSupply(supplySite, supplyTab);
+  const supplyLoading = useSwitching(supply);
   const sh = supply.data?.headline;
 
   useEffect(() => { try { localStorage.setItem(UNIT_KEY, unit); } catch { /* per-viewer convenience only */ } }, [unit]);
 
-  const { data, isLoading, isFetching, error } = useQuery({
+  const power = useQuery({
     queryKey: ['estate-power', win, stat, from, to],
     queryFn: ({ signal }) => api.estatePower(
       win === 'now' ? { live: true }
@@ -256,11 +258,13 @@ export function Power() {
     // NOW is the hot mirror and moves every poll; the hour window moves by
     // a bucket every five minutes; a day range does not move at all.
     refetchInterval: win === 'now' ? 30_000 : win === 'hour' ? 60_000 : false,
-    // Hold the rows while another window loads. A week of buckets takes a
-    // few seconds, and a page that blanks its six headline figures for that
-    // long reads as broken rather than busy.
+    // The last window stays in hand while another loads, for the names, the
+    // drill and the trail. Its FIGURES do not stay on screen: `loading` puts
+    // skeletons where they were.
     placeholderData: (prev) => prev,
   });
+  const { data, error } = power;
+  const loading = useSwitching(power);
 
   const t = useEstateTable<PowerRow>(data?.sites ?? [], data?.rooms ?? [], data?.racks ?? []);
   // The runway for the scope the reader is in, from the forecast service:
@@ -273,7 +277,6 @@ export function Power() {
                                 { metric: 'it_power', capacity: scoped!.rated_kw ?? undefined }),
     enabled: Boolean(scoped && scoped.rated_kw),
     staleTime: 300_000,
-    placeholderData: (prev) => prev,
   });
   const bands = data?.bands ?? { warn_pct: 80, critical_pct: 90, pue_warn: 1.6 };
   const rackTier = t.tier === 'racks';
@@ -568,7 +571,7 @@ export function Power() {
   const wantsSite = params.get('site');
   const scopeKnown = (!wantsSite || Boolean(t.selected)) && (!wantsRoom || Boolean(t.selectedRoom));
 
-  const windowNote = !data ? ''
+  const windowNote = !data || loading ? ''
     : win === 'now'
       ? `Now: the newest reading the ingest worker wrote for each device${totals?.as_of ? `, as of ${new Date(totals.as_of).toLocaleTimeString()}` : ''}; compared with ${data.window.compare_label ?? 'fifteen minutes ago'}.`
       : `Window: ${data.window.label}, ${stat === 'peak' ? 'coincident peak per bucket' : 'mean'}, compared with ${data.window.compare_label ?? 'the window before'}. Days are UTC.`;
@@ -577,6 +580,7 @@ export function Power() {
     <div className="estate">
       <PageHead
         title="Power"
+        loading={supplyTab ? supplyLoading : loading}
         sub={<>Metered draw against what each rack and hall was built for. Amber from {bands.warn_pct} % of
           rating, red from {bands.critical_pct} %; rack PDUs are excluded from every total so the servers behind
           them are not counted twice.{' '}
@@ -706,7 +710,7 @@ export function Power() {
               </button>
             )}
             {head && (
-              <div className="pairs">
+              <div className={`pairs${loading ? ' sk-figures' : ''}`} aria-busy={loading || undefined}>
                 <span className="pair"><span className="cap">Total</span>
                   <span className="v"><Num value={conv(head.total_kw)} /> {u}</span></span>
                 <span className="pair"><span className="cap">IT</span>
@@ -742,7 +746,7 @@ export function Power() {
                 <span className="pair"><span className="cap">Runway</span>
                   <span className="v">
                     {!head.rated_kw ? <Tip className="dash" tip="no rating to run out of">—</Tip>
-                      : runway.isLoading ? <span className="muted">…</span>
+                      : runway.isLoading ? <LineSkeleton width={34} />
                       : runway.error || !runway.data ? <Tip className="dash" tip="the forecast did not answer">—</Tip>
                       : runway.data.method === 'insufficient_history'
                         ? <Tip className="dash" tip={runway.data.method_reason}>—</Tip>
@@ -771,14 +775,14 @@ export function Power() {
             }
             t.drillInto(r);
           }}
-          empty={isLoading ? 'Loading…'
-            : error ? 'Could not load power data.'
+          loading={loading}
+          empty={error ? 'Could not load power data.'
             : stale ? 'That room is not in this payload any more. Pick one above.'
             : 'Nothing matches this search.'}
         />
 
         <TableFoot total={t.filtered.length} page={t.page} pageSize={t.pageSize}
-                   noun={isFetching && data ? `${t.tier} · updating` : t.tier}
+                   noun={t.tier} loading={loading}
                    onPage={t.setPage} onPageSize={t.setPageSize} onCsv={exportCsv} />
       </div>
 

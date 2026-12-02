@@ -27,6 +27,7 @@ import { Column, DataTable, Notes, Num, Seg, TableFoot } from '../../components/
 import { Tip } from '../../components/HoverTip';
 import { downloadCsv, stampedName } from '../../lib/csv';
 import { TYPE_WORD, Verdict, verdictTone } from './Plant';
+import { ChartSkeleton, useSwitching } from '../../components/Skeleton';
 
 export function useSupply(siteId?: string | null, enabled = true) {
   return useQuery<PowerFleet>({
@@ -128,7 +129,9 @@ export function PowerSupply({ siteId, onSite, sites }: {
   onSite: (id: string | null) => void;
   sites: { id: string; code: string }[];
 }) {
-  const { data, error, isLoading } = useSupply(siteId);
+  const q = useSupply(siteId);
+  const { data, error } = q;
+  const loading = useSwitching(q);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(50);
@@ -248,8 +251,8 @@ export function PowerSupply({ siteId, onSite, sites }: {
         <div className="pw-census-cols">
           <div>
             <h3>IT loads, by cords</h3>
-            {data ? <ItCensus census={data.redundancy_census} /> : <p className="muted">Loading…</p>}
-            {data && data.at_risk_total > 0 && (
+            {loading ? <ChartSkeleton height={84} /> : data && <ItCensus census={data.redundancy_census} />}
+            {!loading && data && data.at_risk_total > 0 && (
               <p className="pw-at-risk">
                 {data.at_risk_total} at risk:{' '}
                 {data.at_risk.slice(0, 6).map((a) => (
@@ -260,8 +263,8 @@ export function PowerSupply({ siteId, onSite, sites }: {
             )}
           </div>
           <div>
-            <h3>Plant groups, by members fed{data && data.plant_groups_short > 0 && <span className="count"> {data.plant_groups_short} short</span>}</h3>
-            {data ? <PlantGroups groups={data.plant_groups} /> : <p className="muted">Loading…</p>}
+            <h3>Plant groups, by members fed{!loading && data && data.plant_groups_short > 0 && <span className="count"> {data.plant_groups_short} short</span>}</h3>
+            {loading ? <ChartSkeleton height={84} /> : data && <PlantGroups groups={data.plant_groups} />}
           </div>
         </div>
       </div>
@@ -271,9 +274,10 @@ export function PowerSupply({ siteId, onSite, sites }: {
           rows={visible}
           columns={columns}
           lead={(s) => verdictTone(s.verdict)}
-          empty={isLoading ? 'Loading…' : error ? 'Could not load the supplies.' : 'Nothing matches this search.'}
+          loading={loading}
+          empty={error ? 'Could not load the supplies.' : 'Nothing matches this search.'}
         />
-        <TableFoot total={rows.length} page={page} pageSize={pageSize} noun="supplies"
+        <TableFoot total={rows.length} page={page} pageSize={pageSize} noun="supplies" loading={loading}
                    onPage={setPage} onPageSize={(n) => { setPageSize(n); setPage(0); }} onCsv={exportCsv} />
       </div>
 

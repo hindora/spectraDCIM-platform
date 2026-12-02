@@ -289,7 +289,7 @@ export function Facility({ unit, siteId, siteCode }: {
       <div className="estate-panel">
         <div className="estate-selected"><span className="who">Facility rooms</span></div>
         <DataTable<FacilityRoom>
-          rows={[]} columns={roomColumns} empty="Loading…" />
+          rows={[]} columns={roomColumns} empty={null} loading />
       </div>
     );
   }

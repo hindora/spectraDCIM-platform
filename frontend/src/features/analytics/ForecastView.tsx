@@ -4,6 +4,7 @@ import { api, type ForecastResult, type RoomSummary } from '../../api/client';
 import { Plot, type PlotSeries } from '../../components/Plot';
 import { useChartColors } from '../../components/seriesColors';
 import { Notice } from '../../components/Notice';
+import { ChartSkeleton } from '../../components/Skeleton';
 
 /** The forecast, and - far more often - the refusal to make one.
  *
@@ -62,7 +63,24 @@ export function ForecastView({ room }: { room: RoomSummary }) {
     staleTime: 60_000,
   });
 
-  if (isLoading) return <p className="muted">Loading…</p>;
+  // The controls outlive the answer: they are what the next question is
+  // asked with.
+  const toolbar = (
+    <div className="toolbar">
+      <label htmlFor="fmetric">Metric</label>
+      <select id="fmetric" value={metric} onChange={(e) => setMetric(e.target.value)}>
+        {METRICS.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
+      </select>
+      <label htmlFor="fcap">Capacity (kW)</label>
+      <input id="fcap" value={capacity} placeholder="none recorded"
+             onChange={(e) => setCapacity(e.target.value)} style={{ width: 120 }} />
+      <span className="muted small">
+        no rack or PDU in this fleet carries a rating, so a runway needs one here
+      </span>
+    </div>
+  );
+
+  if (isLoading) return <>{toolbar}<ChartSkeleton height={320} /></>;
   if (error) return <Notice tone="error">Failed to load: {String(error)}</Notice>;
   if (!data) return null;
 
@@ -88,18 +106,7 @@ export function ForecastView({ room }: { room: RoomSummary }) {
 
   return (
     <>
-      <div className="toolbar">
-        <label htmlFor="fmetric">Metric</label>
-        <select id="fmetric" value={metric} onChange={(e) => setMetric(e.target.value)}>
-          {METRICS.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
-        </select>
-        <label htmlFor="fcap">Capacity (kW)</label>
-        <input id="fcap" value={capacity} placeholder="none recorded"
-               onChange={(e) => setCapacity(e.target.value)} style={{ width: 120 }} />
-        <span className="muted small">
-          no rack or PDU in this fleet carries a rating, so a runway needs one here
-        </span>
-      </div>
+      {toolbar}
 
       <p className="muted small">
         {data.metric_label} · {data.statistic} · {data.devices} devices

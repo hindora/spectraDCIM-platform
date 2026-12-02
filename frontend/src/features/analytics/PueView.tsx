@@ -3,6 +3,7 @@ import { api, type PueResult, type PueSeries, type RoomSummary } from '../../api
 import { Plot } from '../../components/Plot';
 import { useChartColors } from '../../components/seriesColors';
 import { Notice } from '../../components/Notice';
+import { ChartSkeleton } from '../../components/Skeleton';
 
 /** PUE, never as a bare number.
  *
@@ -32,7 +33,7 @@ export function PueView({ room }: { room: RoomSummary }) {
     staleTime: 60_000,
   });
 
-  if (isLoading) return <p className="muted">Loading…</p>;
+  if (isLoading) return <ChartSkeleton height={320} />;
   if (error) return <Notice tone="error">Failed to load: {String(error)}</Notice>;
   if (!data) return null;
 

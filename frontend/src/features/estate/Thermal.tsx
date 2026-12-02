@@ -17,6 +17,7 @@ import { RoomCooling } from './RoomCooling';
 import { RoomLiquid } from './RoomLiquid';
 import { Plant, usePlant, verdictLabel, verdictTone } from './Plant';
 import { Facility } from './Facility';
+import { useSwitching } from '../../components/Skeleton';
 
 /** Thermal: how warm the estate is running, and how much of it is in band.
  *
@@ -310,7 +311,7 @@ export function Thermal() {
     ? plant.data?.facility_rooms.find((r) => r.id === facilityRoom) ?? null
     : null;
 
-  const { data, isLoading, error } = useQuery({
+  const thermal = useQuery({
     queryKey: ['estate-thermal', mode, focus, compare, source],
     queryFn: ({ signal }) => api.estateThermal({
       mode,
@@ -322,7 +323,12 @@ export function Thermal() {
     // every two to four minutes, so half a minute keeps the page ahead of
     // them without asking for the same answer twice.
     refetchInterval: mode === 'now' ? 30_000 : mode === 'live' ? 60_000 : false,
+    // The names and the drill outlive a change of window; the figures are
+    // skeletons until the new window's arrive (as on the Power page).
+    placeholderData: (prev) => prev,
   });
+  const { data, error } = thermal;
+  const loading = useSwitching(thermal);
 
   const t = useEstateTable<ThermalRow>(data?.sites ?? [], data?.rooms ?? [], data?.racks ?? []);
   const rackTier = t.tier === 'racks';
@@ -682,6 +688,7 @@ export function Thermal() {
   return (
     <div className="estate">
       <PageHead
+        loading={plantTab ? plant.isLoading : loading}
         title="Thermal"
         sub={plantTab
           ? <>The cooling chain that holds that air where it is: what is running,
@@ -864,7 +871,7 @@ export function Thermal() {
                 </button>
               )}
               {head && (
-              <div className="pairs">
+              <div className={`pairs${loading ? ' sk-figures' : ''}`} aria-busy={loading || undefined}>
                 <span className="pair"><span className="cap">Average</span>
                   <span className="v"><Num value={conv(head.avg_c, unit)} /> {u}</span></span>
                 <span className="pair"><span className="cap">p90</span>
@@ -907,13 +914,13 @@ export function Thermal() {
             }
             t.drillInto(r);
           }}
-          empty={isLoading ? 'Loading…'
-            : error ? 'Could not load thermal data.'
+          loading={loading}
+          empty={error ? 'Could not load thermal data.'
             : 'Nothing matches this search.'}
         />
 
         <TableFoot total={t.filtered.length} page={t.page} pageSize={t.pageSize}
-                   noun={t.tier}
+                   noun={t.tier} loading={loading}
                    onPage={t.setPage} onPageSize={t.setPageSize} onCsv={exportCsv} />
       </div>
       )}

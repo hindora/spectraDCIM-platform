@@ -8,6 +8,7 @@
 import { useMemo, useState } from 'react';
 import { Tip } from './HoverTip';
 import { Pagination } from './Pagination';
+import { SkeletonRows } from './Skeleton';
 
 /* ------------------------------------------------------------------ headline */
 
@@ -29,23 +30,28 @@ export interface Kpi {
   active?: boolean;
 }
 
-export function KpiBand({ items }: { items: Kpi[] }) {
+export function KpiBand({ items, loading }: {
+  items: Kpi[];
+  /** The figures are on their way: captions stay, values are skeletons. */
+  loading?: boolean;
+}) {
   return (
-    <div className="kpi-band">
+    <div className="kpi-band" aria-busy={loading || undefined}>
       {items.map((k) => {
         const absent = k.value === null || k.value === undefined;
         const shown = absent ? '—'
           : typeof k.value === 'number'
             ? k.value.toFixed(k.digits ?? 1)
             : k.value;
-        const cls = `kpi ${absent ? 'absent' : k.tone ?? ''}${k.active ? ' active' : ''}`;
+        const cls = `kpi ${loading ? '' : absent ? 'absent' : k.tone ?? ''}${k.active ? ' active' : ''}`;
         const body = (
           <>
             <span className="cap">{k.caption}</span>
             <span className="val">
-              {absent ? <Tip tip={k.why ?? 'not measured'}>{shown}</Tip>
+              {loading ? <span className="asset-skeleton kpi-skel" />
+                : absent ? <Tip tip={k.why ?? 'not measured'}>{shown}</Tip>
                 : k.tip ? <Tip tip={k.tip}>{shown}</Tip> : shown}
-              {!absent && k.unit && <span className="u">{k.unit}</span>}
+              {!loading && !absent && k.unit && <span className="u">{k.unit}</span>}
             </span>
             <span className="rule" />
           </>
@@ -63,8 +69,8 @@ export function KpiBand({ items }: { items: Kpi[] }) {
   );
 }
 
-export function PageHead({ title, sub, kpis }: {
-  title: string; sub?: React.ReactNode; kpis: Kpi[];
+export function PageHead({ title, sub, kpis, loading }: {
+  title: string; sub?: React.ReactNode; kpis: Kpi[]; loading?: boolean;
 }) {
   return (
     <header className="estate-head">
@@ -72,7 +78,7 @@ export function PageHead({ title, sub, kpis }: {
         <h2>{title}</h2>
         {sub && <p className="sub">{sub}</p>}
       </div>
-      <KpiBand items={kpis} />
+      <KpiBand items={kpis} loading={loading} />
     </header>
   );
 }
@@ -257,7 +263,7 @@ export interface Column<Row> {
 }
 
 export function DataTable<Row extends { id: string }>({
-  rows, columns, lead, onRowClick, empty,
+  rows, columns, lead, onRowClick, empty, loading,
 }: {
   rows: Row[];
   columns: Column<Row>[];
@@ -265,6 +271,9 @@ export function DataTable<Row extends { id: string }>({
   lead?: (row: Row) => 'ok' | 'warn' | 'critical' | 'none';
   onRowClick?: (row: Row) => void;
   empty: React.ReactNode;
+  /** The rows are on their way, or the ones in hand answer the last question:
+   *  skeletons under the same headings. */
+  loading?: boolean;
 }) {
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [asc, setAsc] = useState(true);
@@ -290,7 +299,7 @@ export function DataTable<Row extends { id: string }>({
   }, [rows, columns, sortKey, asc]);
 
   return (
-    <div className="estate-scroll">
+    <div className="estate-scroll" aria-busy={loading || undefined}>
       <table className="estate-table">
         <thead>
           <tr>
@@ -316,12 +325,14 @@ export function DataTable<Row extends { id: string }>({
           </tr>
         </thead>
         <tbody>
-          {sorted.length === 0 && (
+          {loading && <SkeletonRows rows={rows.length || 6} cols={columns.length}
+                                    align={columns.map((c) => c.align)} />}
+          {!loading && sorted.length === 0 && (
             <tr><td colSpan={columns.length} style={{ height: 96 }}>
               <div className="muted" style={{ textAlign: 'center' }}>{empty}</div>
             </td></tr>
           )}
-          {sorted.map((row) => (
+          {!loading && sorted.map((row) => (
             <tr key={row.id}
                 className={lead ? `lead-${lead(row)}` : undefined}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}
@@ -343,12 +354,14 @@ export function DataTable<Row extends { id: string }>({
  *  with the CSV button after it. Kept as a wrapper because the estate table
  *  hook counts pages from zero and the pager from one, and three pages
  *  should not each do that arithmetic. */
-export function TableFoot({ total, page, pageSize, onPage, onPageSize, onCsv, noun }: {
+export function TableFoot({ total, page, pageSize, onPage, onPageSize, onCsv, noun, loading }: {
   total: number; page: number; pageSize: number;
   onPage: (p: number) => void; onPageSize: (n: number) => void;
   onCsv?: () => void;
   /** What the rows are - "sites", "rooms" - after the total. */
   noun?: string;
+  /** Nothing to download while the rows are the last question's. */
+  loading?: boolean;
 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const current = Math.min(page, pages - 1);
@@ -359,7 +372,7 @@ export function TableFoot({ total, page, pageSize, onPage, onPageSize, onCsv, no
                   hasNext={current < pages - 1} noun={noun}
                   onPage={(p) => onPage(p - 1)}
                   onSize={(n) => { onPageSize(n); onPage(0); }} />
-      {onCsv && <button className="csv" onClick={onCsv}>DOWNLOAD CSV</button>}
+      {onCsv && <button className="csv" onClick={onCsv} disabled={loading}>DOWNLOAD CSV</button>}
     </div>
   );
 }

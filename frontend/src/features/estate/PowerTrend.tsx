@@ -34,6 +34,7 @@ import { Plot, type PlotSeries } from '../../components/Plot';
 import { DASHES, useChartColors } from '../../components/seriesColors';
 import { toCss } from '../../lib/zoom';
 import { label, TrendPanel, type TrendRange } from './ThermalTrend';
+import { useSwitching } from '../../components/Skeleton';
 
 export interface PowerTrendScope { kind: 'site' | 'room' | 'rack'; id: string; label: string }
 
@@ -41,7 +42,7 @@ const whereOf = (scope?: PowerTrendScope) =>
   scope ? `in ${scope.label}` : 'across the estate';
 
 function usePowerTrend(scope: PowerTrendScope | undefined, range: TrendRange) {
-  return useQuery({
+  const q = useQuery({
     queryKey: ['power-trend', scope?.kind ?? '', scope?.id ?? '', range.key, range.bucket],
     queryFn: ({ signal }) => api.powerTrend({
       site: scope?.kind === 'site' ? scope.id : undefined,
@@ -52,9 +53,11 @@ function usePowerTrend(scope: PowerTrendScope | undefined, range: TrendRange) {
     // Hourly points move every five minutes; a wall display should follow.
     refetchInterval: range.bucket === 'hour' ? 300_000 : false,
     staleTime: 60_000,
-    // Keep the old line up while the new range loads.
     placeholderData: (prev) => prev,
   });
+  // The last range's line under this range's name is the wrong chart, so a
+  // switch that has to wait draws a skeleton instead.
+  return { data: q.data, error: q.error, loading: useSwitching(q) };
 }
 
 /** The panel's pixel width, measured, so the maximized copy and the inline
@@ -226,12 +229,12 @@ function basisWords(basis: TrendData['rating_basis']): string {
 }
 
 export function PowerDraw({ scope, range }: { scope?: PowerTrendScope; range: TrendRange }) {
-  const { data, error } = usePowerTrend(scope, range);
+  const { data, error, loading } = usePowerTrend(scope, range);
   const where = whereOf(scope);
   const per = range.bucket === 'hour' ? 'per hour' : 'per day';
   const caption = error ? 'Could not load the trend.'
     : range.custom && !range.windowOk ? 'Pick a window to draw.'
-      : !data ? 'Loading the trend…'
+      : !data ? null
         : data.buckets_with_data === 0
           ? <>No power readings {where} {range.said}.</>
           : <>
@@ -242,7 +245,7 @@ export function PowerDraw({ scope, range }: { scope?: PowerTrendScope; range: Tr
             </>;
   const drawable = !error && data && !(range.custom && !range.windowOk);
   return (
-    <TrendPanel title={`Draw ${where}`} caption={caption}
+    <TrendPanel title={`Draw ${where}`} caption={caption} loading={loading} height={246}
                 controls={range.picker} dates={range.dates}>
       {drawable && data ? <DrawPlot data={data} /> : null}
     </TrendPanel>
@@ -250,7 +253,7 @@ export function PowerDraw({ scope, range }: { scope?: PowerTrendScope; range: Tr
 }
 
 export function PowerPue({ scope, range }: { scope?: PowerTrendScope; range: TrendRange }) {
-  const { data, error } = usePowerTrend(scope, range);
+  const { data, error, loading } = usePowerTrend(scope, range);
   const where = whereOf(scope);
   const per = range.bucket === 'hour' ? 'per hour' : 'per day';
   const withPue = data?.points.filter((p) => p.pue !== null) ?? [];
@@ -258,7 +261,7 @@ export function PowerPue({ scope, range }: { scope?: PowerTrendScope; range: Tre
     ? withPue.reduce((a, p) => a + (p.pue as number), 0) / withPue.length : null;
   const caption = error ? 'Could not load the trend.'
     : range.custom && !range.windowOk ? 'Pick a window to draw.'
-      : !data ? 'Loading the trend…'
+      : !data ? null
         : withPue.length === 0
           ? <>No IT draw {where} {range.said} to divide by.</>
           : <>
@@ -267,7 +270,7 @@ export function PowerPue({ scope, range }: { scope?: PowerTrendScope; range: Tre
             </>;
   const drawable = !error && data && !(range.custom && !range.windowOk);
   return (
-    <TrendPanel title={`PUE ${where}`} caption={caption}
+    <TrendPanel title={`PUE ${where}`} caption={caption} loading={loading} height={182}
                 controls={range.picker} dates={range.dates}>
       {drawable && data ? <PuePlot data={data} /> : null}
     </TrendPanel>
@@ -275,13 +278,13 @@ export function PowerPue({ scope, range }: { scope?: PowerTrendScope; range: Tre
 }
 
 export function PowerLoad({ scope, range }: { scope?: PowerTrendScope; range: TrendRange }) {
-  const { data, error } = usePowerTrend(scope, range);
+  const { data, error, loading } = usePowerTrend(scope, range);
   const where = whereOf(scope);
   const per = range.bucket === 'hour' ? 'per hour' : 'per day';
   const rated = Boolean(data?.rated_kw);
   const caption = error ? 'Could not load the trend.'
     : range.custom && !range.windowOk ? 'Pick a window to draw.'
-      : !data ? 'Loading the trend…'
+      : !data ? null
         : !rated
           ? <>Nothing {where} carries a rating, so there is no share to draw. A rack's
               rating is its own; a room's is its design IT figure or the sum of its
@@ -296,7 +299,7 @@ export function PowerLoad({ scope, range }: { scope?: PowerTrendScope; range: Tr
               </>;
   const drawable = !error && data && rated && !(range.custom && !range.windowOk);
   return (
-    <TrendPanel title={`Load against rating ${where}`} caption={caption}
+    <TrendPanel title={`Load against rating ${where}`} caption={caption} loading={loading} height={228}
                 controls={range.picker} dates={range.dates}>
       {drawable && data ? <LoadColumns data={data} said={range.said} /> : null}
     </TrendPanel>

@@ -56,6 +56,7 @@ import { MaxGlyph, MaxModal } from '../../components/MaxModal';
 import { Plot, type PlotSeries } from '../../components/Plot';
 import { DASHES, useChartColors } from '../../components/seriesColors';
 import { toCss } from '../../lib/zoom';
+import { ChartSkeleton, LineSkeleton, useSwitching } from '../../components/Skeleton';
 
 export interface ThermalTrendScope { kind: 'site' | 'room' | 'rack'; id: string; label: string }
 
@@ -319,18 +320,23 @@ export type TrendRange = ReturnType<typeof useTrendRange>;
  *  range Seg on the intake one, nothing on the other), the maximize glyph,
  *  and the same children drawn twice - inline and in the modal - so a
  *  maximized chart is never a stale copy. */
-export function TrendPanel({ title, caption, controls, dates, children }: {
+export function TrendPanel({ title, caption, controls, dates, loading, height = 246, children }: {
   title: string;
   caption: React.ReactNode;
   controls?: React.ReactNode;
   dates?: React.ReactNode;
+  /** The data is the last range's, or none yet: the caption and the chart are
+   *  skeletons, and the range control stays live. */
+  loading?: boolean;
+  /** The chart's own height, for its skeleton. */
+  height?: number;
   children: React.ReactNode;
 }) {
   const [maxed, setMaxed] = useState(false);
   const head = (inline: boolean) => (
     <>
       <div className="alarm-trend-head">
-        <p className="muted">{caption}</p>
+        <p className="muted">{loading ? <LineSkeleton width={320} /> : caption}</p>
         {controls}
         {inline && (
           <button type="button" className="asset-max"
@@ -341,15 +347,16 @@ export function TrendPanel({ title, caption, controls, dates, children }: {
       {dates}
     </>
   );
+  const body = loading ? <ChartSkeleton height={height} /> : children;
   return (
-    <div className="trend-panel">
+    <div className="trend-panel" aria-busy={loading || undefined}>
       <h3>{title}</h3>
       {head(true)}
-      {children}
+      {body}
       {maxed && (
         <MaxModal title={title} onClose={() => setMaxed(false)}>
           {head(false)}
-          {children}
+          {body}
         </MaxModal>
       )}
     </div>
@@ -371,7 +378,7 @@ export function ThermalTrend({ scope, unit, source = 'auto', range }: {
   /** The shared window. This panel carries its control. */
   range: TrendRange;
 }) {
-  const { data, error } = useQuery({
+  const q = useQuery({
     queryKey: ['thermal-trend', scope?.kind ?? '', scope?.id ?? '',
                range.key, range.bucket, source],
     queryFn: ({ signal }) => api.thermalTrend({
@@ -383,16 +390,16 @@ export function ThermalTrend({ scope, unit, source = 'auto', range }: {
     // Hourly points move every five minutes; a wall display should follow.
     refetchInterval: range.bucket === 'hour' ? 300_000 : false,
     staleTime: 60_000,
-    // Keep the old line up while the new range loads: a chart that blanks
-    // on every click reads as broken, and the ranges are compared by eye.
     placeholderData: (prev) => prev,
   });
+  const { data, error } = q;
+  const loading = useSwitching(q);
 
   const where = whereOf(scope);
   const per = range.bucket === 'hour' ? 'per hour' : 'per day';
   const caption = error ? 'Could not load the trend.'
     : range.custom && !range.windowOk ? 'Pick a window to draw.'
-      : !data ? 'Loading the trend…'
+      : !data ? null
         : data.buckets_with_data === 0
           ? <>No intake readings {where} {range.said}.</>
           : <>
@@ -403,7 +410,7 @@ export function ThermalTrend({ scope, unit, source = 'auto', range }: {
   const drawable = !error && data && !(range.custom && !range.windowOk);
 
   return (
-    <TrendPanel title={`Intake ${where}`} caption={caption}
+    <TrendPanel title={`Intake ${where}`} caption={caption} loading={loading}
                 controls={range.picker} dates={range.dates}>
       {drawable && data ? <TrendPlot data={data} unit={unit} /> : null}
     </TrendPanel>
@@ -424,7 +431,7 @@ export function ThermalCompliance({ scope, unit, source = 'auto', range }: {
   source?: string;
   range: TrendRange;
 }) {
-  const { data, error } = useQuery({
+  const q = useQuery({
     queryKey: ['thermal-compliance-trend', scope?.kind ?? '', scope?.id ?? '',
                range.key, range.bucket, source],
     queryFn: ({ signal }) => api.thermalComplianceTrend({
@@ -437,12 +444,14 @@ export function ThermalCompliance({ scope, unit, source = 'auto', range }: {
     staleTime: 60_000,
     placeholderData: (prev) => prev,
   });
+  const { data, error } = q;
+  const loading = useSwitching(q);
 
   const where = whereOf(scope);
   const per = range.bucket === 'hour' ? 'per hour' : 'per day';
   const caption = error ? 'Could not load the trend.'
     : range.custom && !range.windowOk ? 'Pick a window to draw.'
-      : !data ? 'Loading the trend…'
+      : !data ? null
         : data.buckets_with_data === 0
           ? <>No intake readings {where} {range.said}.</>
           : <>
@@ -454,7 +463,7 @@ export function ThermalCompliance({ scope, unit, source = 'auto', range }: {
   const drawable = !error && data && !(range.custom && !range.windowOk);
 
   return (
-    <TrendPanel title={`Time in band ${where}`} caption={caption}
+    <TrendPanel title={`Time in band ${where}`} caption={caption} loading={loading} height={228}
                 controls={range.picker} dates={range.dates}>
       {drawable && data
         ? <ComplianceColumns data={data} said={range.said} band={data.band} unit={unit} />
@@ -547,7 +556,7 @@ export function ThermalDelta({ scope, unit, source = 'auto', range }: {
   range: TrendRange;
 }) {
   const drawable = scope?.kind === 'room' || scope?.kind === 'rack';
-  const { data, error } = useQuery({
+  const q = useQuery({
     queryKey: ['thermal-delta-trend', scope?.kind ?? '', scope?.id ?? '',
                range.key, range.bucket, source],
     queryFn: ({ signal }) => api.thermalDeltaTrend({
@@ -559,6 +568,8 @@ export function ThermalDelta({ scope, unit, source = 'auto', range }: {
     staleTime: 60_000,
     placeholderData: (prev) => prev,
   });
+  const { data, error } = q;
+  const loading = useSwitching(q);
 
   const where = whereOf(scope);
   const per = range.bucket === 'hour' ? 'per hour' : 'per day';
@@ -569,7 +580,7 @@ export function ThermalDelta({ scope, unit, source = 'auto', range }: {
         healthy number - so open a room to see it.</>
     : error ? 'Could not load the trend.'
       : range.custom && !range.windowOk ? 'Pick a window to draw.'
-        : !data ? 'Loading the trend…'
+        : !data ? null
           : data.buckets_with_data === 0
             ? <>No hour {where} {range.said} had both an intake and an exhaust
                 reading{data.exhaust_sensors === 0
@@ -584,7 +595,7 @@ export function ThermalDelta({ scope, unit, source = 'auto', range }: {
               </>;
 
   return (
-    <TrendPanel title={`Intake, exhaust and ΔT ${where}`} caption={caption}
+    <TrendPanel title={`Intake, exhaust and ΔT ${where}`} caption={caption} loading={drawable && loading}
                 controls={drawable ? range.picker : undefined}
                 dates={drawable ? range.dates : undefined}>
       {drawable && data && !error && !(range.custom && !range.windowOk)

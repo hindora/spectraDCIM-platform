@@ -151,6 +151,7 @@ export function Utilization() {
     <div className="estate">
       <PageHead
         title="Capacity"
+        loading={isLoading}
         sub={<>Space, power and cooling against what is installed. Every percentage
           carries the basis of its denominator.{' '}
           <Link to="/analytics?view=capacity">Constraint detail and forecast →</Link></>}
@@ -198,8 +199,8 @@ export function Utilization() {
           columns={columns}
           lead={(r) => tone(Math.max(r.space_pct ?? -1, r.power_pct ?? -1, r.cooling_pct ?? -1))}
           onRowClick={(r) => (r.kind === 'site' ? t.drillInto(r) : undefined)}
-          empty={isLoading ? 'Loading…'
-            : error ? 'Could not load utilisation.'
+          loading={isLoading}
+          empty={error ? 'Could not load utilisation.'
             : 'Nothing matches this search.'}
         />
 

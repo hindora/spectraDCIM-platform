@@ -26,6 +26,7 @@ import { PageHead, Seg, type Kpi } from '../../components/estate';
 import { humanise, relativeTime, statusClass } from '../../lib/format';
 import { useColumnWidths, type ColumnWidths } from '../../lib/useColumnWidths';
 import { toCss } from '../../lib/zoom';
+import { useSwitching } from '../../components/Skeleton';
 import './device-list.css';
 
 /** Silent for this long after having answered, and a device is stale. The
@@ -277,12 +278,14 @@ export function DeviceList() {
     order_by: sort || undefined,
     desc: desc ? 'true' : undefined,
   };
-  const { data, error, isLoading, isFetching } = useQuery<Page<DeviceSummary>>({
+  const list = useQuery<Page<DeviceSummary>>({
     queryKey: ['devices', JSON.stringify(listQuery)],
     queryFn: () => api.devices(listQuery),
     refetchInterval: 15_000,
     placeholderData: (prev) => prev,
   });
+  const { data, error, isFetching } = list;
+  const switching = useSwitching(list);
 
   const typeName = useMemo(() => {
     const m: Record<string, string> = {};
@@ -473,7 +476,7 @@ export function DeviceList() {
             </tr>
           </thead>
           <tbody>
-            {isLoading && !data ? <SkeletonRows n={12} /> : rows.map((d) => (
+            {switching ? <SkeletonRows n={12} /> : rows.map((d) => (
               <tr key={d.id} className="dl-row" onClick={(e) => openRow(e, d.id)}>
                 <td data-col="name" className="dl-name">
                   <Link to={`/devices/${d.id}`}>{d.name}</Link>
@@ -495,7 +498,7 @@ export function DeviceList() {
         </table>
       </div>
 
-      {!isLoading && rows.length === 0 && !error && (
+      {!switching && rows.length === 0 && !error && (
         <div className="asset-empty">
           {activeFilters.length > 0 ? (
             <>
