@@ -74,6 +74,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await hub.stop()
     set_hub(None)
     await topology_service.close_cache()
+    # Before the store closes: a keeper left holding a closed store would
+    # read as one whose store is failing.
+    power_p95_kept.use(None)
     await redis.aclose()
     await dispose_engine()
     log.info("api stopped")

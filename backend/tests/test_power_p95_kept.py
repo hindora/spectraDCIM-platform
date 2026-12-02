@@ -170,3 +170,14 @@ def test_the_power_page_reads_it_through_the_keeper():
     assert "power_p95_kept.read(session, repo.power_p95)" in headroom
     src = inspect.getsource(main.lifespan)
     assert "power_p95_kept.use(redis)" in src and "power_p95_kept.warm(" in src
+    # And lets go of it at shutdown, before the store closes: left on, the
+    # keeper served one test's remembered answer to the next (CI, 2026-12-02).
+    assert src.index("power_p95_kept.use(None)") < src.index("await redis.aclose()")
+
+
+def test_turning_it_off_forgets_what_was_remembered(store):
+    put(store, VALUE, age_s=60)
+    asyncio.run(kept.read(None, Counter()))
+    assert kept._memo
+    kept.use(None)
+    assert not kept._memo and kept._redis is None

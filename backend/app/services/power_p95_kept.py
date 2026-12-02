@@ -69,9 +69,14 @@ _inflight: asyncio.Task[dict[str, Any]] | None = None
 
 def use(redis: Any) -> None:
     """Hand the module its store (the API does, at startup). None turns the
-    keeping off."""
-    global _redis
+    keeping off (the API does, at shutdown) and forgets what was remembered:
+    a process that has stopped keeping must read like one that never kept."""
+    global _redis, _inflight
     _redis = redis
+    _memo.clear()
+    if redis is None and _inflight is not None:
+        _inflight.cancel()
+        _inflight = None
 
 
 async def _kept(days: int) -> dict[str, Any] | None:
