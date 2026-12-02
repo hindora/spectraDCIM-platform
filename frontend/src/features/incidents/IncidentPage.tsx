@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
-  api, atLeast, type AnomalyIncidentAlarm, type AnomalyIncidentDetail, type Series,
+  api, atLeast, type AnomalyIncidentAlarm, type AnomalyIncidentDetail, type HistoryOut, type Series,
 } from '../../api/client';
 import { StatusChip } from '../../components/StatusChip';
 import { Seg } from '../../components/estate';
@@ -313,16 +313,26 @@ export function IncidentPage() {
 
 // ------------------------------------------------------------- skeleton
 
-/** The page at its working height before the record arrives: head, three
- *  cards, the rail. Nothing jumps when the words land. */
+/** The page before the record arrives: every section it will have, under
+ *  its own heading, in its own place. The reader sees the whole page at
+ *  once and each part fills in where it already stands. */
 function IncidentSkeleton() {
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => (
+    <p key={i} className="dv-skel">{i % 2 ? 'A second line about it' : 'The cause of the incident in one line'}</p>
+  ));
   return (
     <div className="dv-page ip-page" aria-busy>
       <nav className="dv-crumb"><span className="dv-skel">Home › Incidents › a device</span></nav>
       <header className="dv-head">
         <div className="dv-title">
+          <div className="ip-tags"><span className="dv-skel">CRITICAL ALARM Resolved</span></div>
           <h2><span className="dv-skel">An incident title of the usual length</span></h2>
           <p className="subtitle"><span className="dv-skel">critical · cooling plant · opened</span></p>
+          <div className="dv-tools">
+            {['Cause alarm', 'Cause device', 'Room in 3D', 'Copy link'].map((k) => (
+              <span key={k} className="dv-act dv-skel">{k}</span>
+            ))}
+          </div>
         </div>
         <div className="dv-band">
           {['Duration', 'Alarms', 'Devices', 'Rooms'].map((k) => (
@@ -332,16 +342,22 @@ function IncidentSkeleton() {
       </header>
       <div className="ip-grid">
         <div className="dv-col">
-          {['Cause', 'Reach', 'Evidence'].map((k) => (
-            <section key={k} className="dv-card ip-skel-card"><h3>{k}</h3>
-              <p className="dv-skel">The cause of the incident in one line</p>
-              <p className="dv-skel">A second line about it</p>
-            </section>
-          ))}
+          <section className="dv-card ip-shape-card ip-skel-card"><h3>Shape of the incident</h3><ChartSkeleton /></section>
+          <section className="dv-card ip-skel-card"><h3>Response</h3>{lines(3)}</section>
+          <section className="dv-card ip-skel-card"><h3>What failed</h3>{lines(3)}</section>
+          <section className="dv-card ip-skel-card"><h3>Reach</h3>{lines(2)}</section>
+          <section className="dv-card ip-skel-card"><h3>Impact on the air</h3><ChartSkeleton /></section>
+          <section className="dv-card ip-skel-card"><h3>Evidence</h3><ChartSkeleton /></section>
         </div>
         <aside className="dv-card ip-rail"><h3>Timeline</h3>
-          {[0, 1, 2, 3, 4].map((n) => <p key={n} className="dv-skel">08:02:10 a device did a thing</p>)}
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((n) => <p key={n} className="dv-skel">08:02:10 a device did a thing</p>)}
         </aside>
+      </div>
+      <div className="dv-tabs">
+        {TABS.map((t) => <button key={t.id} type="button" disabled>{t.label}</button>)}
+      </div>
+      <div className="dv-tab">
+        <section className="dv-card ip-skel-card">{lines(4)}</section>
       </div>
     </div>
   );
@@ -638,6 +654,29 @@ const IMPACT_LINES = 3;
  *  would ask a second time the moment it appeared. */
 const IMPACT_STALE_MS = 30_000;
 
+/** Whether the reader is at, or within a screen of, an element - or the
+ *  page has been up long enough that what is on screen has been served.
+ *  Once true it stays true.
+ *
+ *  For a section below the fold with a read of its own: what is on screen
+ *  is asked for first, and the rest follows without waiting to be scrolled
+ *  to, so it is there by the time the reader arrives. */
+function useNear(ref: React.RefObject<HTMLElement>, afterMs = 600): boolean {
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (near || !el) return;
+    if (typeof IntersectionObserver === 'undefined') { setNear(true); return; }
+    const io = new IntersectionObserver(
+      (entries) => { if (entries.some((e) => e.isIntersecting)) setNear(true); },
+      { rootMargin: '600px 0px' });
+    io.observe(el);
+    const timer = window.setTimeout(() => setNear(true), afterMs);
+    return () => { io.disconnect(); window.clearTimeout(timer); };
+  }, [near, ref, afterMs]);
+  return near;
+}
+
 /** A chart that has not arrived, at the height it will have: the cards under
  *  it stay where they are when the lines land. */
 function ChartSkeleton() {
@@ -820,12 +859,7 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
   const isChiller = (t?: string | null) => /chiller/i.test(t ?? '');
   const isUnit = (t?: string | null) => /crah|crac|ahu/i.test(t ?? '');
 
-  /** One reading from several devices, a line each, named by the device. */
-  const many = (devices: { device_id: string; device_name: string }[], metric: string) => async () => {
-    const got = await Promise.allSettled(devices.map((d) => api.history(d.device_id, [metric], startIso, endIso)));
-    return devices.map((d, i) => ({ ...d, out: got[i].status === 'fulfilled' ? got[i].value : null }));
-  };
-  type Many = Awaited<ReturnType<ReturnType<typeof many>>>;
+  type Many = { device_id: string; device_name: string; out: HistoryOut | null }[];
   const lines = (data: Many | undefined, keep: (x: Series) => boolean = () => true): Series[] =>
     (data ?? []).flatMap((d) => (d.out?.series ?? []).filter((x) => x.points.length > 0 && keep(x))
       .map((x) => ({ ...x, instance: d.device_name })));
@@ -840,11 +874,58 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
     return all.filter((f) => isChiller(f.device_type)).slice(0, 4)
       .map((f) => ({ device_id: f.device_id, device_name: f.device_name }));
   }, [inc, root]);
-  const loadHist = useQuery({
-    queryKey: ['incident-load-history', inc.id, failedChillers.map((f) => f.device_id).join(','), span],
-    queryFn: many(failedChillers, 'compressor_load_pct'),
-    enabled: failedChillers.length > 0, retry: false,
+  const rootMetricsList = rootMetrics(root?.device_type);
+  // 3. The link between the plant and the halls: the air the cooling units
+  //    were blowing. One unit from each room first, four lines at most.
+  const units = useMemo(() => {
+    const seen = new Set<string>();
+    const all: { device_id: string; device_name: string; room: string }[] = [];
+    for (const a of [...inc.alarms].sort((x, y) => x.first_seen.localeCompare(y.first_seen))) {
+      if (!isUnit(a.device_type) || a.device_id === root?.device_id || seen.has(a.device_id)) continue;
+      seen.add(a.device_id);
+      all.push({ device_id: a.device_id, device_name: a.device_name,
+                 room: (a as { room_name?: string | null }).room_name ?? '' });
+    }
+    const rooms = new Set<string>();
+    const first = all.filter((u) => (rooms.has(u.room) ? false : (rooms.add(u.room), true)));
+    return [...first, ...all.filter((u) => !first.includes(u))].slice(0, 4);
+  }, [inc, root]);
+
+  // Every line on this card in ONE read. It was a request per device per
+  // chart - eleven for a three-chiller incident - and a browser sends six at
+  // a time to one host, so the last charts waited over a second for a turn.
+  // And not before the reader is near it: the card is below the fold, and
+  // what is on screen is asked for first.
+  const cardRef = useRef<HTMLElement>(null);
+  const near = useNear(cardRef);
+  const asked = useMemo(() => {
+    const ids = [...new Set([
+      ...failedChillers.map((f) => f.device_id), ...(root ? [root.device_id] : []),
+      ...units.map((u) => u.device_id)])];
+    const metrics = [...new Set([
+      ...(failedChillers.length ? ['compressor_load_pct', 'water_supply_temp'] : []),
+      ...(root ? rootMetricsList : []), ...(units.length ? ['supply_air_temp'] : [])])];
+    return { ids, metrics };
+  }, [failedChillers, root, units, rootMetricsList.join(',')]);
+  const hist = useQuery({
+    queryKey: ['incident-evidence-history', inc.id, asked.ids.join(','), asked.metrics.join(','), span],
+    queryFn: () => api.historyBatch(asked.ids, asked.metrics, startIso, endIso),
+    enabled: near && asked.ids.length > 0, retry: false,
+    // An open incident's window ends at "now", so its key moves each minute:
+    // keep the lines drawn while the next minute's are read.
+    placeholderData: (prev) => prev,
   });
+  // Not yet asked for is not yet arrived, to the reader.
+  const reading = !hist.data && !hist.isError;
+  const byDevice = useMemo(
+    () => new Map((hist.data?.items ?? []).map((h) => [h.device_id, h])), [hist.data]);
+  /** One reading from several devices, a line each, named by the device. */
+  const pick = (devices: { device_id: string; device_name: string }[], metrics: string[]): Many | undefined =>
+    !hist.data ? undefined : devices.map((d) => {
+      const h = byDevice.get(d.device_id);
+      return { ...d, out: h ? { ...h, series: h.series.filter((x) => metrics.includes(x.metric)) } : null };
+    });
+  const loadHist = { data: pick(failedChillers, ['compressor_load_pct']), isLoading: reading };
   const loadSeries = lines(loadHist.data);
   // The water each of them was sending out. The cause the incident names is
   // the first to alarm, and that can be a standby machine that was not
@@ -852,11 +933,7 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
   // and after (CHL3-DC2-CP at 9.5 C against a 7 C setpoint, 2026-11-30).
   // Every failed chiller on one frame shows which one was carrying the load
   // and what its water did.
-  const supplyHist = useQuery({
-    queryKey: ['incident-supply-history', inc.id, failedChillers.map((f) => f.device_id).join(','), span],
-    queryFn: many(failedChillers, 'water_supply_temp'),
-    enabled: failedChillers.length > 0, retry: false,
-  });
+  const supplyHist = { data: pick(failedChillers, ['water_supply_temp']), isLoading: reading };
   // Named by the machine alone: beside a setpoint the chart is "mixed", and
   // each line would read "Water Supply Temperature - CHL1-DC2-CP".
   const supplySeries = lines(supplyHist.data, (x) => !/cond/i.test(x.instance ?? ''))
@@ -864,12 +941,10 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
 
   // 2. The cause's own readings. For a chiller, the chilled water it sends
   //    out and takes back - not the condenser side, which says nothing here.
-  const rootMetricsList = rootMetrics(root?.device_type);
-  const rootHist = useQuery({
-    queryKey: ['incident-root-history', inc.id, root?.device_id, span],
-    queryFn: () => api.history(root!.device_id, rootMetricsList, startIso, endIso),
-    enabled: Boolean(root), retry: false,
-  });
+  const rootHist = {
+    data: root ? pick([{ device_id: root.device_id, device_name: root.device_name }], rootMetricsList)?.[0]?.out ?? undefined : undefined,
+    isLoading: reading,
+  };
   const rootAll = (rootHist.data?.series ?? []).filter((s) => s.points.length > 0
     && !(isChiller(root?.device_type) && /cond/i.test(s.instance ?? '')));
   // The setpoint is what the water is measured against, not a third thing
@@ -889,26 +964,7 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
       ? [...new Set(rootSeries.map((s) => humanise(s.metric)))].join(', ')
       : humanise(rootMetricsList[0])}`;
 
-  // 3. The link between the plant and the halls: the air the cooling units
-  //    were blowing. One unit from each room first, four lines at most.
-  const units = useMemo(() => {
-    const seen = new Set<string>();
-    const all: { device_id: string; device_name: string; room: string }[] = [];
-    for (const a of [...inc.alarms].sort((x, y) => x.first_seen.localeCompare(y.first_seen))) {
-      if (!isUnit(a.device_type) || a.device_id === root?.device_id || seen.has(a.device_id)) continue;
-      seen.add(a.device_id);
-      all.push({ device_id: a.device_id, device_name: a.device_name,
-                 room: (a as { room_name?: string | null }).room_name ?? '' });
-    }
-    const rooms = new Set<string>();
-    const first = all.filter((u) => (rooms.has(u.room) ? false : (rooms.add(u.room), true)));
-    return [...first, ...all.filter((u) => !first.includes(u))].slice(0, 4);
-  }, [inc, root]);
-  const airHist = useQuery({
-    queryKey: ['incident-air-history', inc.id, units.map((u) => u.device_id).join(','), span],
-    queryFn: many(units, 'supply_air_temp'),
-    enabled: units.length > 0, retry: false,
-  });
+  const airHist = { data: pick(units, ['supply_air_temp']), isLoading: reading };
   const airSeries = lines(airHist.data);
 
   const rootMarks: ChartMark[] = root ? inc.alarms
@@ -923,8 +979,9 @@ function EvidenceCard({ inc, root }: { inc: AnomalyIncidentDetail; root: Anomaly
   const win: [number, number] = [start, end];
 
   return (
-    <section className="dv-card ip-evidence">
+    <section className="dv-card ip-evidence" ref={cardRef}>
       <h3>Evidence<span className="lead">{dayOf(startIso)} {clock(startIso).slice(0, 5)} to {inc.resolved_at ? clock(endIso).slice(0, 5) : 'now'}</span></h3>
+      {hist.isError && <Notice tone="error">{String((hist.error as Error).message)}</Notice>}
       {failedChillers.length > 0 && (
         <div className="ip-chart">
           <p className="ip-chart-cap">

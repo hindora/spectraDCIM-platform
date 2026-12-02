@@ -5903,6 +5903,14 @@ export const api = {
     for (const m of metrics) q.append('metric', m);
     return request<HistoryOut>(`/devices/${deviceId}/history?${q.toString()}`);
   },
+  /** The same read for several devices in one request: an item per device,
+   *  in the order asked. A metric a device does not report is just absent. */
+  historyBatch: (deviceIds: string[], metrics: string[], startIso: string, endIso: string) => {
+    const q = new URLSearchParams({ start: startIso, end: endIso });
+    for (const d of deviceIds) q.append('device_id', d);
+    for (const m of metrics) q.append('metric', m);
+    return request<{ items: HistoryOut[] }>(`/devices/history?${q.toString()}`);
+  },
 
   interfaces: (deviceId: string) =>
     request<NetworkInterface[]>(`/devices/${deviceId}/interfaces`),
