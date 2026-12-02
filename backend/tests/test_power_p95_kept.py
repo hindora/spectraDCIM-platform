@@ -55,6 +55,7 @@ def store(monkeypatch):
     redis = FakeRedis()
     monkeypatch.setattr(kept, "_redis", redis)
     monkeypatch.setattr(kept, "_inflight", None)
+    monkeypatch.setattr(kept, "_memo", {})
 
     class _Session:
         async def __aenter__(self):
@@ -140,6 +141,25 @@ def test_a_store_that_is_down_costs_a_slower_answer_never_an_error(monkeypatch, 
     monkeypatch.setattr(store, "set", broken)
     compute = Counter()
     assert asyncio.run(kept.read(None, compute)) == VALUE
+
+
+def test_a_store_that_stops_answering_is_not_taken_for_nothing_kept(monkeypatch, store):
+    # Read once while the store works; then it stops answering. The answer
+    # this process saw is served - the week of rollup is NOT read again.
+    put(store, VALUE, age_s=60)
+    compute = Counter()
+
+    async def broken(*a, **k):
+        raise TimeoutError("busy")
+
+    async def go():
+        first = await kept.read(None, compute)
+        monkeypatch.setattr(store, "get", broken)
+        return first, [await kept.read(None, compute) for _ in range(3)]
+
+    first, later = asyncio.run(go())
+    assert first == VALUE and later == [VALUE] * 3
+    assert compute.calls == 0
 
 
 def test_the_power_page_reads_it_through_the_keeper():
