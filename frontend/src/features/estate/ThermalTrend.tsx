@@ -68,7 +68,7 @@ const conv = (c: number | null, unit: Unit) =>
  *  point per day, because 2,160 hourly points is a texture, not a line.
  *  CUSTOM is the fifth cell: two dates, honoured to the day, hourly when
  *  the span is a week or less. */
-const RANGES = [
+export const RANGES = [
   { label: '24H', days: 1, bucket: 'hour', said: 'in the last 24 hours' },
   { label: '7D', days: 7, bucket: 'hour', said: 'in the last 7 days' },
   { label: '30D', days: 30, bucket: 'day', said: 'in the last 30 days' },

@@ -2241,6 +2241,36 @@ async def test_power_trend_reads_the_hourly_rollup_for_a_week(monkeypatch):
     assert out["rated_kw"] is None and out["rating_basis"] is None
 
 
+@pytest.mark.asyncio
+async def test_daily_power_points_read_the_daily_rollup_and_the_newest_days_the_hourly(monkeypatch):
+    """The daily rollup is behind on the days that have just closed, so they
+    come from the hourly one; the two reads meet and never overlap."""
+    calls = []
+
+    async def _trend(session, *, start, end, source, **kw):
+        calls.append((source, start, end))
+        return [{"b": end - timedelta(days=1), "it_kw": 10.0, "cooling_kw": 0.0,
+                 "other_kw": 0.0, "devices": 1}]
+    monkeypatch.setattr(estate.repo, "power_trend", _trend)
+    monkeypatch.setattr(estate.repo, "power_ratings", _returns(_ratings()))
+    out = await estate.power_trend(_FakeSession(), days=90, bucket="day")
+    assert out["source"] == "1d" and len(out["points"]) == 90
+    assert [c[0] for c in calls] == ["1d", "1h"]
+    assert calls[0][1] == out["since"] and calls[1][2] == out["until"]
+    # Today and the three days before it.
+    assert calls[0][2] == calls[1][1] == out["until"] - timedelta(days=4)
+    assert out["buckets_with_data"] == 2
+
+    # A picked window that ended long ago needs only the one; a short recent
+    # one only the other.
+    calls.clear()
+    today = datetime.now(UTC).date()
+    await estate.power_trend(_FakeSession(), bucket="day", since=today - timedelta(days=60),
+                             until=today - timedelta(days=30))
+    await estate.power_trend(_FakeSession(), days=2, bucket="day")
+    assert [c[0] for c in calls] == ["1d", "1h"]
+
+
 def test_the_scope_rating_follows_the_table_rule():
     ratings = _ratings(
         racks={"r": {"design_kw": 10.0, "rack_sum_kw": None},

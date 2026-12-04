@@ -2072,6 +2072,13 @@ _RAW_TAIL = timedelta(hours=2)
 # one lacked - the line then ends at the current hour, not two hours ago.
 _TAIL_FROM_FINE = timedelta(hours=3)
 
+#: Daily power points come from the daily rollup, which is the mean of the
+#: hourly means - the same arithmetic as averaging the hourly one here, from a
+#: seventh of the pages (90 days: 130 MB against 860, 2026-12-04). It follows
+#: a closed day by up to a day and an hour, longer if the stack was off, so
+#: today and the three days before it are still read from the hourly rollup.
+_DAILY_TAIL = timedelta(days=3)
+
 
 def _trend_window(*, days: int, bucket: str, since: date | None,
                   until: date | None) -> tuple[datetime, datetime, timedelta, int]:
@@ -2555,16 +2562,28 @@ async def power_trend(session: AsyncSession, *, days: int = 7,
     the five-minute rollup for two days and the hourly one beyond, with the
     newest two hours redrawn from the hypertable, because a rollup is never
     more current than its refresh and the bucket in progress is the one
-    somebody is watching. Every bucket in the window is present, oldest
-    first; one nothing reported in carries nulls so the line breaks there.
+    somebody is watching. Daily points read the daily rollup, and the newest
+    days the hourly one (`_DAILY_TAIL`). Every bucket in the window is
+    present, oldest first; one nothing reported in carries nulls so the line
+    breaks there.
     """
     start, end, width, days = _trend_window(days=days, bucket=bucket,
                                             since=since, until=until)
     src = "5m" if bucket == "hour" and end - start <= _FINE_SOURCE_UP_TO else "1h"
     kw = {"bucket": bucket, "room_id": room_id, "datacenter_id": datacenter_id,
           "rack_id": rack_id}
-    rows = await repo.power_trend(session, start=start, end=end, source=src, **kw)
-    by = {r["b"]: r for r in rows}
+    read_from = start
+    by: dict[datetime, dict[str, Any]] = {}
+    if bucket == "day":
+        settled = datetime.combine(datetime.now(UTC).date(), time.min, tzinfo=UTC) - _DAILY_TAIL
+        if start < settled:
+            src, read_from = "1d", min(end, settled)
+            by = {r["b"]: r for r in await repo.power_trend(
+                session, start=start, end=read_from, source="1d", **kw)}
+    if read_from < end:
+        rows = await repo.power_trend(session, start=read_from, end=end,
+                                      source="1h" if src == "1d" else src, **kw)
+        by.update({r["b"]: r for r in rows})
     if src == "1h" and bucket == "hour":
         tail = await repo.power_trend(session, start=max(start, end - _TAIL_FROM_FINE),
                                       end=end, source="5m", **kw)

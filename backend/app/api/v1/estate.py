@@ -30,7 +30,7 @@ from app.core.security import Principal, current_principal
 from app.db.session import get_session
 from app.services import estate as service
 from app.services import plant as plant_service
-from app.services import power_live_kept, taxonomy
+from app.services import power_live_kept, power_trend_kept, taxonomy
 
 router = APIRouter(prefix="/estate", tags=["estate"])
 
@@ -471,7 +471,8 @@ async def power_trend(
     bucket: str = Query("hour", pattern="^(hour|day)$", description=(
         "Point width. Hourly points come from the five-minute rollup for two "
         "days and the hourly one beyond, with the newest two hours redrawn "
-        "from the readings; daily points from the hourly rollup.")),
+        "from the readings; daily points from the daily rollup, the newest "
+        "days from the hourly one.")),
     since: date | None = Query(None, description=(
         "First day of a picked window (inclusive, UTC). With `until`, "
         "replaces `days`; at most 366 days apart.")),
@@ -495,6 +496,10 @@ async def power_trend(
         except ValueError:
             raise HTTPException(status.HTTP_400_BAD_REQUEST,
                                 f"{name} is not a uuid: {value}") from None
+    if not (room or site or rack or since or until):
+        # The whole estate's presets are read ahead: see power_trend_kept.
+        return await power_trend_kept.read(session, service.power_trend,
+                                           days=days, bucket=bucket)
     try:
         return await service.power_trend(
             session, days=days, bucket=bucket, since=since, until=until,

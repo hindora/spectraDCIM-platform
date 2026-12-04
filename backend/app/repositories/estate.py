@@ -440,7 +440,7 @@ async def thermal_p90(session: AsyncSession, *, focus_start: datetime,
 #: of either is behind the plane by that much. `raw` is the hypertable itself,
 #: which is current to the last poll and is what the newest bucket is redrawn
 #: from.
-_TREND_SOURCE = {"5m": "telemetry_5m", "1h": "telemetry_1h",
+_TREND_SOURCE = {"5m": "telemetry_5m", "1h": "telemetry_1h", "1d": "telemetry_1d",
                  "raw": "telemetry_sample"}
 _TREND_WIDTH = {"hour": timedelta(hours=1), "day": timedelta(days=1)}
 
@@ -2925,8 +2925,8 @@ async def power_trend(session: AsyncSession, *, start: datetime, end: datetime,
     added - which is what lets the service name the window's peak as a
     moment that happened.
 
-    `source` is which table to read ("5m", "1h" or "raw"); the service picks
-    it by window, the way the thermal trend does, and redraws the newest
+    `source` is which table to read ("5m", "1h", "1d" or "raw"); the service
+    picks it by window, the way the thermal trend does, and redraws the newest
     buckets from the hypertable because a rollup is never more current than
     its refresh. Buckets with nothing in them are absent; the service fills
     them so the line breaks where nothing was measured.

@@ -27,13 +27,13 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type PowerTrend as TrendData } from '../../api/client';
 import { useHoverTip } from '../../components/HoverTip';
 import { Plot, type PlotSeries } from '../../components/Plot';
 import { DASHES, useChartColors } from '../../components/seriesColors';
 import { toCss } from '../../lib/zoom';
-import { label, TrendPanel, type TrendRange } from './ThermalTrend';
+import { label, RANGES, TrendPanel, type TrendRange } from './ThermalTrend';
 import { useSwitching } from '../../components/Skeleton';
 
 export interface PowerTrendScope { kind: 'site' | 'room' | 'rack'; id: string; label: string }
@@ -41,14 +41,43 @@ export interface PowerTrendScope { kind: 'site' | 'room' | 'rack'; id: string; l
 const whereOf = (scope?: PowerTrendScope) =>
   scope ? `in ${scope.label}` : 'across the estate';
 
+const trendQuery = (scope: PowerTrendScope | undefined,
+                    range: Pick<TrendRange, 'key' | 'days' | 'bucket' | 'window'>) => ({
+  queryKey: ['power-trend', scope?.kind ?? '', scope?.id ?? '', range.key, range.bucket],
+  queryFn: ({ signal }: { signal: AbortSignal }) => api.powerTrend({
+    site: scope?.kind === 'site' ? scope.id : undefined,
+    room: scope?.kind === 'room' ? scope.id : undefined,
+    rack: scope?.kind === 'rack' ? scope.id : undefined,
+  }, range.days, range.bucket, range.window, signal),
+  // Long enough that a range read ahead is still there when it is picked.
+  gcTime: 1_800_000,
+});
+
+/** Once the estate's first chart is drawn, the other ranges are fetched, one
+ *  after another. The server has them ready (`power_trend_kept`), so this
+ *  costs it nothing. Not for a site, a room or a rack: those it has to read. */
+function useRangesAhead(wanted: boolean) {
+  const client = useQueryClient();
+  useEffect(() => {
+    if (!wanted) return;
+    let left = false;
+    void (async () => {
+      for (const r of RANGES) {
+        if (left) return;
+        await client.prefetchQuery({
+          ...trendQuery(undefined, { key: String(r.days), days: r.days, bucket: r.bucket,
+                                     window: undefined }),
+          staleTime: 60_000,
+        });
+      }
+    })();
+    return () => { left = true; };
+  }, [client, wanted]);
+}
+
 function usePowerTrend(scope: PowerTrendScope | undefined, range: TrendRange) {
   const q = useQuery({
-    queryKey: ['power-trend', scope?.kind ?? '', scope?.id ?? '', range.key, range.bucket],
-    queryFn: ({ signal }) => api.powerTrend({
-      site: scope?.kind === 'site' ? scope.id : undefined,
-      room: scope?.kind === 'room' ? scope.id : undefined,
-      rack: scope?.kind === 'rack' ? scope.id : undefined,
-    }, range.days, range.bucket, range.window, signal),
+    ...trendQuery(scope, range),
     enabled: !range.custom || range.windowOk,
     // Hourly points move every five minutes; a wall display should follow.
     refetchInterval: range.bucket === 'hour' ? 300_000 : false,
@@ -230,6 +259,7 @@ function basisWords(basis: TrendData['rating_basis']): string {
 
 export function PowerDraw({ scope, range }: { scope?: PowerTrendScope; range: TrendRange }) {
   const { data, error, loading } = usePowerTrend(scope, range);
+  useRangesAhead(!scope && Boolean(data) && !loading);
   const where = whereOf(scope);
   const per = range.bucket === 'hour' ? 'per hour' : 'per day';
   const caption = error ? 'Could not load the trend.'

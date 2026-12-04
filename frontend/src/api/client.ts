@@ -3997,7 +3997,7 @@ export interface ThermalTrend {
 export interface PowerTrend {
   days: number;
   bucket: 'hour' | 'day';
-  source: '5m' | '1h';
+  source: '5m' | '1h' | '1d';
   since: string;
   until: string;
   room_id: string | null;
