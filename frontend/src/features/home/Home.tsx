@@ -145,6 +145,8 @@ interface Selection {
   alarmsOnly?: boolean;
   /** Mark as NEW what began after this instant (the rail's NEW line). */
   newAfter?: string;
+  /** What the counter read (see `AlarmPanel`). */
+  expected?: number;
 }
 
 /** Counts within a selection. Categories are mutually exclusive, so summing
@@ -185,7 +187,7 @@ function Indicator({ category, rows, alarmRows, open, under, label, scope, onOpe
           history, and quiet is when somebody asks what happened. */}
       <button className={`ind ${meta.tone} ${on ? 'on' : ''} ${alarmRows > 0 ? 'has-alarm' : ''}`}
               onClick={() => onOpen({
-                key: category, label, categories: [category], scope,
+                key: category, label, categories: [category], scope, expected: rows,
               })}>
         <CategoryGlyph kind={meta.glyph} />
         {on && <span>{rows}</span>}
@@ -233,7 +235,7 @@ function IndicatorCells({ alarms, labels, scope, onOpen }: {
         <button className={`ind alarms ${sev ? `on sev-${sev}` : ''}`}
                 onClick={() => onOpen({
                   key: 'all', label: 'Alarms', categories: [...COLUMN_ORDER],
-                  scope, alarmsOnly: true,
+                  scope, alarmsOnly: true, expected: n > 0 ? rows : 0,
                 })}>
           <CategoryGlyph kind="alarms" />
           {n > 0 && <span>{rows}</span>}
@@ -411,8 +413,10 @@ export function Home() {
             : (data.totals.rows_alarms_by_group?.[c.key] ?? 0);
           const empty = rows === 0;
           const open = () => setDrill(total
-            ? { key: 'all', label: 'Alarms', categories: [...COLUMN_ORDER], alarmsOnly: true }
-            : { key: c.key, label: c.label, categories: c.categories });
+            ? { key: 'all', label: 'Alarms', categories: [...COLUMN_ORDER], alarmsOnly: true,
+                expected: data ? rows : undefined }
+            : { key: c.key, label: c.label, categories: c.categories,
+                expected: data ? rows : undefined });
           return (
             <div key={total ? '__total' : c.key}
                  className={`alert-counter cat-${total ? 'alarms' : c.tone} ${empty ? 'zero' : ''}`}
@@ -644,7 +648,7 @@ export function Home() {
         <AlarmPanel key={`${drill.key}:${drill.scope?.id ?? ''}:${drill.newAfter ?? ''}`}
                     categories={drill.categories} title={drill.label}
                     scope={drill.scope} alarmsOnly={drill.alarmsOnly}
-                    newAfter={drill.newAfter}
+                    newAfter={drill.newAfter} expected={drill.expected}
                     onClose={() => setDrill(null)} />
       )}
       {linkedAlarmId && linkedAlarm.data && (

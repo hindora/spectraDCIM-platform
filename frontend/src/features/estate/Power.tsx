@@ -233,7 +233,9 @@ export function Power() {
   const [to, setTo] = useState(daysAgo(0));
   const [unit, setUnit] = useState<Unit>(readUnit);
   const [drawerRoom, setDrawerRoom] = useState<{ id: string; name: string } | null>(null);
-  const [drill, setDrill] = useState<{ kind: 'site' | 'room'; id: string; label: string } | null>(null);
+  const [drill, setDrill] = useState<{
+    kind: 'site' | 'room'; id: string; label: string; open: number;
+  } | null>(null);
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const trendRange = useTrendRange();
@@ -477,7 +479,7 @@ export function Power() {
             <button type="button" className="link-button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setDrill({ kind: r.kind as 'site' | 'room', id: r.id, label: r.name });
+                      setDrill({ kind: r.kind as 'site' | 'room', id: r.id, label: r.name, open: n });
                     }}>
               {n}
             </button>
@@ -840,6 +842,7 @@ export function Power() {
           categories={data.alarm_categories as AlarmCategory[]}
           title="Power conditions"
           scope={drill}
+          expected={drill.open}
           onClose={() => setDrill(null)} />
       )}
     </div>

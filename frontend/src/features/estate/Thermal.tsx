@@ -278,7 +278,9 @@ export function Thermal() {
   const [focus, setFocus] = useState<string>('');
   const [compare, setCompare] = useState<string>('');
   const [drawerRoom, setDrawerRoom] = useState<{ id: string; name: string } | null>(null);
-  const [drill, setDrill] = useState<{ kind: 'site' | 'room'; id: string; label: string } | null>(null);
+  const [drill, setDrill] = useState<{
+    kind: 'site' | 'room'; id: string; label: string; open: number;
+  } | null>(null);
   // ONE window for both chart panels below. Held here rather than in either
   // of them: separate state per panel would let the two drift, and a
   // temperature over this week beside a compliance figure over last week is
@@ -555,7 +557,7 @@ export function Thermal() {
             <button type="button" className="link-button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setDrill({ kind: r.kind as 'site' | 'room', id: r.id, label: r.name });
+                      setDrill({ kind: r.kind as 'site' | 'room', id: r.id, label: r.name, open: n });
                     }}>
               {n}
             </button>
@@ -1020,6 +1022,7 @@ export function Thermal() {
           // The panel appends the scope itself, so naming it here says it twice.
           title="Thermal conditions"
           scope={drill}
+          expected={drill.open}
           onClose={() => setDrill(null)} />
       )}
     </div>

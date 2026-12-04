@@ -43,7 +43,7 @@ import { Pagination } from '../../components/Pagination';
 import { metaFor } from '../../components/alertMeta';
 import { humanise, relativeTime } from '../../lib/format';
 import { Notice } from '../../components/Notice';
-import { ChartSkeleton, LineSkeleton, SkeletonRows, useSwitching } from '../../components/Skeleton';
+import { LineSkeleton, SkeletonRows, useSwitching } from '../../components/Skeleton';
 
 const SEVERITIES = ['critical', 'major', 'minor', 'warning'] as const;
 
@@ -450,9 +450,12 @@ const boardNew = (i: AlarmBoardItem, after?: string) => i.kind === 'alarm'
  *  and then its conditions; an independent alarm is a row of its own and
  *  opens to its detail. So a plant failure is two rows, and the UPS that
  *  failed for its own reasons during it is the third, not the 1,269th. */
-function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, newAfter, onOpen }: {
+function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, newAfter, expected,
+                      onOpen }: {
   categories: AlarmCategory[]; scope?: PanelScope; alarmsOnly?: boolean;
   facets: Facets; search: string; refresh: number | false; newAfter?: string;
+  /** See `AlarmPanel`. */
+  expected?: number;
   onOpen: (a: Alarm) => void;
 }) {
   const [page, setPage] = useState(0);
@@ -482,7 +485,8 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
   const total = data?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   if (error) return <Notice tone="error">Could not load the open conditions.</Notice>;
-  if (!loading && total === 0) {
+  // A counter that read zero has answered already; this read only checks it.
+  if (total === 0 && (!loading || (!data && expected === 0))) {
     return <p className="muted">{q ? `Nothing matches “${search}”.`
       : 'Nothing open here. Cleared conditions are under History.'}</p>;
   }
@@ -507,7 +511,7 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
             </tr>
           </thead>
           <tbody>
-            {loading ? <SkeletonRows rows={items.length} cols={alarmsOnly ? 7 : 9} /> : items.map((i) => {
+            {loading ? <SkeletonRows rows={items.length || (expected ?? 0)} cols={alarmsOnly ? 7 : 9} /> : items.map((i) => {
               const k = keyOf(i);
               // A broken link is one condition with two ends: flat, like an alarm.
               // An incident has its own page, which says everything: its row
@@ -815,13 +819,17 @@ function toCsv(rows: AlarmDrillRow[], withAlerts: boolean) {
 
 export interface PanelScope { kind: 'site' | 'room'; id: string; label: string }
 
-export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onClose }: {
+export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, expected, onClose }: {
   categories: AlarmCategory[]; title: string; scope?: PanelScope;
   /** Opened from ALARMS or an ALM cell: the panel is about what must be
    *  answered, so the informational rows and the alert column are not in it. */
   alarmsOnly?: boolean;
   /** Opened from the rail's NEW line: mark what began after this. */
   newAfter?: string;
+  /** What the counter that opened this read. Zero is said at once rather than
+   *  behind a skeleton; anything else is how many rows the skeleton draws. The
+   *  panel still asks, and what it is told wins. */
+  expected?: number;
   onClose: () => void;
 }) {
   const [search, setSearch] = useState('');
@@ -1111,6 +1119,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
     taxonomy?.response_classes.find((c) => c.key === key)?.description;
   // The live tab is the board: causes and independent alarms in one list.
   const board = !history;
+  const quiet = board && !data && !error && expected === 0;
   // Whether anybody has it. A fixed vocabulary; the counts are the rows' own.
   const stateRows = rowsFor('state');
   const states = STATES.map((s) => ({
@@ -1254,7 +1263,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
                 <CategoryGlyph kind={meta.glyph} size={20} />
               </span>
               {title}{scope ? ` in ${scope.label}` : ''}:
-              <span className="count"> {switching ? <LineSkeleton width={28} /> : data ? total : '—'}</span>
+              <span className="count"> {quiet ? 0 : switching ? <LineSkeleton width={28} /> : data ? total : '—'}</span>
               {/* Filtered, the headline says what it is a share of; the
                   strips below say which share. */}
               {data && filtering && (
@@ -1262,7 +1271,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
                   of {wholeTotal.toLocaleString()} · filtered
                 </span>
               )}
-              {data && !filtering && !alarmsOnly && (
+              {(data || quiet) && !filtering && !alarmsOnly && (
                 <span className="of-which">
                   {history
                     ? `${alarms} raised as alarm${alarms === 1 ? '' : 's'}`
@@ -1309,7 +1318,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
 
           <>
 
-          {whole && (
+          {(whole || board) && (
             /* One line: a menu per axis with what is pressed written on its
                button, Clear all once anything is, and the search at the
                end. Seven rows of chips were half the sheet, and the table
@@ -1380,11 +1389,11 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, onC
             )
           )}
 
-          {board && !whole && !error && <ChartSkeleton height={260} />}
-          {board && whole && (
+          {/* Asked beside the counts above, not after them. */}
+          {board && (
             <BoardTable categories={categories} scope={scope} alarmsOnly={alarmsOnly}
                         facets={facets} search={search} refresh={refresh}
-                        newAfter={newAfter} onOpen={setOpenAlarm} />
+                        newAfter={newAfter} expected={expected} onOpen={setOpenAlarm} />
           )}
           {board && <ShelvedList onOpen={setOpenAlarm} />}
 
