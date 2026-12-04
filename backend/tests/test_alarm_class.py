@@ -77,8 +77,8 @@ async def _raised(session, alarm_type, severity, device_type="sensor", *, instan
     rack = await session.scalar(text("SELECT id::text FROM rack LIMIT 1")) if racked else None
     if racked and rack is None:
         site = await session.scalar(text(
-            "INSERT INTO datacenter (code, name) VALUES (:n, :n) RETURNING id"),
-            {"n": uuid.uuid4().hex})
+            "INSERT INTO datacenter (code, name) VALUES (:n, 'test') RETURNING id"),
+            {"n": uuid.uuid4().hex[:8]})
         room = await session.scalar(text(
             "INSERT INTO room (datacenter_id, name) VALUES (:s, 'r') RETURNING id"), {"s": site})
         row = await session.scalar(text(
