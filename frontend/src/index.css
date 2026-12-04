@@ -821,7 +821,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
  * grey trough, which on a dark console reads as a broken border across the
  * bottom of the panel.
  */
-.table-scroll, .table-frame.is-scrollable, .estate-scroll, .sheet-body, .modal-body {
+.table-scroll, .table-frame.is-scrollable, .estate-scroll, .sheet-body, .fp-list, .modal-body {
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
 }
@@ -829,18 +829,21 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .table-frame.is-scrollable::-webkit-scrollbar,
 .estate-scroll::-webkit-scrollbar,
 .sheet-body::-webkit-scrollbar,
+.fp-list::-webkit-scrollbar,
 .modal-body::-webkit-scrollbar { width: 10px; height: 10px; }
 
 .table-scroll::-webkit-scrollbar-track,
 .table-frame.is-scrollable::-webkit-scrollbar-track,
 .estate-scroll::-webkit-scrollbar-track,
 .sheet-body::-webkit-scrollbar-track,
+.fp-list::-webkit-scrollbar-track,
 .modal-body::-webkit-scrollbar-track { background: transparent; }
 
 .table-scroll::-webkit-scrollbar-thumb,
 .table-frame.is-scrollable::-webkit-scrollbar-thumb,
 .estate-scroll::-webkit-scrollbar-thumb,
 .sheet-body::-webkit-scrollbar-thumb,
+.fp-list::-webkit-scrollbar-thumb,
 .modal-body::-webkit-scrollbar-thumb {
   background: var(--border-strong); border-radius: 99px;
   /* Inset with a transparent border so the rail floats clear of the content
@@ -851,6 +854,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .table-frame.is-scrollable:hover::-webkit-scrollbar-thumb,
 .estate-scroll:hover::-webkit-scrollbar-thumb,
 .sheet-body:hover::-webkit-scrollbar-thumb,
+.fp-list:hover::-webkit-scrollbar-thumb,
 .modal-body:hover::-webkit-scrollbar-thumb {
   background: var(--text-faint); background-clip: content-box;
 }

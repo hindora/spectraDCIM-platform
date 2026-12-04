@@ -1205,8 +1205,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, exp
       + 'time.'
     : everything
       ? `Every open alarm ${where}, `
-        + 'grouped by the room it is in and the kind of thing that is wrong. '
-        + 'Every one of them, whatever it is a consequence of.'
+        + 'worst first. Alarms that share a cause are one row.'
       : definitions.map((c) => c.description).join(' ');
 
   function toggle(roomId: string) {
