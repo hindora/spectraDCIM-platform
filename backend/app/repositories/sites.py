@@ -42,6 +42,7 @@ from app.core.alert_taxonomy import (
     DETECTIONS,
     STRIP_GROUPS,
     board_key_sql,
+    lower_band_sql,
     under_cause_sql,
 )
 
@@ -125,6 +126,7 @@ _ALARM_CTE = f"""
                      SELECT 1 FROM alarm rs WHERE rs.id = a.root_cause_alarm_id
                         AND rs.device_id = a.device_id
                         AND rs.alarm_type = a.alarm_type))
+              AND NOT {lower_band_sql('a', open_only=True)}
     )
 """
 
@@ -418,6 +420,7 @@ async def fleet_alert_totals(session: AsyncSession) -> dict[str, Any]:
                      SELECT 1 FROM alarm rs WHERE rs.id = a.root_cause_alarm_id
                         AND rs.device_id = a.device_id
                         AND rs.alarm_type = a.alarm_type))
+              AND NOT {lower_band_sql('a', open_only=True)}
               AND dev.datacenter_id IS NOT NULL
         )
         SELECT {_ALL_CATEGORY_COLUMNS},
@@ -456,6 +459,7 @@ async def platform_conditions(session: AsyncSession) -> list[dict[str, Any]]:
                      SELECT 1 FROM alarm rs WHERE rs.id = a.root_cause_alarm_id
                         AND rs.device_id = a.device_id
                         AND rs.alarm_type = a.alarm_type))
+              AND NOT {lower_band_sql('a', open_only=True)}
           AND dev.datacenter_id IS NULL
         ORDER BY CASE a.severity
                      WHEN 'CRITICAL' THEN 0 WHEN 'MAJOR' THEN 1

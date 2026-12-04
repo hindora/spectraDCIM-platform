@@ -258,6 +258,14 @@ CAUSE choice. The Live tab of every alarm panel is one list, worst first:
   whether it is over. An incident holds everything it ever held, as its page
   does. Anything else is one row per device and condition, saying how many
   times it came back. The conditions in the rows add up to the trend chart.
+- A row's counts are what is INSIDE it, and are headed so: a row is answered
+  once. The incident's own common alarm is not among them, and one reading past
+  two limits (inlet high, inlet critical) is one condition, at the worse of
+  them while that is up (`lower_band_sql`). The chart and the incident page
+  count the same way; a device's own list still shows both.
+- The class is decided on each condition. An incident is an alarm once it has
+  held one, and otherwise an alert; its common alarm takes the same class
+  (it was always an alarm, also over warnings alone).
 - The ALARMS cells on Thermal and Power count these rows too, so a cell is
   the length of the list it opens.
 - The counters and cells print the length of this list (operator's call,

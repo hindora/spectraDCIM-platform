@@ -2968,7 +2968,7 @@ export interface CollectorHealth {
 //
 // The home page is an ALARM console: every count it receives is
 // `response_class = 'alarm'`, a condition that requires a response now.
-// Informational alerts - wear, hygiene, stale telemetry - are classified and
+// Alerts - wear, hygiene, stale telemetry - are classified and
 // stored, and are not on this screen. Reach them with
 // `/alarms?response_class=alert`.
 //
@@ -2989,7 +2989,7 @@ export type AlarmDetection =
   | 'threshold' | 'state' | 'absence' | 'derived' | 'forecast';
 
 /** Required response, the ISA-18.2 split. An `alarm` demands action now and
- *  expects an acknowledgement; an `alert` is informational and belongs to
+ *  expects an acknowledgement; an `alert` needs attention, not now, and belongs to
  *  whoever schedules the work.
  *
  *  The home page shows alarms only, so this appears in the legend - which has
@@ -4351,7 +4351,7 @@ export interface AlarmBoardItem {
   peer_device_name?: string | null;
   peer_instance?: string | null;
   /** The row's own class: an alarm if anything open beneath it needs a
-   *  response, an alert only when all of it is informational. */
+   *  response, an alert only when all of it can wait. */
   class: ResponseClass;
   /** Kind `incident`, once every cause has cleared: when that was first
    *  seen, the most conditions it held, and how many are still open. */

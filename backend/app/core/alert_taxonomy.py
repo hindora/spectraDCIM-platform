@@ -247,10 +247,11 @@ THRESHOLD_CROSSINGS: frozenset[str] = frozenset({
 #: ISA-18.2 and EEMUA 191 draw the line here, and they draw it by required
 #: response rather than by how bad the number looks: an ALARM is an abnormal
 #: condition that requires operator action and carries an acknowledge
-#: lifecycle; an ALERT is informational, needs no action at the console, and
-#: belongs to whoever plans maintenance. The distinction exists in the field
-#: protocols too - a BACnet notification class carries `notify_type`, which is
-#: ALARM or EVENT, set per point at commissioning.
+#: lifecycle; an ALERT needs attention when time allows (IEC 62682: "can require
+#: evaluation when time allows"), and belongs to whoever plans maintenance. It is
+#: not "informational": something should be done about it, only not now.
+#: The distinction exists in the field protocols too - a BACnet notification class
+#: carries `notify_type`, which is ALARM or EVENT, set per point at commissioning.
 #:
 #: This is an ATTRIBUTE, exactly like `detection`, and for the same reason: it
 #: answers "how urgently must somebody move", not "what kind of thing is
@@ -319,6 +320,45 @@ def restatement_sql(alias: str = "a") -> str:
             f"AND coalesce({alias}.attributes, '{{}}'::jsonb) ? 'restates'))")
 
 
+def lower_band_sql(alias: str = "a", *, open_only: bool = False) -> str:
+    """The milder half of one measurement's two limits: inlet temperature HIGH
+    while the same device's inlet temperature CRITICAL is up too.
+
+    One reading past two limits is one condition at its worse limit, not two
+    (ISA-18.2: one alarm per measurement). `correlation.collapse_bands` folds
+    the pair when it stands on its own, but in a cooling incident each is tied
+    to the chiller, and 180 hot servers were counted as 180 alarms and 180
+    alerts. Both rows are kept, and the device's own list shows both; counts,
+    and the lists that must add up to them, leave the milder one out.
+
+    Only while the worse one is up: when that clears first, the milder one is
+    what is left, and counts. Once both are over, it is out if they overlapped.
+
+    Which limits belong together is read from the rules, as the fold does it:
+    same metric, same direction, further along. A trap may not say which sensor
+    it is about, so a nameless one matches either. `open_only` is for a query
+    that reads open alarms alone, and can use the index over those."""
+    when = ("" if open_only else
+            f" AND hb.first_seen < COALESCE({alias}.cleared_at, 'infinity')"
+            f" AND COALESCE(hb.cleared_at, 'infinity') > {alias}.first_seen")
+    up = ("hb.state <> 'CLEARED'" if open_only else
+          f"({alias}.state = 'CLEARED' OR hb.state <> 'CLEARED')")
+    further = ("hi.metric_key = lo.metric_key AND hi.alarm_type <> lo.alarm_type "
+               "AND left(hi.operator, 1) = left(lo.operator, 1) "
+               "AND ((left(lo.operator, 1) = '>' AND hi.threshold > lo.threshold) "
+               "OR (left(lo.operator, 1) = '<' AND hi.threshold < lo.threshold))")
+    # The first test is one list for the whole query, so only a type that has
+    # a worse limit is looked up at all.
+    return (f"({alias}.alarm_type = ANY(ARRAY(SELECT lo.alarm_type FROM alarm_rule lo "
+            f"JOIN alarm_rule hi ON {further})) "
+            f"AND EXISTS (SELECT 1 FROM alarm hb WHERE hb.device_id = {alias}.device_id "
+            f"AND hb.alarm_type = ANY(ARRAY(SELECT hi.alarm_type FROM alarm_rule lo "
+            f"JOIN alarm_rule hi ON {further} WHERE lo.alarm_type = {alias}.alarm_type)) "
+            f"AND {up}{when} AND hb.shelved_reason IS NULL "
+            f"AND (hb.instance = {alias}.instance OR hb.instance = '' "
+            f"OR {alias}.instance = '')))")
+
+
 def under_cause_sql(alias: str = "a") -> str:
     """The predicate, on an alarm row. One definition for every counter and
     filter: two that disagreed would make a panel total differ from the
@@ -336,7 +376,7 @@ RESPONSE_DESCRIPTIONS: dict[str, dict[str, str]] = {
     },
     ALERT: {
         "label": "Alerts",
-        "text": "Informational. Wear, hygiene and drift - real, worth "
+        "text": "Needs attention, not now. Wear, hygiene and drift - real, worth "
                 "scheduling, and not worth waking anybody. It goes to whoever "
                 "plans the work rather than to the console.",
     },

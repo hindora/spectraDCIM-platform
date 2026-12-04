@@ -67,7 +67,7 @@ DEFAULTS: dict[str, Any] = {
     # judgement call.
     "policy": {
         # `alarm` demands action now and expects an acknowledgement; `alert`
-        # is informational and belongs to whoever schedules the work. Only the
+        # can wait and belongs to whoever schedules the work. Only the
         # first is a ticket.
         "response_classes": ["alarm"],
         "min_severity": Severity.MAJOR.value,

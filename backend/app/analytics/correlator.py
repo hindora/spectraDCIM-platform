@@ -31,7 +31,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.alarms import cooling_correlation as cc
-from app.core.alert_taxonomy import response_class_for, restatement_sql
+from app.core.alert_taxonomy import ALARM, ALERT, lower_band_sql, restatement_sql
 from app.core.logging import get_logger
 from app.integrations.config import SEVERITY_RANK
 
@@ -177,17 +177,18 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
     given = graph is not None
     graph = graph or await cc.load_graph(session)
 
-    members = [dict(r) for r in (await session.execute(text("""
+    members = [dict(r) for r in (await session.execute(text(f"""
         SELECT s.id::text AS id, s.device_id::text AS device_id, s.alarm_type,
-               s.severity::text AS severity, s.first_seen, s.is_symptom,
-               s.attributes->'l5'->>'root' AS root
+               s.severity::text AS severity, s.response_class, s.first_seen, s.is_symptom,
+               s.attributes->'l5'->>'root' AS root,
+               {lower_band_sql('s', open_only=True)} AS milder
           FROM alarm s
          WHERE s.state <> 'CLEARED' AND s.attributes ? 'l5'
     """))).mappings().all()]
     root_ids = sorted({m["root"] for m in members})
     roots = {r["id"]: dict(r) for r in (await session.execute(text("""
         SELECT id::text AS id, device_id::text AS device_id, alarm_type,
-               severity::text AS severity, state::text AS state, first_seen
+               severity::text AS severity, response_class, state::text AS state, first_seen
           FROM alarm WHERE id = ANY(CAST(:ids AS uuid[]))
     """), {"ids": root_ids})).mappings().all()}
     # A device imported since the graph was cached would title its incident
@@ -215,7 +216,7 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
                title, opened_at,
                ARRAY(SELECT jsonb_array_elements_text(
                          COALESCE(evidence->'machines', '[]'::jsonb))) AS machines,
-               evidence->>'peak' AS peak,
+               evidence->>'peak' AS peak, evidence->>'peak_class' AS peak_class,
                (evidence->>'peak_members')::int AS peak_members,
                evidence->>'recovering_since' AS recovering_since,
                evidence->'duty' AS duty
@@ -247,8 +248,8 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
     if lost:
         for a in (await session.execute(text("""
             SELECT a.id::text AS id, a.device_id::text AS device_id, a.alarm_type,
-                   a.severity::text AS severity, a.state::text AS state, a.first_seen,
-                   i.root_key
+                   a.severity::text AS severity, a.response_class, a.state::text AS state,
+                   a.first_seen, i.root_key
               FROM alarm a JOIN anomaly_incident i ON i.id = a.incident_id
              WHERE i.state = 'open' AND i.root_key = ANY(:keys)
                AND a.state <> 'CLEARED' AND NOT a.is_symptom
@@ -259,7 +260,8 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
             if a["device_id"] in (open_machines.get(a["root_key"], set()) | {rdev}):
                 g = groups.setdefault(rdev, {"roots": {}, "members": []})
                 g["roots"][a["id"]] = {k: a[k] for k in (
-                    "id", "device_id", "alarm_type", "severity", "state", "first_seen")}
+                    "id", "device_id", "alarm_type", "severity", "response_class", "state",
+                    "first_seen")}
     # Open, visible cooling alarms on units and plant: candidate peers.
     cause_alarms = [dict(r) for r in (await session.execute(text(cc._OPEN_VISIBLE)))
                     .mappings().all()
@@ -335,10 +337,13 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
                   if f["first_seen"].timestamp() >= t0
                   and (f["device_id"] == rdev or f["device_id"] in member_devs
                        or rdev in graph.ancestors(f["device_id"]))]
+        # What is said and counted: a reading past two limits is one condition,
+        # at the worse of them.
+        told = [m for m in g["members"] if not m["milder"]] or g["members"]
         air = any(m["tier_of_member"] in ("zone", "server") for m in g["members"]) \
             and tier in ("unit", "plant", "power")
         title, summary = device_summary(name_node.name if name_node else rdev,
-                                        (named or root)["alarm_type"], g["members"],
+                                        (named or root)["alarm_type"], told,
                                         len(linked), air)
         if named is None and f"device:{rdev}" in open_titles:
             # The anchor no longer carries a root of its own (every condition
@@ -427,16 +432,21 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
             summary = (f"{n_units} cooling units in the room stopped or faulted within "
                        f"{cc.LEAD_S // 60} min of each other; look for what they share "
                        "(feeder, controls, chilled water) first. " + summary)
+        # Every open alarm of the incident, the units that went down beside the
+        # cause among them: it is as bad as the worst, whichever that is.
+        beside = {p["id"] for p in peers}
+        inside = [*g["members"], *g["roots"].values(), *also,
+                  *(a for a in unit_alarms if a["id"] in beside)]
         evidence = {
             "v_l5": 1, "kind": "device",
             "root": {"alarm_id": root["id"], "alarm_type": root["alarm_type"],
                      "severity": root["severity"], "state": root["state"],
                      "first_seen": root["first_seen"].isoformat()},
             "other_root_alarms": [r["id"] for r in g["roots"].values() if r["id"] != root["id"]],
-            "members_by_tier": {t: sum(1 for m in g["members"] if m["tier_of_member"] == t)
-                                for t in {m["tier_of_member"] for m in g["members"]}},
-            "folded": sum(1 for m in g["members"] if m["is_symptom"]),
-            "worst": _worst([m["severity"] for m in g["members"]] + [root["severity"]]),
+            "members_by_tier": {t: sum(1 for m in told if m["tier_of_member"] == t)
+                                for t in {m["tier_of_member"] for m in told}},
+            "folded": sum(1 for m in told if m["is_symptom"]),
+            "worst": _worst([a["severity"] for a in inside]),
             "air_side": "room" if air else None,
             "finding_ids": [f["id"] for f in linked],
             "peer_alarm_ids": [p["id"] for p in peers],
@@ -449,7 +459,7 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
                 (other_plant if tier in ("plant", "power") else
                  other_units if tier == "unit" else set()),
                 key=lambda d: graph.nodes[d].name if d in graph.nodes else d)],
-            "by_room": _by_room(graph, g["members"], room_names),
+            "by_room": _by_room(graph, told, room_names),
             # Which of those machines was working before it alarmed, where
             # that is known: the cause, and the standbys that could not help.
             "duty": {d: duty[d] for d in (rdev, *other_plant) if d in duty},
@@ -457,8 +467,14 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
         before = open_peak.get(key)
         evidence["peak"] = _worst([evidence["worst"], *([before["peak"]] if before
                                                         and before["peak"] else [])])
-        evidence["peak_class"] = response_class_for(evidence["peak"])
-        size = len(g["members"]) + len(linked)
+        # An alarm once it has held one; otherwise everything in it can wait,
+        # and so can it. Read from what is in it and not from the severity: a
+        # rule may say its condition is an alarm whatever that is.
+        evidence["peak_class"] = ALARM if (
+            (before and before["peak_class"] == ALARM)
+            or any(a["response_class"] == ALARM
+                   for a in inside)) else ALERT
+        size = len(told) + len(linked)
         evidence["peak_members"] = max(size, (before["peak_members"] or 0) if before else 0)
         # Recovering: every cause alarm has cleared and consequences remain.
         # Stamped the first pass that sees it, kept after; unset if a cause
@@ -472,7 +488,7 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
             session, key=key, tier=tier, root_device=rdev, root_alarm=root["id"],
             dc=rnode.datacenter_id if rnode else None, room=rnode.room_id if rnode else None,
             title=title, summary=summary, alarm_ids=alarm_ids,
-            count=len(g["members"]) + len(linked), evidence=evidence,
+            count=len(told) + len(linked), evidence=evidence,
             opened_at=root["first_seen"], now=now)
         opened += created
         updated += not created
@@ -488,7 +504,8 @@ async def refresh_incidents(session: AsyncSession, graph: cc.CoolingGraph | None
         if len(member_devs_all) >= CASCADE_MIN_DEVICES:
             act = await _raise_common(session, rdev=rdev, tier=tier, title=title,
                                       severity=evidence["peak"], incident_id=inc_id,
-                                      members=len(g["members"]), now=now)
+                                      response_class=evidence["peak_class"],
+                                      members=len(told), now=now)
             if act:
                 actions.append(act)
             common_on.add(rdev)
@@ -684,14 +701,14 @@ def _by_room(graph: cc.CoolingGraph, members: list[dict[str, Any]],
 
 
 async def _raise_common(session: AsyncSession, *, rdev: str, tier: str, title: str,
-                        severity: str, incident_id: str, members: int,
+                        severity: str, response_class: str, incident_id: str, members: int,
                         now: datetime) -> tuple[str, dict[str, Any]] | None:
     from app.repositories import alarms as alarm_repo
     alarm = await alarm_repo.raise_alarm(
         session, device_id=rdev, alarm_type="cascade_incident", instance="",
         severity=severity, source="correlation", observed_at=now,
         message=f"Cooling incident: {title} ({members} alarms downstream)",
-        category=_COMMON_CATEGORY.get(tier, "cooling"), response_class="alarm",
+        category=_COMMON_CATEGORY.get(tier, "cooling"), response_class=response_class,
         attributes={"incident_id": incident_id})
     if alarm is None or alarm["change"] == "touched":
         return None
@@ -1073,18 +1090,24 @@ async def get_incident(session: AsyncSession, incident_id: str) -> dict[str, Any
          WHERE (a.id = ANY(CAST(:ids AS uuid[])) OR a.incident_id = CAST(:inc AS uuid)
                 OR a.released_from_incident = CAST(:inc AS uuid))
            AND NOT {restatement_sql('a')}
+           -- One reading past two limits is one condition, as the panel
+           -- counts it - but never the cause itself.
+           AND (a.id = CAST(:root AS uuid) OR NOT {lower_band_sql('a')})
            AND a.alarm_type <> 'cascade_incident'
          ORDER BY a.first_seen
          LIMIT :cap
     """), {"ids": [str(i) for i in ids], "inc": incident_id,
-           "cap": INCIDENT_ALARM_CAP})).mappings().all()
+           "root": out["root_alarm_id"], "cap": INCIDENT_ALARM_CAP})).mappings().all()
     out["alarm_total"] = await session.scalar(text(f"""
         SELECT count(*) FROM alarm a
          WHERE (a.id = ANY(CAST(:ids AS uuid[])) OR a.incident_id = CAST(:inc AS uuid)
                 OR a.released_from_incident = CAST(:inc AS uuid))
            AND NOT {restatement_sql('a')}
+           -- One reading past two limits is one condition, as the panel
+           -- counts it - but never the cause itself.
+           AND (a.id = CAST(:root AS uuid) OR NOT {lower_band_sql('a')})
            AND a.alarm_type <> 'cascade_incident'
-    """), {"ids": [str(i) for i in ids], "inc": incident_id})
+    """), {"ids": [str(i) for i in ids], "inc": incident_id, "root": out["root_alarm_id"]})
     out["alarms"] = []
     # The machines that failed with the cause, for the life of the incident.
     # `peer_alarm_ids` is the last pass's, and by the time an incident has

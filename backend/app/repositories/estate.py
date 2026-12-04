@@ -29,6 +29,7 @@ from app.core.alert_taxonomy import (
     UNDER_CAUSE,
     board_key_sql,
     cause_key_sql,
+    lower_band_sql,
     restatement_sql,
     under_cause_sql,
 )
@@ -1473,6 +1474,7 @@ async def thermal_alarms(session: AsyncSession, *,
             WHERE a.state <> 'CLEARED'
               AND a.shelved_reason IS NULL
               AND NOT {restatement_sql('a')}
+              AND NOT {lower_band_sql('a', open_only=True)}
               AND a.category = ANY(:cats)
               AND dev.room_id IS NOT NULL
         )
@@ -2664,6 +2666,15 @@ _CONDITIONS = (
     f"AND response_class = '{ALARM}') AS alarms")
 
 
+def _worst_inside() -> str:
+    """How bad a row is: the worst thing in it, and that name only when there
+    is nothing else. A row read MAJOR for the name over warnings alone, which
+    its class called an alert."""
+    rank = _rank("severity")
+    return (f"COALESCE(min({rank}) FILTER (WHERE alarm_type <> 'cascade_incident'), "
+            f"min({rank})) AS worst_rank")
+
+
 def _board_tail(params: dict[str, Any], *, order: str,
                 severities: list[str] | None = None,
                 response_classes: list[str] | None = None,
@@ -2744,7 +2755,8 @@ def _board_tail(params: dict[str, Any], *, order: str,
             SELECT board.*,
                    (ARRAY['CRITICAL', 'MAJOR', 'MINOR', 'WARNING', 'INFO'])
                        [LEAST(worst_rank, 4) + 1] AS severity_word,
-                   COALESCE(ui_class, CASE WHEN alarms > 0 THEN '{ALARM}'
+                   COALESCE(ui_class, CASE WHEN alarms > 0 OR (n = 0 AND worst_rank <= 1)
+                                           THEN '{ALARM}'
                                            ELSE '{ALERT}' END) AS row_class
             FROM board
         ),
@@ -2862,6 +2874,7 @@ async def alarm_board(session: AsyncSession, *,
                      SELECT 1 FROM alarm rs WHERE rs.id = a.root_cause_alarm_id
                         AND rs.device_id = a.device_id
                         AND rs.alarm_type = a.alarm_type))
+              AND NOT {lower_band_sql('a', open_only=True)}
               AND a.category = ANY(:categories)
               AND dev.room_id IS NOT NULL
               {scope}
@@ -2876,7 +2889,7 @@ async def alarm_board(session: AsyncSession, *,
         grp AS (
             SELECT bkey AS key, {_CONDITIONS},
                    count(DISTINCT room_id) AS rooms, count(DISTINCT device_id) AS devices,
-                   min({_rank('severity')}) AS worst_rank, min(first_seen) AS first_seen,
+                   {_worst_inside()}, min(first_seen) AS first_seen,
                    -- Said by something other than its one alarm: a cause.
                    bool_or(bkey <> id) AS is_cause,
                    -- One broken link, said by both of its ends: two link-down
@@ -2935,6 +2948,7 @@ async def alarm_board(session: AsyncSession, *,
                    CASE WHEN e.on THEN (
                        SELECT count(*) FROM alarm x
                         WHERE x.incident_id = i.id AND x.state <> 'CLEARED'
+                          AND NOT {lower_band_sql('x', open_only=True)}
                           AND x.alarm_type <> 'cascade_incident')::int END AS open_n,
                    -- An incident's failed machines, the anchor first, as the
                    -- correlator listed them (evidence.machines).
@@ -3069,6 +3083,7 @@ async def alarm_history_board(session: AsyncSession, *,
                    ON i.id = COALESCE({incident("a", "ha")}, {incident("r", "hr")})
             WHERE a.shelved_reason IS NULL
               AND NOT {restatement_sql('a')}
+              AND NOT {lower_band_sql('a')}
               AND a.category = ANY(:categories)
               AND dev.room_id IS NOT NULL
               {scope}
@@ -3082,7 +3097,7 @@ async def alarm_history_board(session: AsyncSession, *,
         grp AS (
             SELECT bkey AS key, inc, {_CONDITIONS},
                    count(DISTINCT room_id) AS rooms, count(DISTINCT device_id) AS devices,
-                   min({_rank('severity')}) AS worst_rank, min(first_seen) AS first_at,
+                   {_worst_inside()}, min(first_seen) AS first_at,
                    bool_or(state <> 'CLEARED') AS any_open,
                    count(DISTINCT episode) AS times,
                    (array_agg(episode ORDER BY (state <> 'CLEARED') DESC, first_seen DESC))[1]
@@ -3198,6 +3213,7 @@ async def alarm_trend(session: AsyncSession, *,
     if bucket not in TREND_BUCKETS:
         raise ValueError(f"unknown bucket: {bucket}")
     where = ["a.shelved_reason IS NULL", "NOT " + restatement_sql("a"),
+             "NOT " + lower_band_sql("a"),
              "a.category = ANY(:categories)",
              "a.first_seen >= :since",
              # An incident's own alarm is its name, not a condition: the board

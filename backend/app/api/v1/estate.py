@@ -167,7 +167,7 @@ async def alarm_categories(
         } for d in DETECTIONS],
         # Alarm or alert - required response, the ISA-18.2 split. Served so
         # the legend can say what this console shows and what it leaves out:
-        # every count on the home page is `alarm`, and the informational half
+        # every count on the home page is `alarm`, and the half that can wait
         # is reachable through /alarms?response_class=alert.
         "response_classes": [{
             "key": c,

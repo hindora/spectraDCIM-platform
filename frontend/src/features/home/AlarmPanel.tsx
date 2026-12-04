@@ -174,8 +174,10 @@ function BoardTable({ board, loading, history, nothing, alarmsOnly, filtering, s
               <th>Site</th>
               <th>Where</th>
               <th>Device</th>
-              <th className="num">Alarms</th>
-              {!alarmsOnly && <th className="num">Alerts</th>}
+              {/* What a row holds, not how many jobs it is: a row is answered
+                  once, and "261 alarms" under a plain heading read as 261. */}
+              <th className="num" title="Alarms inside the row. The row itself is answered once.">Alarms inside</th>
+              {!alarmsOnly && <th className="num" title="Alerts inside the row: they need attention, not now.">Alerts inside</th>}
               {history
                 ? <><th className="mid">Started</th><th className="mid">Lasted</th><th>Status</th></>
                 : <th className="mid">Since</th>}
@@ -477,7 +479,7 @@ function toCsv(items: AlarmBoardItem[], alarmsOnly: boolean) {
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const head = [...(alarmsOnly ? [] : ['Class']), 'Severity', 'Cause or condition', 'Site',
-                'Room', 'Rooms', 'Device', 'Alarms', ...(alarmsOnly ? [] : ['Alerts']),
+                'Room', 'Rooms', 'Device', 'Alarms inside', ...(alarmsOnly ? [] : ['Alerts inside']),
                 'Times', 'First started', 'Started', 'Ended', 'Status'];
   return [head, ...items.map((i) => [
     ...(alarmsOnly ? [] : [i.class]), i.worst, boardName(i), i.site_code,
@@ -496,7 +498,7 @@ export interface PanelScope { kind: 'site' | 'room'; id: string; label: string }
 export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, expected, onClose }: {
   categories: AlarmCategory[]; title: string; scope?: PanelScope;
   /** Opened from ALARMS or an ALM cell: the panel is about what must be
-   *  answered, so the informational rows and the alert column are not in it. */
+   *  answered, so the rows that can wait and the alert column are not in it. */
   alarmsOnly?: boolean;
   /** Opened from the rail's NEW line: mark what began after this. */
   newAfter?: string;
@@ -738,7 +740,8 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, exp
                 <span className={`of-which${data.alarms > 0 && !history ? '' : ' filtered'}`}>
                   {`${data.alarms.toLocaleString()} alarm${data.alarms === 1 ? '' : 's'}`
                    + (alarmsOnly ? ''
-                     : `, ${data.alerts.toLocaleString()} alert${data.alerts === 1 ? '' : 's'}`)}
+                     : `, ${data.alerts.toLocaleString()} alert${data.alerts === 1 ? '' : 's'}`)
+                   + ' inside'}
                 </span>
               )}
             </h2>

@@ -57,7 +57,7 @@ async def list_alarms(
     response_class: list[str] | None = Query(None,
         description="Required response: " + ", ".join(RESPONSE_CLASSES)
                     + ". `alarm` demands action now and expects an "
-                      "acknowledgement; `alert` is informational and belongs to "
+                      "acknowledgement; `alert` needs attention, not now, and belongs to "
                       "whoever schedules the work."),
     device_type: list[str] | None = Query(None,
         description="Only conditions on devices of these kinds (device_type "

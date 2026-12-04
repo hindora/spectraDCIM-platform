@@ -496,6 +496,48 @@ def test_counters_panels_and_lists_leave_restatements_out():
     assert "restatement_sql" in inspect.getsource(arepo.list_alarms)
 
 
+def test_one_reading_past_two_limits_is_counted_once_everywhere():
+    """180 hot servers read as 180 alarms and 180 alerts: inlet critical and
+    inlet high, both tied to the chiller."""
+    import inspect
+
+    from app.analytics import correlator
+    from app.core.alert_taxonomy import lower_band_sql
+    sql = lower_band_sql("a")
+    # The same reading: one device, one metric, one direction, further along.
+    for same in ("hb.device_id = a.device_id", "hi.metric_key = lo.metric_key",
+                 "hi.threshold > lo.threshold", "hi.threshold < lo.threshold"):
+        assert same in sql
+    # A milder one that outlives the worse one is what is left, and counts.
+    assert "(a.state = 'CLEARED' OR hb.state <> 'CLEARED')" in sql
+    assert "first_seen" not in lower_band_sql("a", open_only=True)
+    assert "FROM alarm hb" in sites._ALARM_CTE
+    for fn in ("alarm_board", "alarm_history_board", "alarm_trend", "thermal_alarms"):
+        assert "lower_band_sql" in inspect.getsource(getattr(estate, fn)), fn
+    # The page lists it and totals it by one rule, and never loses the cause.
+    page = inspect.getsource(correlator.get_incident)
+    assert page.count("a.id = CAST(:root AS uuid) OR NOT {lower_band_sql('a')}") == 2
+
+
+def test_an_incident_is_an_alarm_only_when_it_holds_one():
+    """The platform's own alarm over warnings alone was an alarm, and its
+    incident's row an alert."""
+    import asyncio
+    import inspect
+
+    from app.analytics import correlator
+    from app.services import estate as svc
+    assert '"cooling"), response_class=response_class' in inspect.getsource(
+        correlator._raise_common)
+    src = inspect.getsource(correlator.refresh_incidents)
+    assert 'response_class=evidence["peak_class"]' in src
+    assert 'a["response_class"] == ALARM' in src
+    # Nor does its name set how bad a row with other things in it reads.
+    s = _BoardSession([])
+    asyncio.run(svc.alarm_board(s, categories=["cooling"]))
+    assert "FILTER (WHERE alarm_type <> 'cascade_incident'), min(" in s.sql
+
+
 def test_a_broken_link_is_one_flat_row_naming_both_ends():
     """One link, two link-down alarms: not a cause with a consequence."""
     import inspect

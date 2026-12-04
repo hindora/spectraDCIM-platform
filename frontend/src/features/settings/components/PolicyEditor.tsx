@@ -125,7 +125,7 @@ export function PolicyEditor({ integrationId, effective, onChange }: {
                 onAll={() => set('response_classes', [...CLASSES])} />
         <small className="hint">
           <b>alarm</b> demands action now and expects an acknowledgement.
-          <b> alert</b> is informational and belongs to whoever schedules the
+          <b> alert</b> needs attention, not now, and belongs to whoever schedules the
           work — ticketing it is how a service desk stops being read.
         </small>
       </div>

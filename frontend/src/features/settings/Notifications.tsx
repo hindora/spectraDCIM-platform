@@ -366,8 +366,8 @@ function RuleForm({ rule, onDone }: { rule: NotificationRule | null; onDone: () 
                   onToggle={(v) => toggleIn('response_classes', v, CLASSES)}
                   onAll={() => set('response_classes', [...CLASSES])} />
           <small className="hint">
-            <b>alarm</b> needs someone to act now. <b>alert</b> is for whoever plans the work;
-            emailing alerts to on-call is how mailboxes get ignored.
+            <b>alarm</b> needs someone to act now. <b>alert</b> needs attention, not now: it is for whoever plans the work, and
+            emailing it to on-call is how mailboxes get ignored.
           </small>
         </div>
         <div className="group" role="group" aria-labelledby="nr-dom">

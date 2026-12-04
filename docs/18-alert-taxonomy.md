@@ -97,9 +97,10 @@ Everything the old scheme smuggled into the category axis becomes a field:
 
 Added 2026-08-25, migration 0023. ISA-18.2 and EEMUA 191 separate the two by
 REQUIRED RESPONSE: an alarm is an abnormal condition demanding operator action,
-with an acknowledge lifecycle behind it; an alert is informational, is not
-expected to be acted on at the console, and belongs to whoever schedules
-maintenance. BACnet carries the same split at the wire in `notify_type`
+with an acknowledge lifecycle behind it; an alert needs attention, not now, and
+belongs to whoever schedules maintenance. ("Informational" was the word here
+until 2026-12-04. IEC 62682 says an alert "can require evaluation when time
+allows", so something is to be done about it.) BACnet carries the same split at the wire in `notify_type`
 (ALARM / EVENT), set per point at commissioning.
 
 It is an attribute for the same reason `detection` is: it answers how urgently
@@ -221,7 +222,7 @@ three asserted points mean this will not start at zero.
   `response_class = 'alarm'` - a condition requiring a response now - filtered
   in the roll-up CTE rather than per counter, so the eight categories partition
   the fault count and nothing on the screen can disagree with anything else on
-  it. Informational alerts are classified, stored and queryable, and they are
+  it. Alerts are classified, stored and queryable, and they are
   not here: on this estate they outnumber alarms roughly eighty to one, and a
   console listing four hundred things nobody will act on tonight is a console
   operators stop reading. The legend says so explicitly and links to them,

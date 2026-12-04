@@ -2010,7 +2010,7 @@ async def alarm_board(session: AsyncSession, *, categories: list[str],
             # The ROW's class and severity - the UI alarm's, derived from what
             # is open beneath it (ISA-18.2: the summary shows each alarm's
             # priority). An alarm if anything under it needs a response; an
-            # alert only when all of it is informational. `worst` is its
+            # alert only when all of it can wait. `worst` is its
             # severity: the worst open member, or the open root's.
             #
             # An incident's are its own (its peak, kept while it recovers and

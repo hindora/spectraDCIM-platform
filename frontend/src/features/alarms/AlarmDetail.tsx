@@ -295,8 +295,8 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
             <div className="ad-tags">
               <StatusChip status={alarm.severity} />
               <span className={`cls-pill ${alert ? 'alert' : 'alarm'}`}
-                    title={alert ? 'Informational: worth knowing, no response required'
-                      : 'Needs an operator response'}>
+                    title={alert ? 'Needs attention, not now'
+                      : 'Needs a response now'}>
                 {alert ? 'ALERT' : 'ALARM'}
               </span>
               {/* Two facts, never one word: has anybody answered it, and is
