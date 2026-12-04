@@ -26,7 +26,7 @@ The platform's alarm behaviour follows the standard; its alarm attributes do not
 
 | Clause | Requirement | Status | Evidence on the platform |
 | --- | --- | --- | --- |
-| 3.1 definition | An alarm requires an operator response; a condition that does not is not an alarm | Compliant | Every condition carries a response class: `alarm` (needs a response, expects acknowledgement) or `alert` (informational). WARNING and INFO conditions are alerts |
+| 3.1 definition | An alarm requires an operator response; a condition that does not is not an alarm | Compliant | Every condition carries a response class: `alarm` (needs a response, expects acknowledgement) or `alert` (informational). The class is decided per condition by whether somebody must act within about an hour (docs/42), else by severity |
 | 10.3 shelving | Operator-initiated, time-limited suppression, visible and recorded | Compliant | Maintenance windows shelve a device's alarms for the window's span; shelved alarms stay in the record with the window named |
 | 10.4 designed suppression | Automatic suppression by plant state, reversible when the state ends, never silent | Compliant | The cooling chain fold: heat alarms downstream of a stopped CRAH, CDU or chiller plant fold under that cause, one line per room and kind stays visible, all are released 10 min after the cause clears; each fold and release is a line in the alarm's record |
 | 10.4 / EEMUA flood | More than 10 alarms in 10 min is a flood; expected consequences fold under one common alarm with the post-trip action | Compliant | A site losing its chiller plant raised 727 alarms and showed 9 console lines plus one `cascade_incident` common alarm at the worst member's severity. Target: at most 10 lines in the first 10 min |

@@ -37,6 +37,10 @@ def _rule(alarm_type, severity, **kw):
     return row
 
 
+async def _no_classes(_session):
+    return []
+
+
 @pytest.fixture
 def rules(monkeypatch):
     """Stand in for `alarm_rule`, so the catalogue is tested and not the seed."""
@@ -46,6 +50,7 @@ def rules(monkeypatch):
         return seeded
 
     monkeypatch.setattr(taxonomy.repo, "list_rules", _list_rules)
+    monkeypatch.setattr(taxonomy.repo, "list_classes", _no_classes)
     return seeded
 
 

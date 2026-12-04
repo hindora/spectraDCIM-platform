@@ -139,8 +139,8 @@ jobs:
       # alarm row, the real outbox, the real dispatcher, a Jira answering on a
       # socket, a real signature, the real inbox applier. It runs HERE rather
       # than in the Backend job because it is the only job with a database.
-      - name: jira integration loop
-        run: pytest -q tests/test_jira_end_to_end.py
+      - name: jira integration loop, and what class an alarm is raised with
+        run: pytest -q tests/test_jira_end_to_end.py tests/test_alarm_class.py
         working-directory: backend
         env:
           DCIM_TEST_DATABASE_URL: postgresql+asyncpg://dcim:dcim@localhost:5432/dcim

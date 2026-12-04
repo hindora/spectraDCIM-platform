@@ -111,16 +111,23 @@ async def desired(session: AsyncSession) -> list[dict[str, Any]]:
 
 
 async def _raise(session: AsyncSession, a: dict[str, Any], at: datetime) -> dict[str, Any]:
-    row = (await session.execute(text("""
+    row = (await session.execute(text(f"""
         INSERT INTO alarm (device_id, alarm_type, instance, severity, state, message,
                            source, first_seen, last_seen, category, detection,
                            response_class)
-        VALUES (CAST(:device AS uuid), :type, :instance, CAST(:severity AS severity_t),
-                'ACTIVE', :message, :source, :at, :at, :category, :detection, :klass)
+        SELECT CAST(:device AS uuid), :type, :instance,
+               CAST({alert_taxonomy.severity_within_sql(
+                   "CAST(:severity AS text)", "decided.class")} AS severity_t),
+               'ACTIVE', :message, :source, CAST(:at AS timestamptz),
+               CAST(:at AS timestamptz), :category, :detection,
+               COALESCE(decided.class, :klass)
+          FROM (SELECT {alert_taxonomy.class_lookup_sql(
+              "CAST(:type AS text)", "CAST(:instance AS text)")} AS class) decided
         ON CONFLICT (device_id, alarm_type, instance) WHERE state <> 'CLEARED'
         DO UPDATE SET
             prev_severity    = alarm.severity,
             severity         = EXCLUDED.severity,
+            response_class   = EXCLUDED.response_class,
             message          = EXCLUDED.message,
             last_seen        = GREATEST(alarm.last_seen, EXCLUDED.last_seen),
             occurrence_count = alarm.occurrence_count + 1

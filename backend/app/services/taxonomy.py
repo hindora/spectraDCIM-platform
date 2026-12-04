@@ -16,8 +16,9 @@ whole list, from the same places the raising code reads:
 
 Severity is stated only where it is genuinely fixed. A trap arrives with the
 severity the device chose and a platform alarm escalates with how bad it is, so
-those say "varies" rather than inventing a number - and because the alarm/alert
-split follows severity, their class varies with it too.
+those say "varies" rather than inventing a number. Alarm or alert is what was
+decided for the condition (`alarm_class`); where nobody has, it follows the
+severity and varies with it.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.alarms.platform import PLATFORM_ALARM_TYPES
@@ -53,7 +55,8 @@ ORIGINS: dict[str, dict[str, str]] = {
     REPORTED: {
         "label": "Reported by the device",
         "text": "An SNMP trap or a Redfish event. It arrives with the severity "
-                "the device chose, so its class follows that.",
+                "the device chose, and its class follows that unless somebody "
+                "has decided it.",
     },
     PLATFORM: {
         "label": "About the monitoring",
@@ -119,29 +122,81 @@ def _humanise(key: str) -> str:
     return " ".join(one(w, i == 0) for i, w in enumerate(parts))
 
 
+#: Raised by the platform as the head of an incident, with its members' class.
+_NOT_DECIDED = frozenset({"cascade_incident", "equipment_alarm", "unknown_trap"})
+
+
+async def classes(session: AsyncSession) -> list[dict[str, Any]]:
+    """Every condition whose class can be decided, and what it is now.
+
+    `response_class` is the decision, `effective` what will be raised: the
+    decision, or the wider one it falls back on, or the class of the severity
+    its rules give it - None where that depends on who reports it.
+    """
+    rules = await repo.list_rules(session)
+    decided = {(c["alarm_type"], c["instance"], c["device_type"]): c
+               for c in await repo.list_classes(session)}
+    severities: dict[str, set[str]] = {}
+    points: dict[str, str] = {}
+    for r in rules:
+        if r["alarm_type"] == "equipment_alarm":
+            points |= dict.fromkeys(r.get("instances") or (), r["severity"])
+        else:
+            severities.setdefault(r["alarm_type"], set()).add(r["severity"])
+    names = ((set(severities) | (set(tax.BY_ALARM_TYPE) - set(tax.RESERVED))
+              | set(PLATFORM_ALARM_TYPES) | await repo.raised_types(session)
+              | {t for t, _, _ in decided}) - _NOT_DECIDED)
+    kinds = sorted({r[0] for r in (await session.execute(text(
+        "SELECT code FROM device_type"))).all()} | {tax.INSTRUMENT})
+    keys = ({(t, "", "") for t in names} | {("equipment_alarm", p, "") for p in points}
+            # How much it matters that a device has gone quiet depends on the device.
+            | {("endpoint_unreachable", "", k) for k in kinds} | set(decided))
+
+    out = []
+    for t, point, kind in sorted(keys):
+        own, whole = decided.get((t, point, kind)), decided.get((t, "", ""))
+        severity = {points[point]} if point in points else severities.get(t, set())
+        by_severity = {tax.response_class_for(s) for s in severity}
+        out.append({
+            "alarm_type": t, "instance": point, "device_type": kind,
+            "label": _humanise(point or t), "category": tax.BY_ALARM_TYPE.get(t),
+            "severities": sorted(severity, key=list(tax.CLASS_BY_SEVERITY).index),
+            "response_class": own["response_class"] if own else None,
+            "effective": (own["response_class"] if own else whole["response_class"] if whole
+                          else by_severity.pop() if len(by_severity) == 1 else None),
+            "edited_by": own["edited_by"] if own else None,
+            "edited_at": own["edited_at"] if own else None,
+        })
+    return out
+
+
 async def catalogue(session: AsyncSession) -> dict[str, Any]:
     """Every condition this platform can raise, with its class where it is fixed."""
     rules = await repo.list_rules(session)
+    decided = {(c["alarm_type"], c["instance"]): c["response_class"]
+               for c in await repo.list_classes(session) if not c["device_type"]}
 
     conditions: list[dict[str, Any]] = []
     covered: set[str] = set()
 
     for r in rules:
         severity = (r["severity"] or "").upper()
-        cls = tax.response_class_for(severity, rule_class=r.get("response_class"))
+        cls = (decided.get((r["alarm_type"], ""))
+               or tax.response_class_for(severity, rule_class=r.get("response_class")))
         instances = list(r.get("instances") or ())
 
         if instances:
             # One rule, many points: severity is assigned per point, so the
             # points are what an operator recognises - not the rule's name.
             for point in sorted(instances):
+                mine = decided.get((r["alarm_type"], point), cls)
                 conditions.append({
                     "key": point,
                     "label": _humanise(point),
                     "category": None,   # depends on the equipment reporting it
                     "origin": EQUIPMENT,
-                    "severity": severity,
-                    "response_class": cls,
+                    "severity": tax.severity_within(severity, mine),
+                    "response_class": mine,
                     "enabled": bool(r["enabled"]),
                     "detail": "asserted by the equipment",
                 })
@@ -181,7 +236,7 @@ async def catalogue(session: AsyncSession) -> dict[str, Any]:
             # and then it is CRITICAL. Naming one severity here would be wrong
             # half the time.
             "severity": None,
-            "response_class": None,
+            "response_class": decided.get((alarm_type, "")),
             "enabled": True,
             "detail": "severity rises with how bad it is",
         })
@@ -197,7 +252,7 @@ async def catalogue(session: AsyncSession) -> dict[str, Any]:
             "category": category,
             "origin": PLANNED if reserved else REPORTED,
             "severity": None,
-            "response_class": None,
+            "response_class": decided.get((alarm_type, "")),
             "enabled": not reserved,
             "detail": ("no detector raises this yet" if reserved
                        else "as the device reports it"),

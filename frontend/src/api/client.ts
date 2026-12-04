@@ -1461,6 +1461,25 @@ export interface AlarmRule {
   edited_at?: string | null;
   /** How many devices carry their own exception to this rule. */
   overrides: number;
+  /** Alarm or alert, where that has been decided; severity decides otherwise. */
+  decided_class: ResponseClass | null;
+}
+
+/** Whether a condition is an alarm or an alert, on one point or kind of device
+ *  when those are named. */
+export interface AlarmClass {
+  alarm_type: string;
+  instance: string;
+  device_type: string;
+  label: string;
+  category: string | null;
+  severities: string[];
+  /** The decision, or null where there is none. */
+  response_class: ResponseClass | null;
+  /** What will be raised; null when that depends on who reports it. */
+  effective: ResponseClass | null;
+  edited_by: string | null;
+  edited_at: string | null;
 }
 
 export interface AlarmRulePatch {
@@ -5786,6 +5805,9 @@ export const api = {
     request<{ ok: boolean; changed: string[]; rule?: AlarmRule }>(`/alarm-rules/${id}`, {
       method: 'PATCH', body: JSON.stringify(patch),
     }),
+  alarmClasses: () => request<{ items: AlarmClass[] }>('/alarm-classes'),
+  setAlarmClass: (body: Pick<AlarmClass, 'alarm_type' | 'instance' | 'device_type' | 'response_class'>) =>
+    request<{ ok: boolean }>('/alarm-classes', { method: 'PUT', body: JSON.stringify(body) }),
   createAlarmRule: (body: AlarmRuleNew) =>
     request<{ ok: boolean; rule_id: string }>('/alarm-rules', {
       method: 'POST', body: JSON.stringify(body),

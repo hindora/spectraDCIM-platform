@@ -111,7 +111,16 @@ team would read two counters to see their own equipment.
 The default comes from severity, which in this system already encodes
 consequence - phase 2 sorted the 36 equipment points that way deliberately - so
 the two axes agree by construction. CRITICAL and MAJOR are alarms; MINOR,
-WARNING and INFO are alerts; a rule may override via `alarm_rule.response_class`.
+WARNING and INFO are alerts, unless the class was decided for the condition.
+
+**Decided per condition since 2026-12-04** (`alarm_class`, migration 0147; the
+reviewed list is docs/42). A decision covers every way a condition is reported:
+a warm rack used to be an alert when polled and an alarm when the sensor sent the
+trap. It can name an equipment point, or a kind of device, and the most specific
+one wins. It is looked up in the insert, so no detector can miss it. Severity
+follows it: an alert is at most MINOR, an alarm at least MAJOR. An administrator
+changes it in Settings > Alarm rules > Alarm or alert; alarms that are over keep
+the class they had.
 An unknown severity resolves to `alarm`, because the failure mode of guessing
 "alert" is a condition that never reaches the console.
 

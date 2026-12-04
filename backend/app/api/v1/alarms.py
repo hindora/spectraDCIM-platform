@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
@@ -24,6 +24,7 @@ from app.db.session import get_session
 from app.ingest.fanout import Fanout
 from app.repositories import alarms as repo
 from app.repositories.estate import STANDINGS
+from app.services import taxonomy
 
 router = APIRouter(tags=["alarms"])
 
@@ -465,6 +466,8 @@ async def edit_rule(
         raw = body.model_dump(exclude_unset=True)
         changes = rule_edit.validate_fields(rule, raw, rule_edit.RULE_FIELDS)
         changes = rule_edit.resolve_band(rule, changes)
+        rule_edit.check_severity(changes.get("severity"),
+                                 await repo.decided_class(session, rule["alarm_type"]))
     except rule_edit.RuleEditError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
     changes = {k: v for k, v in changes.items() if rule.get(k) != v}
@@ -550,6 +553,53 @@ async def delete_rule(
     return {"ok": True, "rule_id": rule_id}
 
 
+# ------------------------------------------------------ alarm or alert
+
+
+@router.get("/alarm-classes", summary="Every condition, and whether it is an alarm or an alert")
+async def alarm_classes(
+    session: AsyncSession = Depends(get_session),
+    _: Principal = Depends(current_principal),
+) -> dict[str, Any]:
+    """`response_class` is what somebody decided, or null where severity decides."""
+    return {"items": await taxonomy.classes(session)}
+
+
+class ClassBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    alarm_type: str
+    instance: str = ""
+    device_type: str = ""
+    #: null lets severity decide again
+    response_class: Literal["alarm", "alert"] | None
+
+
+@router.put("/alarm-classes", summary="Decide whether a condition is an alarm or an alert")
+async def put_alarm_class(
+    body: ClassBody, request: Request,
+    session: AsyncSession = Depends(get_session),
+    principal: Principal = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    """For alarms raised from now on; one that is over keeps its class. Its
+    severity follows: an alert is at most Minor, an alarm at least Major."""
+    key = body.model_dump(include={"alarm_type", "instance", "device_type"})
+    if not any(all(c[k] == v for k, v in key.items()) for c in await taxonomy.classes(session)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no such condition")
+    before = await repo.decided_class(session, **key)
+    if before != body.response_class:
+        await repo.set_class(session, **key, response_class=body.response_class,
+                             actor=principal.username)
+        ip, agent = audit.client_of(request)
+        await audit.record(session, actor=audit.actor_of(principal), action="alarm_class.edit",
+                           target_type="alarm_class",
+                           target_id=" ".join(v for v in key.values() if v),
+                           ip=ip, user_agent=agent, before={"response_class": before},
+                           after={"response_class": body.response_class})
+        await session.commit()
+        await _bump()
+    return {"ok": True, **key, "response_class": body.response_class}
+
+
 # ------------------------------------------------- per-device overrides
 
 @router.get("/devices/{device_id}/alarm-rules",
@@ -596,6 +646,8 @@ async def put_override(
             rule, body.model_dump(exclude_unset=True), rule_edit.OVERRIDE_FIELDS)
         if fields.get("enabled") is False and not fields.get("reason"):
             raise rule_edit.RuleEditError("say why the rule is muted on this device")
+        rule_edit.check_severity(fields.get("severity"),
+                                 await repo.decided_class(session, rule["alarm_type"]))
         before = await repo.get_override(session, rule_id, device_id)
         # An override moves the raise point and its clear point together or not
         # at all, judged against the rule it overrides.

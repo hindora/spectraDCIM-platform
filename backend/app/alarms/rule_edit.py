@@ -18,6 +18,7 @@ from dataclasses import replace
 from typing import Any
 
 from app.alarms.engine import Rule
+from app.core.alert_taxonomy import ALERT, severity_within
 from app.core.metrics_gen import METRICS
 
 #: Severities a rule may carry. CLEAR is a state, not a severity of a fault.
@@ -155,6 +156,16 @@ def validate_fields(rule: dict[str, Any], changes: dict[str, Any],
         elif k == "reason":
             out[k] = (str(v).strip()[:300] or None) if v else None
     return out
+
+
+def check_severity(severity: str | None, decided: str | None) -> None:
+    """Refuse a severity that the condition's decided class would overrule."""
+    if severity is None or severity_within(severity, decided) == severity:
+        return
+    raise RuleEditError(
+        "this condition is an alert, so it is at most minor: make it an alarm first"
+        if decided == ALERT else
+        "this condition is an alarm, so it is at least major: make it an alert first")
 
 
 def resolve_band(rule: dict[str, Any], out: dict[str, Any],

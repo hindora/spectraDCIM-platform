@@ -2,12 +2,14 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ApiError, api, atLeast,
-  type AlarmRule, type AlarmRuleNew, type AlarmRulePatch,
+  type AlarmRule, type AlarmRuleNew, type AlarmRulePatch, type ResponseClass,
 } from '../../api/client';
 import { usePaged } from '../../components/Pagination';
 import { humanise, metricLabel, relativeTime } from '../../lib/format';
 import { METRICS, type MetricKey } from '../../lib/metrics.gen';
 import { Notice } from '../../components/Notice';
+import { Seg } from '../../components/estate';
+import { AlarmClasses, bySeverity } from './AlarmClasses';
 
 /** The estate's alarm policy: every rule, what it watches, when it raises and
  *  when it lets go.
@@ -37,7 +39,26 @@ function condition(r: AlarmRule): string {
 
 type Scope = 'all' | 'threshold' | 'state' | 'mine' | 'overridden';
 
+/** What a decided class allows: an alert is at most minor, an alarm at least major. */
+const isAlarm = (s: string) => s === 'MAJOR' || s === 'CRITICAL';
+const allowed = (s: string, cls: ResponseClass | null) =>
+  cls == null || isAlarm(s) === (cls === 'alarm');
+
 export function AlarmRules() {
+  const [view, setView] = useState<'rules' | 'classes'>('rules');
+  return (
+    <>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        <h2>Alarm rules</h2>
+        <Seg value={view} onChange={setView} label="What to show"
+             options={[{ key: 'rules', label: 'Rules' }, { key: 'classes', label: 'Alarm or alert' }]} />
+      </div>
+      {view === 'rules' ? <Rules /> : <AlarmClasses />}
+    </>
+  );
+}
+
+function Rules() {
   const qc = useQueryClient();
   const admin = atLeast('admin');
   const q = useQuery({ queryKey: ['alarm-rules'], queryFn: api.alarmRules, staleTime: 30_000 });
@@ -70,7 +91,6 @@ export function AlarmRules() {
 
   return (
     <>
-      <h2>Alarm rules</h2>
       <p className="subtitle">
         When each alarm raises and when it lets go. A change here applies to every device the
         rule covers{admin ? '' : '; an admin makes it'}. One device that needs its own value
@@ -102,7 +122,7 @@ export function AlarmRules() {
           <thead>
             <tr>
               <th>Rule</th><th>Raises when</th><th>Clears at</th><th>Held for</th>
-              <th>Severity</th><th>Applies to</th><th>Overrides</th><th>On</th>
+              <th>Severity</th><th>Alarm or alert</th><th>Applies to</th><th>Overrides</th><th>On</th>
               {admin && <th />}
             </tr>
           </thead>
@@ -126,6 +146,10 @@ export function AlarmRules() {
                   {r.dwell_seconds ? ` · ${r.dwell_seconds}s` : ''}
                 </td>
                 <td><span className={`chip ${sevClass(r.severity)}`}>{r.severity.toLowerCase()}</span></td>
+                <td className="muted">
+                  {r.alarm_type === 'equipment_alarm' ? 'per point'
+                    : r.decided_class ?? (isAlarm(r.severity) ? 'alarm' : 'alert')}
+                </td>
                 <td className="muted">{r.device_types.length ? r.device_types.map(humanise).join(', ') : 'every type'}</td>
                 <td className="muted">{r.overrides || '–'}</td>
                 <td>
@@ -137,7 +161,7 @@ export function AlarmRules() {
               </tr>
             ))}
             {!q.isLoading && rows.length === 0 && (
-              <tr><td colSpan={admin ? 9 : 8} className="muted">No rule matches that.</td></tr>
+              <tr><td colSpan={admin ? 10 : 9} className="muted">No rule matches that.</td></tr>
             )}
           </tbody>
         </table>
@@ -179,6 +203,11 @@ function RuleSheet({ rule, onClose }: { rule: AlarmRule; onClose: () => void }) 
     message_tpl: rule.message_tpl,
   });
   const set = (k: keyof typeof f, v: string) => setF((x) => ({ ...x, [k]: v }));
+  const [cls, setCls] = useState<ResponseClass | null>(rule.decided_class);
+  const decide = (to: ResponseClass | null) => {
+    setCls(to);
+    if (!allowed(f.severity, to)) set('severity', to === 'alert' ? 'MINOR' : 'MAJOR');
+  };
 
   const patch = useMemo(() => {
     const p: AlarmRulePatch = {};
@@ -195,13 +224,24 @@ function RuleSheet({ rule, onClose }: { rule: AlarmRule; onClose: () => void }) 
     if (f.message_tpl.trim() !== rule.message_tpl) p.message_tpl = f.message_tpl.trim();
     return p;
   }, [f, rule, numeric]);
-  const changed = Object.keys(patch).length;
+  const changed = Object.keys(patch).length + (cls !== rule.decided_class ? 1 : 0);
   const band = numeric ? bandProblem(rule.operator, num(f.threshold), num(f.clear_threshold)) : null;
   const dwellBad = !(Number(f.dwell_samples) >= 1) || !(Number(f.clear_dwell_samples) >= 1);
 
   const save = useMutation({
-    mutationFn: () => api.editAlarmRule(rule.id, patch),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['alarm-rules'] }); onClose(); },
+    mutationFn: async () => {
+      // The class first: the severity is checked against it.
+      if (cls !== rule.decided_class) {
+        await api.setAlarmClass({
+          alarm_type: rule.alarm_type, instance: '', device_type: '', response_class: cls });
+      }
+      if (Object.keys(patch).length) await api.editAlarmRule(rule.id, patch);
+    },
+    onSuccess: onClose,
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['alarm-rules'] });
+      qc.invalidateQueries({ queryKey: ['alarm-classes'] });
+    },
   });
   const del = useMutation({
     mutationFn: () => api.deleteAlarmRule(rule.id),
@@ -265,10 +305,29 @@ function RuleSheet({ rule, onClose }: { rule: AlarmRule; onClose: () => void }) 
               <input className="mono" inputMode="numeric" value={f.clear_dwell_samples}
                      onChange={(e) => set('clear_dwell_samples', e.target.value)} />
             </label>
+            {rule.alarm_type === 'equipment_alarm' ? (
+              <p className="muted">Each equipment point is an alarm or an alert of its own: see
+                the Alarm or alert list.</p>
+            ) : (
+              <label>
+                <span>Alarm or alert</span>
+                <select value={cls ?? ''} onChange={(e) => decide((e.target.value || null) as ResponseClass | null)}>
+                  <option value="alarm">alarm: needs a response now</option>
+                  <option value="alert">alert: needs attention, not now</option>
+                  <option value="">{bySeverity(isAlarm(f.severity) ? 'alarm' : 'alert')}</option>
+                </select>
+                <em className="hint">
+                  For every rule and every device report of this condition
+                  {rule.alarm_type === 'endpoint_unreachable'
+                    ? '. Some kinds of device have their own choice, in the Alarm or alert list.' : '.'}
+                </em>
+              </label>
+            )}
             <label>
               <span>Severity</span>
               <select value={f.severity} onChange={(e) => set('severity', e.target.value)}>
-                {SEVERITIES.map((s) => <option key={s} value={s}>{s.toLowerCase()}</option>)}
+                {SEVERITIES.filter((s) => allowed(s, cls))
+                  .map((s) => <option key={s} value={s}>{s.toLowerCase()}</option>)}
               </select>
             </label>
             <label>

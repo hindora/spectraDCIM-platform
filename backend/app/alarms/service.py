@@ -61,6 +61,10 @@ BAND_REPAIR_LOCK_KEY = 0x626E6472
 #: quantity it is named for already.
 _LOAD_CONDITIONS = frozenset({"pdu_load_high", "pdu_load_critical"})
 
+#: A server's controller says "powered on" as news of its own rather than as the
+#: end of "powered off", so nothing ended the alarm for that.
+_RECOVERS = {"server_power_on": "server_power_off"}
+
 DWELL_HASH = "dcim:dwell"
 DWELL_TTL_S = 24 * 3600
 RULE_REFRESH_S = 60.0
@@ -296,6 +300,9 @@ class AlarmService:
         instance = alert_taxonomy.alarm_instance(
             ev.get("metric"), ev.get("instance") or "")
         observed = ev["observed_at"]
+
+        if ev["event_type"] in _RECOVERS:
+            ev = {**ev, "is_clear": True, "clears": [_RECOVERS[ev["event_type"]]]}
 
         if ev.get("is_clear"):
             # Canonical on BOTH sides. A recovery trap that names the trap's own

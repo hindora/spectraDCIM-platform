@@ -51,14 +51,17 @@ async def list_rules(session: AsyncSession) -> list[dict[str, Any]]:
                response_class, metric_kind, raise_on, instances,
                custom, edited_by, edited_at,
                (SELECT count(*) FROM alarm_rule_override o
-                 WHERE o.rule_id = alarm_rule.id) AS overrides
+                 WHERE o.rule_id = alarm_rule.id) AS overrides,
+               (SELECT k.response_class FROM alarm_class k
+                 WHERE k.alarm_type = alarm_rule.alarm_type
+                   AND k.instance = '' AND k.device_type = '') AS decided_class
         FROM alarm_rule ORDER BY alarm_type, name
     """))).mappings().all()
     return [dict(r) for r in rows]
 
 
 _RULE_COLS = """
-    id::text, name, alarm_type, metric_key, operator,
+    id::text, name, alarm_type, instances, metric_key, operator,
     threshold::float8 AS threshold, clear_threshold::float8 AS clear_threshold,
     dwell_samples, dwell_seconds, clear_dwell_samples,
     severity::text AS severity, device_types, message_tpl, stale_after_s,
@@ -202,6 +205,53 @@ async def get_override(session: AsyncSession, rule_id: str,
     return dict(row) if row else None
 
 
+async def list_classes(session: AsyncSession) -> list[dict[str, Any]]:
+    """Every decision: this condition, on this point or kind of device."""
+    return [dict(r) for r in (await session.execute(text(
+        "SELECT alarm_type, instance, device_type, response_class, edited_by, edited_at "
+        "FROM alarm_class ORDER BY alarm_type, instance, device_type"))).mappings()]
+
+
+async def raised_types(session: AsyncSession) -> set[str]:
+    return set((await session.execute(text("SELECT DISTINCT alarm_type FROM alarm"))).scalars())
+
+
+async def decided_class(session: AsyncSession, alarm_type: str, instance: str = "",
+                        device_type: str = "") -> str | None:
+    """The class stored for exactly this condition, point and kind of device."""
+    return await session.scalar(text(
+        "SELECT response_class FROM alarm_class WHERE alarm_type = :t AND instance = :i "
+        "AND device_type = :d"), {"t": alarm_type, "i": instance, "d": device_type})
+
+
+async def set_class(session: AsyncSession, *, alarm_type: str, instance: str,
+                    device_type: str, response_class: str | None, actor: str) -> None:
+    """Decide a class, or (None) let severity decide again. The rules that raise
+    the condition are moved to a severity the class allows, so that the rules
+    page says what will be raised."""
+    key = {"t": alarm_type, "i": instance, "d": device_type}
+    if response_class is None:
+        await session.execute(text(
+            "DELETE FROM alarm_class WHERE alarm_type = :t AND instance = :i "
+            "AND device_type = :d"), key)
+        return
+    await session.execute(text("""
+        INSERT INTO alarm_class (alarm_type, instance, device_type, response_class, edited_by)
+        VALUES (:t, :i, :d, :c, :actor)
+        ON CONFLICT (alarm_type, instance, device_type) DO UPDATE SET
+            response_class = EXCLUDED.response_class, edited_by = EXCLUDED.edited_by,
+            edited_at = now()"""), {**key, "c": response_class, "actor": actor})
+    if instance or device_type:
+        return
+    within = alert_taxonomy.severity_within_sql("severity::text", "CAST(:c AS text)")
+    for table, where in (("alarm_rule", "alarm_type = :t"),
+                         ("alarm_rule_override", "severity IS NOT NULL AND rule_id IN "
+                          "(SELECT id FROM alarm_rule WHERE alarm_type = :t)")):
+        await session.execute(text(
+            f"UPDATE {table} SET severity = CAST({within} AS severity_t) WHERE {where}"),
+            {"c": response_class, "t": alarm_type})
+
+
 async def set_rule_enabled(session: AsyncSession, rule_id: str,
                            enabled: bool) -> bool:
     res = await session.execute(text("""
@@ -262,7 +312,9 @@ async def raise_alarm(session: AsyncSession, *, device_id: str, alarm_type: str,
                            category, detection, response_class, shelved_by_window,
                            shelved_reason, attributes)
         SELECT CAST(:device_id AS uuid), CAST(:endpoint_id AS uuid), :alarm_type,
-               :instance, CAST(:rule_id AS uuid), CAST(:severity AS severity_t),
+               :instance, CAST(:rule_id AS uuid),
+               CAST({alert_taxonomy.severity_within_sql(
+                   "CAST(:severity AS text)", "decided.class")} AS severity_t),
                'ACTIVE', :message, :metric_key, :value, :threshold, :source,
                :observed_at, :observed_at,
                COALESCE(:category, {alert_taxonomy.sql_case(
@@ -270,12 +322,11 @@ async def raise_alarm(session: AsyncSession, *, device_id: str, alarm_type: str,
                    role_col="dt.category",
                    metric_col=":metric_key")}),
                :detection,
-               -- Alarm or alert: does this need a response now. Defaulted from
-               -- severity, which already encodes consequence here, unless the
-               -- rule that raised it says otherwise.
-               {alert_taxonomy.response_sql_case(
+               -- Alarm or alert: does this need a response now. What was decided
+               -- for the condition, else what the rule says, else by severity.
+               COALESCE(decided.class, {alert_taxonomy.response_sql_case(
                    severity_col="CAST(:severity AS text)",
-                   rule_col=":response_class")},
+                   rule_col=":response_class")}),
                -- Shelved at RAISE time, in the insert itself, rather than by
                -- each detector remembering to ask. There are six of them - poll
                -- rules, traps, equipment alarm points, staleness, correlation,
@@ -324,6 +375,9 @@ async def raise_alarm(session: AsyncSession, *, device_id: str, alarm_type: str,
           FROM (SELECT 1) AS one
           LEFT JOIN device d       ON d.id = CAST(:device_id AS uuid)
           LEFT JOIN device_type dt ON dt.code = d.device_type
+          CROSS JOIN LATERAL (SELECT {alert_taxonomy.class_lookup_sql(
+              "CAST(:alarm_type AS text)", "CAST(:instance AS text)",
+              alert_taxonomy.class_device_type_sql("d"))} AS class) decided
         ON CONFLICT (device_id, alarm_type, instance) WHERE state <> 'CLEARED'
         DO UPDATE SET
             prev_severity    = alarm.severity,
@@ -1142,15 +1196,20 @@ async def raise_platform_alarm(session: AsyncSession, *, alarm_type: str,
     0013. Without that index this would insert a new row on every evaluation
     cycle, because Postgres considers two NULL device_ids distinct by default.
     """
-    row = (await session.execute(text("""
+    row = (await session.execute(text(f"""
         INSERT INTO alarm (device_id, alarm_type, instance, severity, state,
                            message, trigger_value, threshold, source,
                            first_seen, last_seen, category, detection,
                            response_class)
-        VALUES (NULL, :alarm_type, :instance, CAST(:severity AS severity_t),
-                'ACTIVE', :message, :value, :threshold, :source,
-                :observed_at, :observed_at, :category, :detection,
-                :response_class)
+        SELECT NULL, :alarm_type, :instance,
+               CAST({alert_taxonomy.severity_within_sql(
+                   "CAST(:severity AS text)", "decided.class")} AS severity_t),
+               'ACTIVE', :message, CAST(:value AS numeric), CAST(:threshold AS numeric),
+               :source, CAST(:observed_at AS timestamptz),
+               CAST(:observed_at AS timestamptz), :category, :detection,
+               COALESCE(decided.class, :response_class)
+          FROM (SELECT {alert_taxonomy.class_lookup_sql(
+              "CAST(:alarm_type AS text)", "CAST(:instance AS text)")} AS class) decided
         ON CONFLICT (device_id, alarm_type, instance) WHERE state <> 'CLEARED'
         DO UPDATE SET
             prev_severity    = alarm.severity,

@@ -382,14 +382,14 @@ RESPONSE_DESCRIPTIONS: dict[str, dict[str, str]] = {
     },
 }
 
-#: The default, by severity. Severity already encodes consequence in this
+#: What a condition follows when nobody has decided its class (`alarm_class`,
+#: see `class_lookup_sql`). Severity already encodes consequence in this
 #: system - phase 2 sorted the 36 equipment points by it deliberately, with
 #: integrity faults that threaten load now as MAJOR and wear as WARNING - so
 #: the two axes agree by construction rather than by coincidence.
 #:
 #: MINOR sits on the alert side: it exists for conditions worth recording that
-#: nobody is expected to act on within the shift. A rule that disagrees says so
-#: itself; see `alarm_rule.response_class`.
+#: nobody is expected to act on within the shift.
 CLASS_BY_SEVERITY: dict[str, str] = {
     "CRITICAL": ALARM,
     "MAJOR": ALARM,
@@ -427,6 +427,49 @@ def response_sql_case(severity_col: str = "a.severity::text",
     lines.append("END")
     case = "\n".join(lines)
     return f"COALESCE({rule_col}, {case})" if rule_col else case
+
+
+#: An alert at its worst, an alarm at its mildest: severity follows a decided
+#: class, so that nothing reads "Major alert" and a rule that sends Major and
+#: above sends every alarm.
+SEVEREST_ALERT, MILDEST_ALARM = "MINOR", "MAJOR"
+
+
+def severity_within(severity: str, response_class: str | None) -> str:
+    """The severity, held to what its decided class allows."""
+    if response_class not in RESPONSE_CLASSES or response_class_for(severity) == response_class:
+        return severity
+    return SEVEREST_ALERT if response_class == ALERT else MILDEST_ALARM
+
+
+def severity_within_sql(severity: str, response_class: str) -> str:
+    """`severity_within`, over a severity given as text."""
+    milder = ", ".join(f"'{s}'" for s, c in CLASS_BY_SEVERITY.items() if c == ALERT)
+    return (f"CASE WHEN {response_class} = '{ALERT}' AND {severity} NOT IN ({milder}) "
+            f"THEN '{SEVEREST_ALERT}' "
+            f"WHEN {response_class} = '{ALARM}' AND {severity} IN ({milder}) "
+            f"THEN '{MILDEST_ALARM}' ELSE {severity} END")
+
+
+#: A sensor that stands on its own rather than in a rack: smoke, fuel, hydrogen,
+#: chilled water. They share the device type `sensor` with the probes on rack
+#: doors, and losing one is not the same thing. `alarm_class.device_type` uses
+#: this name for them.
+INSTRUMENT = "instrument"
+
+
+def class_device_type_sql(device: str = "d") -> str:
+    return (f"CASE WHEN {device}.device_type = 'sensor' AND {device}.rack_id IS NULL "
+            f"THEN '{INSTRUMENT}' ELSE COALESCE({device}.device_type, '') END")
+
+
+def class_lookup_sql(alarm_type: str, instance: str, device_type: str = "''") -> str:
+    """The class decided for this condition, or NULL: the point's own first, then
+    the kind of device, then the condition. In the insert itself, as shelving is,
+    so that a poll, a trap and a detector written later all agree."""
+    return (f"(SELECT k.response_class FROM alarm_class k WHERE k.alarm_type = {alarm_type} "
+            f"AND k.instance IN ('', {instance}) AND k.device_type IN ('', {device_type}) "
+            "ORDER BY k.instance <> '' DESC, k.device_type <> '' DESC LIMIT 1)")
 
 
 # ------------------------------------------------- layer 1: explicit alarm_type
