@@ -2655,6 +2655,15 @@ def _rank(expr: str) -> str:
             f"WHEN 'MINOR' THEN 2 WHEN 'WARNING' THEN 3 ELSE 4 END)")
 
 
+#: What a board row holds. The correlator's common alarm is the platform saying
+#: "this is an incident": a name, not one of the things that are wrong, so it is
+#: no more counted here than it is listed on the incident's page.
+_CONDITIONS = (
+    "count(*) FILTER (WHERE alarm_type <> 'cascade_incident') AS n, "
+    "count(*) FILTER (WHERE alarm_type <> 'cascade_incident' "
+    f"AND response_class = '{ALARM}') AS alarms")
+
+
 def _board_tail(params: dict[str, Any], *, order: str,
                 severities: list[str] | None = None,
                 response_classes: list[str] | None = None,
@@ -2865,8 +2874,7 @@ async def alarm_board(session: AsyncSession, *,
             WHERE x.alarm_type <> 'cascade_incident'
         ),
         grp AS (
-            SELECT bkey AS key, count(*) AS n,
-                   count(*) FILTER (WHERE response_class = '{ALARM}') AS alarms,
+            SELECT bkey AS key, {_CONDITIONS},
                    count(DISTINCT room_id) AS rooms, count(DISTINCT device_id) AS devices,
                    min({_rank('severity')}) AS worst_rank, min(first_seen) AS first_seen,
                    -- Said by something other than its one alarm: a cause.
@@ -3072,8 +3080,7 @@ async def alarm_history_board(session: AsyncSession, *,
             WHERE x.alarm_type <> 'cascade_incident'
         ),
         grp AS (
-            SELECT bkey AS key, inc, count(*) AS n,
-                   count(*) FILTER (WHERE response_class = '{ALARM}') AS alarms,
+            SELECT bkey AS key, inc, {_CONDITIONS},
                    count(DISTINCT room_id) AS rooms, count(DISTINCT device_id) AS devices,
                    min({_rank('severity')}) AS worst_rank, min(first_seen) AS first_at,
                    bool_or(state <> 'CLEARED') AS any_open,
@@ -3193,6 +3200,9 @@ async def alarm_trend(session: AsyncSession, *,
     where = ["a.shelved_reason IS NULL", "NOT " + restatement_sql("a"),
              "a.category = ANY(:categories)",
              "a.first_seen >= :since",
+             # An incident's own alarm is its name, not a condition: the board
+             # above the chart does not count it either.
+             "a.alarm_type <> 'cascade_incident'",
              "dev.room_id IS NOT NULL"]
     params: dict[str, Any] = {"categories": categories, "since": since,
                               "bucket": bucket}

@@ -637,14 +637,18 @@ button.facet.on {
 .estate-table th .sort:hover { color: var(--text); }
 .estate-table th .sort.on { color: var(--text); }
 
-/* The count that opened this panel, repeated per room. Boxed because it is the
-   number the reader came here to find. */
+/* How much is in a row. Boxed because it is the number the reader came here to
+   find; red only for open alarms, and no box round a zero. */
 .estate-table .qty {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 34px; height: 26px; padding: 0 8px; border-radius: 3px;
-  background: var(--tint-critical); border: 1px solid var(--critical);
-  color: var(--critical); font-variant-numeric: tabular-nums;
+  background: var(--bg-inset); border: 1px solid var(--border);
+  color: var(--text-muted); font-variant-numeric: tabular-nums;
 }
+.estate-table .qty.alarm {
+  background: var(--tint-critical); border-color: var(--critical); color: var(--critical);
+}
+.estate-table .qty.none { background: none; border-color: transparent; color: var(--text-faint); }
 
 /* The sheet's foot: the shared pager (components/Pagination.tsx) with the
    CSV button after it. The pager takes the width; the button keeps its own. */

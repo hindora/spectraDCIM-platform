@@ -280,12 +280,14 @@ function BoardTable({ board, loading, history, nothing, alarmsOnly, filtering, s
                           </>
                         : <span className="dash">—</span>}
                     </td>
-                    {/* The same figures on every row: a single condition is one,
+                    {/* Red is what must be answered: alarms that are open. Alerts,
+                        and what is over, are only counted.
+                        The same figures on every row: a single condition is one,
                         and one alarm or none. A word in a number column read as
                         a column that had broken. */}
-                    <td className="num"><span className="qty">{i.alarms.toLocaleString()}</span></td>
+                    <td className="num"><span className={`qty${i.alarms === 0 ? ' none' : i.open === false ? '' : ' alarm'}`}>{i.alarms.toLocaleString()}</span></td>
                     {!alarmsOnly && (
-                      <td className="num"><span className="qty">{alerts.toLocaleString()}</span></td>
+                      <td className="num"><span className={`qty${alerts === 0 ? ' none' : ''}`}>{alerts.toLocaleString()}</span></td>
                     )}
                     {history ? (
                       <>

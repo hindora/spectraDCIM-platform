@@ -299,6 +299,8 @@ def test_a_filter_picks_rows_and_a_menu_leaves_its_own_out():
     assert re.search(r"k\.key = b\.key AND k\.device_type = ANY\(.*?\) "
                      r"AND k\.alarm_type = ANY", s.sql)
     assert "x.alarm_type <> 'cascade_incident'" in s.sql    # a name, not a fault
+    # Nor one of the alarms in the row: each incident read one more than its page.
+    assert "count(*) FILTER (WHERE alarm_type <> 'cascade_incident') AS n" in s.sql
     menus = s.sql[s.sql.index("'severity', COALESCE"):]
     severity = menus[:menus.index("'response_class'")]
     assert "f.ok_severity" not in severity and "f.ok_state" in severity
