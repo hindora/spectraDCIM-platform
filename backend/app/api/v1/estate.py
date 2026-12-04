@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from functools import partial
+from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.alert_taxonomy import (
@@ -29,14 +30,26 @@ from app.core.alert_taxonomy import (
 from app.core.security import Principal, current_principal
 from app.db.session import get_session
 from app.services import estate as service
+from app.services import estate_ahead, power_live_kept, read_ahead, taxonomy
 from app.services import plant as plant_service
-from app.services import power_live_kept, power_trend_kept, taxonomy
 
 router = APIRouter(prefix="/estate", tags=["estate"])
 
 #: The severities a facet can name. The column is an enum; anything else
 #: would be a cast error deep in the query rather than a bad request.
 SEVERITIES = ("CRITICAL", "MAJOR", "MINOR", "WARNING", "INFO")
+
+
+def _scope(room: str | None, site: str | None) -> str:
+    """The name a scope is kept under. The ids are known to be uuids; this is
+    how the database spells them."""
+    return estate_ahead.scope(room=str(UUID(room)) if room else None,
+                              site=str(UUID(site)) if site else None)
+
+
+def _ready(answer: str) -> Response:
+    """An answer read ahead is JSON text already."""
+    return Response(answer, media_type="application/json")
 
 
 @router.get("/thermal", summary="Intake temperature and compliance by room and site")
@@ -49,7 +62,7 @@ async def thermal(
                         description="Pin every rack to one intake source"),
     session: AsyncSession = Depends(get_session),
     _: Principal = Depends(current_principal),
-) -> dict:
+) -> Any:
     """Rack intake air, averaged by SENSOR across the estate.
 
     Every figure - the average, the in-band share, the spread, p90, humidity -
@@ -66,6 +79,11 @@ async def thermal(
     and `live` answer different questions: what is happening, and what has
     been happening.
     """
+    if focus is None and compare is None:
+        # What the buttons ask for is read ahead; a picked day is not.
+        kept = await estate_ahead.thermal(mode, source)
+        if kept is not None:
+            return _ready(kept)
     return await service.thermal(session, focus=focus, compare=compare,
                                  mode=mode, source=source)
 
@@ -444,7 +462,7 @@ async def thermal_trend(
                                     "the table does"),
     session: AsyncSession = Depends(get_session),
     _: Principal = Depends(current_principal),
-) -> dict:
+) -> Any:
     """The thermal table's readings over time: what a scope's intake ran at
     per bucket, against the ASHRAE band. Every bucket in the window is
     present; one with nothing measured carries nulls."""
@@ -456,6 +474,11 @@ async def thermal_trend(
         except ValueError:
             raise HTTPException(status.HTTP_400_BAD_REQUEST,
                                 f"{name} is not a uuid: {value}") from None
+    if not (rack or since or until):
+        kept = await read_ahead.read(f"thermal-trend:{days}:{bucket}",
+                                     f"intake|{source}|{_scope(room, site)}")
+        if kept is not None:
+            return _ready(kept)
     try:
         return await service.thermal_trend(
             session, days=days, bucket=bucket, since=since, until=until,
@@ -482,7 +505,7 @@ async def power_trend(
     rack: str | None = Query(None, description="Only this rack."),
     session: AsyncSession = Depends(get_session),
     _: Principal = Depends(current_principal),
-) -> dict:
+) -> Any:
     """The power table's figures over time: what a scope drew per bucket,
     split IT / cooling / other, the PUE that gives, and IT as a share of the
     scope's rating. Every bucket in the window is present; one with nothing
@@ -497,12 +520,9 @@ async def power_trend(
             raise HTTPException(status.HTTP_400_BAD_REQUEST,
                                 f"{name} is not a uuid: {value}") from None
     if not (rack or since or until):
-        # The presets are read ahead for the estate, the sites and the rooms.
-        # A room beats a site, as it does in the read itself.
-        scope = f"room:{UUID(room)}" if room else f"site:{UUID(site)}" if site else ""
-        kept = await power_trend_kept.read(scope, days=days, bucket=bucket)
+        kept = await read_ahead.read(f"power-trend:{days}:{bucket}", _scope(room, site))
         if kept is not None:
-            return kept
+            return _ready(kept)
     try:
         return await service.power_trend(
             session, days=days, bucket=bucket, since=since, until=until,
@@ -530,7 +550,7 @@ async def thermal_compliance_trend(
                                     "the table does"),
     session: AsyncSession = Depends(get_session),
     _: Principal = Depends(current_principal),
-) -> dict:
+) -> Any:
     """The thermal table's spread bar over time: the share of each bucket a
     scope's sensors spent below the recommended floor, inside it, above it
     but allowable, and above the allowable ceiling.
@@ -546,6 +566,11 @@ async def thermal_compliance_trend(
         except ValueError:
             raise HTTPException(status.HTTP_400_BAD_REQUEST,
                                 f"{name} is not a uuid: {value}") from None
+    if not (rack or since or until):
+        kept = await read_ahead.read(f"thermal-trend:{days}:{bucket}",
+                                     f"compliance|{source}|{_scope(room, site)}")
+        if kept is not None:
+            return _ready(kept)
     try:
         return await service.thermal_compliance_trend(
             session, days=days, bucket=bucket, since=since, until=until,
@@ -570,7 +595,7 @@ async def thermal_delta_trend(
                                     "the table does"),
     session: AsyncSession = Depends(get_session),
     _: Principal = Depends(current_principal),
-) -> dict:
+) -> Any:
     """Rack ΔT over time, which is the page's airflow question: whether the
     air a rack breathes is doing any work, as against how warm it is.
 
@@ -586,6 +611,11 @@ async def thermal_delta_trend(
         except ValueError:
             raise HTTPException(status.HTTP_400_BAD_REQUEST,
                                 f"{name} is not a uuid: {value}") from None
+    if room and not (rack or since or until):
+        kept = await read_ahead.read(f"thermal-trend:{days}:{bucket}",
+                                     f"delta|{source}|{_scope(room, None)}")
+        if kept is not None:
+            return _ready(kept)
     try:
         return await service.thermal_delta_trend(
             session, days=days, bucket=bucket, since=since, until=until,
@@ -631,7 +661,7 @@ async def plant(
                                   "racks and what stands in them"),
     session: AsyncSession = Depends(get_session),
     _: Principal = Depends(current_principal),
-) -> dict:
+) -> Any:
     """Every cooling machine in the estate, folded into the chain it sits in.
 
     No window parameter. A plant view is a NOW view by definition: what is
@@ -639,4 +669,7 @@ async def plant(
     largest machine. An hour's mean of a chiller that tripped twenty minutes
     ago would show it half running, which is not a state a chiller has.
     """
+    kept = await read_ahead.read(f"plant:{view}", "")
+    if kept is not None:
+        return _ready(kept)
     return await plant_service.plant(session, view=view)

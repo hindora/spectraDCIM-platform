@@ -109,7 +109,8 @@ export function RoomCooling({ roomId, roomName, unit }: {
 }) {
   const u = unit === 'c' ? '°C' : '°F';
   const { data, isLoading, error } = useQuery({
-    queryKey: ['room-cooling', roomId],
+    // One read for the air units and the liquid ones: the same answer holds both.
+    queryKey: ['thermal-room', roomId],
     queryFn: () => api.thermal(roomId),
     refetchInterval: 60_000,
     staleTime: 30_000,

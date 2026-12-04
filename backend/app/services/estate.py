@@ -356,6 +356,59 @@ async def thermal(session: AsyncSession, *, focus: date | None = None,
     This estate records no probe position, so "front" is inferred from the
     readings (the probes track inlet, not exhaust), not read from inventory.
     """
+    forced = source if source in SOURCE_METRIC else ""
+    reads = await _thermal_reads(session, focus=focus, compare=compare, mode=mode)
+    window, force = reads["window"], SOURCE_METRIC.get(forced, "")
+    if mode == "now":
+        p90 = await repo.thermal_p90_now(session, since=window["focus_start"], force=force)
+    else:
+        # A percentile does not fold from sums, so it is taken over the pooled
+        # readings at every tier in one query and attached afterwards. Same
+        # readings, same source rule, so it agrees with the averages beside it.
+        p90 = await repo.thermal_p90(session, focus_start=window["focus_start"],
+                                     focus_end=window["focus_end"], force=force)
+    return _thermal_page(reads, p90, forced)
+
+
+#: The intake pins the page offers.
+PINS = ("auto", "probes", "servers")
+
+
+async def thermals(session: AsyncSession, *, mode: str) -> dict[str, Any]:
+    """`thermal` for every intake pin the page offers, from one set of reads.
+
+    The readings are the same whichever source is asked to speak for a rack:
+    every source comes back side by side, and the pin only picks among them.
+    """
+    reads = await _thermal_reads(session, focus=None, compare=None, mode=mode)
+    window = reads["window"]
+    forces = [SOURCE_METRIC.get(pin, "") for pin in PINS]
+    if mode == "now":
+        p90s = await repo.thermal_p90s_now(session, since=window["focus_start"], forces=forces)
+    else:
+        p90s = await repo.thermal_p90s(session, focus_start=window["focus_start"],
+                                       focus_end=window["focus_end"], forces=forces)
+    return {pin: _thermal_page(reads, p90s[force], "" if pin == "auto" else pin)
+            for pin, force in zip(PINS, forces, strict=True)}
+
+
+def with_present(page: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
+    """`page` with the parts that are true now whatever its window - open
+    alarms and the cooling units' state - taken from the NOW page."""
+    present = ("alarms_open", "alarms_in_racks", "cooling")
+    for tier in ("racks", "rooms", "sites"):
+        rows = {r["id"]: r for r in now[tier]}
+        for row in page[tier]:
+            fresh = rows.get(row["id"], {})
+            row.update({k: fresh[k] for k in present if k in fresh})
+    page["totals"].update({k: now["totals"][k] for k in present if k in now["totals"]})
+    return page
+
+
+async def _thermal_reads(session: AsyncSession, *, focus: date | None,
+                         compare: date | None, mode: str) -> dict[str, Any]:
+    """Everything the thermal table is made of but the percentiles, which
+    are the only part that depends on the intake pin."""
     if mode == "now":
         # The newest reading from every sensor, and nothing older. A window
         # cannot answer "what is happening": an hour's mean needs an hour to
@@ -394,6 +447,35 @@ async def thermal(session: AsyncSession, *, focus: date | None = None,
                   "compare_start": c0, "compare_end": c1,
                   "label": focus.isoformat(), "compare_label": compare.isoformat()}
 
+    skeleton = await repo.thermal_rooms(session)
+    if mode == "now":
+        racks = await repo.thermal_racks_now(
+            session, since=f0, was_at=was_at,
+            low_c=BAND_LOW_C, high_c=BAND_HIGH_C,
+            allowable_c=ALLOWABLE_HIGH_C)
+    else:
+        racks = await repo.thermal_racks(session, focus_start=f0, focus_end=f1,
+                                         compare_start=c0, compare_end=c1,
+                                         low_c=BAND_LOW_C, high_c=BAND_HIGH_C,
+                                         allowable_c=ALLOWABLE_HIGH_C)
+    return {
+        "window": window, "skeleton": skeleton, "racks": racks,
+        # The other two legs of the envelope, per rack, graded against each
+        # room's own class. Temperature is scored above from every intake
+        # source; moisture and rate can only be scored where a probe reports
+        # the pair at one instant, so this is a second pass rather than more
+        # columns on the first.
+        "envelope": await _envelope_by_rack(session, skeleton, start=f0, end=f1),
+        "alarms": await repo.thermal_alarms(
+            session, categories=list(THERMAL_ALARM_CATEGORIES)),
+        "cooling": await thermal_repo.crahs_by_room(session),
+    }
+
+
+def _thermal_page(reads: dict[str, Any], p90: dict[str, Any], forced: str) -> dict[str, Any]:
+    """The thermal table from its reads, with one intake pin applied."""
+    window, skeleton, envelope = reads["window"], reads["skeleton"], reads["envelope"]
+    mode = window["mode"]
     # Why a delta is blank, in words. A dot with no reason reads as "the page
     # has no comparison", when the usual truth is that one window had no
     # readings - the fleet was down, or the day had no collection.
@@ -406,32 +488,6 @@ async def thermal(session: AsyncSession, *, focus: date | None = None,
         absent_prev = f"no readings {prep} {window['compare_label']}"
         absent_now = f"no readings {prep} {window['label']}"
 
-    forced = source if source in SOURCE_METRIC else ""
-    skeleton = await repo.thermal_rooms(session)
-    if mode == "now":
-        raw_racks = await repo.thermal_racks_now(
-            session, since=f0, was_at=was_at,
-            low_c=BAND_LOW_C, high_c=BAND_HIGH_C,
-            allowable_c=ALLOWABLE_HIGH_C)
-        p90 = await repo.thermal_p90_now(session, since=f0,
-                                         force=SOURCE_METRIC.get(forced, ""))
-    else:
-        raw_racks = await repo.thermal_racks(session, focus_start=f0, focus_end=f1,
-                                             compare_start=c0, compare_end=c1,
-                                             low_c=BAND_LOW_C, high_c=BAND_HIGH_C,
-                                             allowable_c=ALLOWABLE_HIGH_C)
-        # A percentile does not fold from sums, so it is taken over the pooled
-        # readings at every tier in one query and attached afterwards. Same
-        # readings, same source rule, so it agrees with the averages beside it.
-        p90 = await repo.thermal_p90(session, focus_start=f0, focus_end=f1,
-                                     force=SOURCE_METRIC.get(forced, ""))
-
-    # The other two legs of the envelope, per rack, graded against each room's
-    # own class. Temperature is scored above from every intake source; moisture
-    # and rate can only be scored where a probe reports the pair at one instant,
-    # so this is a second pass rather than more columns on the first.
-    envelope = await _envelope_by_rack(session, skeleton, start=f0, end=f1)
-
     silent = ("no sensor in this rack has reported in the last ten minutes"
               if mode == "now" else
               "no intake probe or server sensor in this rack reported in this window")
@@ -440,13 +496,12 @@ async def thermal(session: AsyncSession, *, focus: date | None = None,
     rate_hours = (repo.RATE_WINDOW.total_seconds() / 3600.0
                   if mode == "now" else None)
     racks = [_rack_row(r, absent_now, absent_prev, silent, rate_hours, forced)
-             for r in raw_racks]
+             for r in reads["racks"]]
     rooms = _fold_rooms(skeleton, racks, absent_now, absent_prev, rate_hours)
     sites = _fold_sites(rooms, absent_now, absent_prev, rate_hours)
     totals = _fold_total(rooms, rate_hours)
-    alarms_open = await repo.thermal_alarms(
-        session, categories=list(THERMAL_ALARM_CATEGORIES))
-    await _attach_cooling(session, rooms, sites, totals)
+    alarms_open = reads["alarms"]
+    _attach_cooling(reads["cooling"], rooms, sites, totals)
     _attach_count(racks, alarms_open["racks"])
     _attach_count(rooms, alarms_open["rooms"])
     _attach_count(sites, alarms_open["sites"])
@@ -526,9 +581,9 @@ _ACC_SUMS = ("_sum", "_n", "_band_n", "_grade_n", "_in_band", "_below", "_hot",
 _ACC_MAXES = ("_max", "_prev_max", "_rh_max")
 
 
-async def _attach_cooling(session: AsyncSession, rooms: list[dict[str, Any]],
-                          sites: list[dict[str, Any]],
-                          totals: dict[str, Any]) -> None:
+def _attach_cooling(by_room: dict[str, list[dict[str, Any]]],
+                    rooms: list[dict[str, Any]], sites: list[dict[str, Any]],
+                    totals: dict[str, Any]) -> None:
     """Hang each room's cooling units on its row, and fold the counts upward.
 
     Everything else on this page is racks added up. This is the floor plant,
@@ -543,7 +598,6 @@ async def _attach_cooling(session: AsyncSession, rooms: list[dict[str, Any]],
     """
     from app.services import thermal as thermal_svc
 
-    by_room = await thermal_repo.crahs_by_room(session)
     per_room: dict[str, dict[str, Any]] = {}
     for room_id, rows in by_room.items():
         units = [
@@ -2158,35 +2212,57 @@ async def thermal_trend(session: AsyncSession, *, days: int = 7,
     start, end, width, days = _trend_window(days=days, bucket=bucket,
                                             since=since, until=until)
 
-    # All three reads below take the same pin. They are one line drawn from
-    # three tables - the rollup, its fine tail and the raw newest bucket - and
-    # a pin honoured by some of them would put a seam in the middle of it.
+    # Every read takes the same pin. They are one line drawn from three
+    # tables - the rollup, its fine tail and the raw newest bucket - and a pin
+    # honoured by some of them would put a seam in the middle of it.
     forced = SOURCE_METRIC.get(source, "") if source != "auto" else ""
+
+    async def read(roll: str, t0: datetime, t1: datetime) -> list[dict[str, Any]]:
+        return await repo.thermal_trend(
+            session, start=t0, end=t1, bucket=bucket, source=roll, force=forced,
+            room_id=room_id, datacenter_id=datacenter_id, rack_id=rack_id)
+
+    src, layers = await _thermal_layers(read, start, end, bucket)
+    return _intake_answer(layers, start=start, end=end, width=width, days=days,
+                          bucket=bucket, src=src, source=source, room_id=room_id,
+                          datacenter_id=datacenter_id, rack_id=rack_id)
+
+
+#: What a trend is laid from, in order: rows, and whether they replace a
+#: bucket already there or only fill one that is missing.
+Layers = list[tuple[bool, list[dict[str, Any]]]]
+
+
+async def _thermal_layers(read: Any, start: datetime, end: datetime,
+                          bucket: str) -> tuple[str, Layers]:
+    """The reads a thermal trend is made of, after the name of its main rollup."""
     src = "5m" if bucket == "hour" and end - start <= _FINE_SOURCE_UP_TO else "1h"
-    rows = await repo.thermal_trend(session, start=start, end=end, bucket=bucket,
-                                    source=src, force=forced, room_id=room_id,
-                                    datacenter_id=datacenter_id, rack_id=rack_id)
-    by = {r["b"]: r for r in rows}
+    layers = [(True, await read(src, start, end))]
     if src == "1h" and bucket == "hour":
-        tail = await repo.thermal_trend(session, start=max(start, end - _TAIL_FROM_FINE),
-                                        end=end, bucket=bucket, source="5m",
-                                        force=forced, room_id=room_id,
-                                        datacenter_id=datacenter_id,
-                                        rack_id=rack_id)
-        for r in tail:
-            by.setdefault(r["b"], r)
+        layers.append((False, await read("5m", max(start, end - _TAIL_FROM_FINE), end)))
     if bucket == "hour":
         # The newest buckets REPLACE what a rollup said about them rather than
         # filling gaps: the rollup's version of the current hour is not
         # missing, it is a few minutes short, and a partial bucket drawn as a
         # finished one is what made a fault look like it had not arrived.
-        fresh = await repo.thermal_trend(session, start=max(start, end - _RAW_TAIL),
-                                         end=end, bucket=bucket, source="raw",
-                                         force=forced, room_id=room_id,
-                                         datacenter_id=datacenter_id,
-                                         rack_id=rack_id)
-        for r in fresh:
-            by[r["b"]] = r
+        layers.append((True, await read("raw", max(start, end - _RAW_TAIL), end)))
+    return src, layers
+
+
+def _laid(layers: Layers) -> dict[datetime, dict[str, Any]]:
+    by: dict[datetime, dict[str, Any]] = {}
+    for over, rows in layers:
+        for r in rows:
+            if over or r["b"] not in by:
+                by[r["b"]] = r
+    return by
+
+
+def _intake_answer(layers: Layers, *, start: datetime, end: datetime, width: timedelta,
+                   days: int, bucket: str, src: str, source: str,
+                   room_id: str | None = None, datacenter_id: str | None = None,
+                   rack_id: str | None = None) -> dict[str, Any]:
+    by = _laid(layers)
     points = []
     t = start
     while t < end:
@@ -2256,26 +2332,27 @@ async def thermal_compliance_trend(session: AsyncSession, *, days: int = 7,
     start, end, width, days = _trend_window(days=days, bucket=bucket,
                                             since=since, until=until)
     forced = SOURCE_METRIC.get(source, "") if source != "auto" else ""
-    src = "5m" if bucket == "hour" and end - start <= _FINE_SOURCE_UP_TO else "1h"
-    bands = {"low_c": BAND_LOW_C, "high_c": BAND_HIGH_C,
-             "allowable_c": ALLOWABLE_HIGH_C}
 
     async def read(roll: str, t0: datetime, t1: datetime) -> list[dict[str, Any]]:
         return await repo.thermal_compliance_trend(
             session, start=t0, end=t1, bucket=bucket, source=roll,
             force=forced, room_id=room_id, datacenter_id=datacenter_id,
-            rack_id=rack_id, **bands)
+            rack_id=rack_id, **_BANDS)
 
-    rows = await read(src, start, end)
-    by = {r["b"]: r for r in rows}
-    if src == "1h" and bucket == "hour":
-        for r in await read("5m", max(start, end - _TAIL_FROM_FINE), end):
-            by.setdefault(r["b"], r)
-    if bucket == "hour":
-        # The newest buckets are replaced, not filled: a partial hour drawn as
-        # a finished one is what made a fault look like it had not arrived.
-        for r in await read("raw", max(start, end - _RAW_TAIL), end):
-            by[r["b"]] = r
+    src, layers = await _thermal_layers(read, start, end, bucket)
+    return _compliance_answer(layers, start=start, end=end, width=width, days=days,
+                              bucket=bucket, src=src, source=source, room_id=room_id,
+                              datacenter_id=datacenter_id, rack_id=rack_id)
+
+
+_BANDS = {"low_c": BAND_LOW_C, "high_c": BAND_HIGH_C, "allowable_c": ALLOWABLE_HIGH_C}
+
+
+def _compliance_answer(layers: Layers, *, start: datetime, end: datetime, width: timedelta,
+                       days: int, bucket: str, src: str, source: str,
+                       room_id: str | None = None, datacenter_id: str | None = None,
+                       rack_id: str | None = None) -> dict[str, Any]:
+    by = _laid(layers)
 
     def pct(v: Any) -> float | None:
         return None if v is None else round(float(v) * 100, 1)
@@ -2355,21 +2432,22 @@ async def thermal_delta_trend(session: AsyncSession, *, days: int = 7,
     start, end, width, days = _trend_window(days=days, bucket=bucket,
                                             since=since, until=until)
     forced = SOURCE_METRIC.get(source, "") if source != "auto" else ""
-    src = "5m" if bucket == "hour" and end - start <= _FINE_SOURCE_UP_TO else "1h"
 
     async def read(roll: str, t0: datetime, t1: datetime) -> list[dict[str, Any]]:
         return await repo.thermal_delta_trend(
             session, start=t0, end=t1, bucket=bucket, source=roll,
             force=forced, room_id=room_id, rack_id=rack_id)
 
-    rows = await read(src, start, end)
-    by = {r["b"]: r for r in rows}
-    if src == "1h" and bucket == "hour":
-        for r in await read("5m", max(start, end - _TAIL_FROM_FINE), end):
-            by.setdefault(r["b"], r)
-    if bucket == "hour":
-        for r in await read("raw", max(start, end - _RAW_TAIL), end):
-            by[r["b"]] = r
+    src, layers = await _thermal_layers(read, start, end, bucket)
+    return _delta_answer(layers, start=start, end=end, width=width, days=days,
+                         bucket=bucket, src=src, source=source, room_id=room_id,
+                         rack_id=rack_id)
+
+
+def _delta_answer(layers: Layers, *, start: datetime, end: datetime, width: timedelta,
+                  days: int, bucket: str, src: str, source: str,
+                  room_id: str | None = None, rack_id: str | None = None) -> dict[str, Any]:
+    by = _laid(layers)
 
     def deg(v: Any) -> float | None:
         return None if v is None else round(float(v), 1)
@@ -2414,6 +2492,95 @@ async def thermal_delta_trend(session: AsyncSession, *, days: int = 7,
         "racks": max((p["racks"] for p in points), default=0),
         "delta_k": round(sum(deltas) / len(deltas), 1) if deltas else None,
     }
+
+
+async def thermal_trends(session: AsyncSession, *, days: int, bucket: str) -> dict[str, Any]:
+    """The three thermal charts for the estate, every site and every room that
+    holds racks, under every intake pin, from one scan per table.
+
+    Keyed "<chart>|<pin>|<scope>": chart is intake, compliance or delta (rooms
+    only), scope "" for the estate, else "site:<id>" or "room:<id>".
+    """
+    start, end, width, days = _trend_window(days=days, bucket=bucket, since=None, until=None)
+
+    async def read(roll: str, t0: datetime, t1: datetime) -> list[dict[str, Any]]:
+        return await repo.thermal_trends(session, start=t0, end=t1, bucket=bucket,
+                                         source=roll, **_BANDS)
+
+    src, raw = await _thermal_layers(read, start, end, bucket)
+    # Added up per scope BEFORE the layers are laid over each other, so every
+    # scope gets the answer it gets when asked for alone.
+    layers = [(over, _thermal_by_scope(rows)) for over, rows in raw]
+    scopes = {""} | {scope for _, by in layers for _, _, scope in by}
+    # A room with no probe has an answer under that pin too: an empty chart.
+    names = {(chart, pin, scope) for scope in scopes for pin in PINS
+             for chart in ("intake", "compliance", "delta")
+             if chart != "delta" or scope.startswith("room:")}
+    answer: dict[str, Any] = {"intake": _intake_answer, "compliance": _compliance_answer,
+                              "delta": _delta_answer}
+    out: dict[str, Any] = {}
+    for name in sorted(names):
+        chart, pin, scope = name
+        kind, _, i = scope.partition(":")
+        ids = {"room": {"room_id": i}, "site": {"datacenter_id": i}}.get(kind, {})
+        out["|".join(name)] = answer[chart](
+            [(over, by.get(name, [])) for over, by in layers], start=start, end=end,
+            width=width, days=days, bucket=bucket, src=src, source=pin, **ids)
+        await asyncio.sleep(0)  # requests get a turn
+    return out
+
+
+def _thermal_by_scope(rows: list[dict[str, Any]],
+                      ) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
+    """`repo.thermal_trends` rows as each chart's own rows, per pin and scope."""
+    p90: dict[tuple[str, str, datetime], float] = {}
+    intake: dict[tuple[str, str], dict[datetime, dict[str, Any]]] = {}
+    exhaust: dict[str, dict[datetime, dict[str, Any]]] = {}
+    sums = ("total", "weight", "below", "in_band", "warm", "hot", "means", "sensors")
+    for r in rows:
+        room, site, b = r["room"], r["site"], r["b"]
+        if r["kind"] == "p90":
+            scope = f"room:{room}" if room else f"site:{site}" if site else ""
+            p90[(r["pin"], scope, b)] = r["p90"]
+        elif r["kind"] == "exhaust":
+            exhaust.setdefault(f"room:{room}", {})[b] = r
+        else:
+            for scope in ("", f"site:{site}", f"room:{room}"):
+                buckets = intake.setdefault((r["pin"], scope), {})
+                at = buckets.get(b)
+                if at is None:
+                    buckets[b] = {f: r[f] for f in (*sums, "peak")}
+                    continue
+                at["peak"] = max(at["peak"], r["peak"])
+                for f in sums:
+                    at[f] += r[f]
+
+    out: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for (pin, scope), by in intake.items():
+        out[("intake", pin, scope)] = [
+            {"b": b, "avg_c": v["total"] / v["weight"] if v["weight"] else None,
+             "p90_c": p90.get((pin, scope, b)), "max_c": v["peak"], "sensors": v["sensors"]}
+            for b, v in by.items()]
+        out[("compliance", pin, scope)] = [
+            {"b": b, "sensors": v["sensors"],
+             **{f: v[f] / v["sensors"] for f in ("below", "in_band", "warm", "hot")}}
+            for b, v in by.items()]
+    rooms = set(exhaust) | {scope for _, scope in intake if scope.startswith("room:")}
+    for pin in PINS:
+        for scope in rooms:
+            ins, outs = intake.get((pin, scope), {}), exhaust.get(scope, {})
+            delta = []
+            for b in ins.keys() | outs.keys():
+                i, e = ins.get(b), outs.get(b)
+                delta.append({
+                    "b": b,
+                    "intake_c": i["means"] / i["sensors"] if i else None,
+                    "exhaust_c": e["means"] / e["sensors"] if e else None,
+                    "intake_sensors": i["sensors"] if i else 0,
+                    "exhaust_sensors": e["sensors"] if e else 0,
+                    "racks": e["racks"] if e else 0})
+            out[("delta", pin, scope)] = delta
+    return out
 
 
 # ------------------------------------------------------------------- room view

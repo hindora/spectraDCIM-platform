@@ -60,11 +60,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from functools import partial
 
     from app.services import estate as estate_service
-    from app.services import power_live_kept, power_trend_kept
+    from app.services import estate_ahead, power_live_kept, read_ahead
 
     power_live_kept.start(redis, partial(estate_service.power, live=True))
-    # And its charts, one range at a time.
-    power_trend_kept.start(redis, estate_service.power_trends)
+    # And what the Power and Thermal pages open with, one read at a time.
+    read_ahead.start(redis, estate_ahead.ITEMS)
 
     # Scheduled discovery sweeps. Queued here, claimed and run by a collector.
     import asyncio
@@ -88,7 +88,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Before the store closes: a keeper left holding a closed store would
     # read as one whose store is failing.
     await power_live_kept.stop()
-    await power_trend_kept.stop()
+    await read_ahead.stop()
     power_p95_kept.use(None)
     await redis.aclose()
     await dispose_engine()

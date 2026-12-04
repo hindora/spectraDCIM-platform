@@ -2328,6 +2328,44 @@ async def test_every_scope_from_one_scan_is_what_it_is_when_asked_for_alone(
     assert every["room:empty"]["buckets_with_data"] == 0 < every["site:s2"]["buckets_with_data"]
 
 
+def test_thermal_rows_add_up_to_every_scope_and_pin():
+    """Rooms add into sites and the estate by sensor; a percentile does not
+    add, so each tier brings its own; exhaust belongs to no pin."""
+    b = datetime(2026, 12, 4, 8, tzinfo=UTC)
+
+    def intake(pin, site, room, sensors, mean, in_band, peak):
+        return {"kind": "intake", "pin": pin, "b": b, "site": site, "room": room,
+                "total": mean * sensors * 10, "weight": sensors * 10.0, "peak": peak,
+                "below": sensors - in_band, "in_band": in_band, "warm": 0.0, "hot": 0.0,
+                "means": mean * sensors, "sensors": sensors, "racks": 0, "p90": None}
+
+    def p90(pin, site, room, v):
+        return {"kind": "p90", "pin": pin, "b": b, "site": site, "room": room, "p90": v}
+
+    got = estate._thermal_by_scope([
+        intake("auto", "s1", "r1", 3, 20.0, 3.0, 22.0),
+        intake("auto", "s1", "r2", 1, 24.0, 0.0, 29.0),
+        intake("probes", "s1", "r2", 1, 24.0, 0.0, 29.0),
+        p90("auto", None, None, 25.5), p90("auto", "s1", None, 25.0), p90("auto", None, "r2", 24.5),
+        {"kind": "exhaust", "pin": None, "b": b, "site": "s1", "room": "r1",
+         "means": 60.0, "sensors": 2, "racks": 1},
+    ])
+    estate_row, = got[("intake", "auto", "")]
+    assert estate_row == {"b": b, "avg_c": 21.0, "p90_c": 25.5, "max_c": 29.0, "sensors": 4}
+    assert got[("intake", "auto", "site:s1")][0]["p90_c"] == 25.0
+    assert got[("intake", "auto", "room:r2")][0]["p90_c"] == 24.5
+    assert got[("compliance", "auto", "")][0]["in_band"] == 0.75
+    # r1 has no probe: under that pin it has exhaust and no intake, and no
+    # intake chart of its own.
+    assert ("intake", "probes", "room:r1") not in got
+    r1, = got[("delta", "probes", "room:r1")]
+    assert (r1["intake_c"], r1["exhaust_c"], r1["racks"]) == (None, 30.0, 1)
+    r2, = got[("delta", "auto", "room:r2")]
+    assert (r2["intake_c"], r2["exhaust_c"], r2["exhaust_sensors"]) == (24.0, None, 0)
+    # An estate has no supply-to-return path to take a difference along.
+    assert not [k for k in got if k[0] == "delta" and not k[2].startswith("room:")]
+
+
 def test_the_scope_rating_follows_the_table_rule():
     ratings = _ratings(
         racks={"r": {"design_kw": 10.0, "rack_sum_kw": None},

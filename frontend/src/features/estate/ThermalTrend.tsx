@@ -46,7 +46,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type FetchQueryOptions } from '@tanstack/react-query';
 import { api, type ThermalComplianceTrend as ComplianceData,
          type ThermalDeltaTrend as DeltaData,
          type ThermalTrend as TrendData } from '../../api/client';
@@ -315,6 +315,41 @@ export function useTrendRange() {
   };
 }
 export type TrendRange = ReturnType<typeof useTrendRange>;
+/** The part of a range that a chart's question depends on. */
+export type Asked = Pick<TrendRange, 'key' | 'days' | 'bucket' | 'window'>;
+
+/** Long enough that a range read ahead is still there when it is picked. */
+export const TREND_KEEP = { gcTime: 1_800_000, staleTime: 60_000 };
+
+/** Once a chart is drawn, its other ranges are fetched, one after another. The
+ *  server has them ready for the estate, a site and a room (`read_ahead`), so
+ *  it costs nothing to ask. Not for a rack: that it has to read.
+ *  `id` says which question this is; the fetches start again when it changes. */
+export function useRangesAhead(drawn: boolean, id: string,
+                               question: (range: Asked) => FetchQueryOptions<any>) {
+  const client = useQueryClient();
+  const ask = useRef(question);
+  ask.current = question;
+  useEffect(() => {
+    if (!drawn) return;
+    let left = false;
+    void (async () => {
+      for (const r of RANGES) {
+        if (left) return;
+        await client.prefetchQuery(ask.current({
+          key: String(r.days), days: r.days, bucket: r.bucket, window: undefined }));
+      }
+    })();
+    return () => { left = true; };
+  }, [client, drawn, id]);
+}
+
+const scopeIds = (scope?: ThermalTrendScope) => ({
+  site: scope?.kind === 'site' ? scope.id : undefined,
+  room: scope?.kind === 'room' ? scope.id : undefined,
+  rack: scope?.kind === 'rack' ? scope.id : undefined,
+});
+const scopeKey = (scope?: ThermalTrendScope) => `${scope?.kind ?? ''}:${scope?.id ?? ''}`;
 
 /** What both panels share: the caption, whatever control the panel owns (the
  *  range Seg on the intake one, nothing on the other), the maximize glyph,
@@ -378,22 +413,23 @@ export function ThermalTrend({ scope, unit, source = 'auto', range }: {
   /** The shared window. This panel carries its control. */
   range: TrendRange;
 }) {
+  const question = (r: Asked) => ({
+    queryKey: ['thermal-trend', scope?.kind ?? '', scope?.id ?? '', r.key, r.bucket, source],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      api.thermalTrend(scopeIds(scope), r.days, r.bucket, r.window, source, signal),
+    ...TREND_KEEP,
+  });
   const q = useQuery({
-    queryKey: ['thermal-trend', scope?.kind ?? '', scope?.id ?? '',
-               range.key, range.bucket, source],
-    queryFn: ({ signal }) => api.thermalTrend({
-      site: scope?.kind === 'site' ? scope.id : undefined,
-      room: scope?.kind === 'room' ? scope.id : undefined,
-      rack: scope?.kind === 'rack' ? scope.id : undefined,
-    }, range.days, range.bucket, range.window, source, signal),
+    ...question(range),
     enabled: !range.custom || range.windowOk,
     // Hourly points move every five minutes; a wall display should follow.
     refetchInterval: range.bucket === 'hour' ? 300_000 : false,
-    staleTime: 60_000,
     placeholderData: (prev) => prev,
   });
   const { data, error } = q;
   const loading = useSwitching(q);
+  useRangesAhead(scope?.kind !== 'rack' && Boolean(data) && !loading,
+                 `${scopeKey(scope)}:${source}`, question);
 
   const where = whereOf(scope);
   const per = range.bucket === 'hour' ? 'per hour' : 'per day';
@@ -431,21 +467,23 @@ export function ThermalCompliance({ scope, unit, source = 'auto', range }: {
   source?: string;
   range: TrendRange;
 }) {
+  const question = (r: Asked) => ({
+    queryKey: ['thermal-compliance-trend', scope?.kind ?? '', scope?.id ?? '', r.key, r.bucket, source],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      api.thermalComplianceTrend(scopeIds(scope), r.days, r.bucket, r.window, source, signal),
+    ...TREND_KEEP,
+  });
   const q = useQuery({
-    queryKey: ['thermal-compliance-trend', scope?.kind ?? '', scope?.id ?? '',
-               range.key, range.bucket, source],
-    queryFn: ({ signal }) => api.thermalComplianceTrend({
-      site: scope?.kind === 'site' ? scope.id : undefined,
-      room: scope?.kind === 'room' ? scope.id : undefined,
-      rack: scope?.kind === 'rack' ? scope.id : undefined,
-    }, range.days, range.bucket, range.window, source, signal),
+    ...question(range),
     enabled: !range.custom || range.windowOk,
+    // Hourly points move every five minutes; a wall display should follow.
     refetchInterval: range.bucket === 'hour' ? 300_000 : false,
-    staleTime: 60_000,
     placeholderData: (prev) => prev,
   });
   const { data, error } = q;
   const loading = useSwitching(q);
+  useRangesAhead(scope?.kind !== 'rack' && Boolean(data) && !loading,
+                 `${scopeKey(scope)}:${source}`, question);
 
   const where = whereOf(scope);
   const per = range.bucket === 'hour' ? 'per hour' : 'per day';
@@ -556,20 +594,23 @@ export function ThermalDelta({ scope, unit, source = 'auto', range }: {
   range: TrendRange;
 }) {
   const drawable = scope?.kind === 'room' || scope?.kind === 'rack';
+  const question = (r: Asked) => ({
+    queryKey: ['thermal-delta-trend', scope?.kind ?? '', scope?.id ?? '', r.key, r.bucket, source],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      api.thermalDeltaTrend({ room: scopeIds(scope).room, rack: scopeIds(scope).rack }, r.days, r.bucket, r.window, source, signal),
+    ...TREND_KEEP,
+  });
   const q = useQuery({
-    queryKey: ['thermal-delta-trend', scope?.kind ?? '', scope?.id ?? '',
-               range.key, range.bucket, source],
-    queryFn: ({ signal }) => api.thermalDeltaTrend({
-      room: scope?.kind === 'room' ? scope.id : undefined,
-      rack: scope?.kind === 'rack' ? scope.id : undefined,
-    }, range.days, range.bucket, range.window, source, signal),
+    ...question(range),
     enabled: drawable && (!range.custom || range.windowOk),
+    // Hourly points move every five minutes; a wall display should follow.
     refetchInterval: range.bucket === 'hour' ? 300_000 : false,
-    staleTime: 60_000,
     placeholderData: (prev) => prev,
   });
   const { data, error } = q;
   const loading = useSwitching(q);
+  useRangesAhead(drawable && scope?.kind !== 'rack' && Boolean(data) && !loading,
+                 `${scopeKey(scope)}:${source}`, question);
 
   const where = whereOf(scope);
   const per = range.bucket === 'hour' ? 'per hour' : 'per day';

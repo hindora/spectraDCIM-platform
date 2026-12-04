@@ -324,6 +324,14 @@ async def thermal_racks(session: AsyncSession, *, focus_start: datetime,
 async def thermal_p90(session: AsyncSession, *, focus_start: datetime,
                       focus_end: datetime,
                       force: str = "") -> dict[str, Any]:
+    """`thermal_p90s` for one intake source."""
+    return (await thermal_p90s(session, focus_start=focus_start, focus_end=focus_end,
+                               forces=[force]))[force]
+
+
+async def thermal_p90s(session: AsyncSession, *, focus_start: datetime,
+                       focus_end: datetime,
+                       forces: list[str]) -> dict[str, dict[str, Any]]:
     """The 90th percentile SENSOR per rack, room, site and estate.
 
     A percentile cannot be folded from sums the way the averages are, so it
@@ -342,7 +350,10 @@ async def thermal_p90(session: AsyncSession, *, focus_start: datetime,
     Interpolated (`percentile_cont`), focus window only: a delta of a
     percentile between two days is a number nobody acts on.
 
-    Returns {"racks": {id: p90}, "rooms": {...}, "sites": {...},
+    `forces` are the intake pins wanted ("" for the automatic order), all from
+    one scan: the readings are the same whichever source is asked to speak.
+
+    Returns, per pin, {"racks": {id: p90}, "rooms": {...}, "sites": {...},
     "total": p90 | None}; a tier with no readings is simply absent.
     """
     rows = (await session.execute(text("""
@@ -373,15 +384,16 @@ async def thermal_p90(session: AsyncSession, *, focus_start: datetime,
             FROM s GROUP BY rack_id
         ),
         chosen AS (
-            SELECT s.rack_id, s.device_id, s.instance, s.value
+            SELECT pin.force, s.rack_id, s.device_id, s.instance, s.value
             FROM s JOIN src USING (rack_id)
+            CROSS JOIN unnest(CAST(:forces AS text[])) AS pin(force)
             -- `force` pins every rack to one source, for a reader comparing
             -- what the probes say against what the servers say. Honoured HERE
             -- as well as in the rows: a percentile taken over a different
             -- population from the average beside it is two answers to one
             -- question.
             WHERE s.key = CASE
-                      WHEN :force <> '' THEN :force
+                      WHEN pin.force <> '' THEN pin.force
                       WHEN src.has_probe  THEN 'ambient_temperature'
                       WHEN src.has_server THEN 'inlet_temperature'
                       ELSE 'network_intake' END
@@ -390,17 +402,18 @@ async def thermal_p90(session: AsyncSession, *, focus_start: datetime,
         -- percentile ranks sensors and a sensor polled twice as often is not
         -- two of them.
         per_sensor AS (
-            SELECT rack_id, avg(value) AS value
-            FROM chosen GROUP BY rack_id, device_id, instance
+            SELECT force, rack_id, avg(value) AS value
+            FROM chosen GROUP BY force, rack_id, device_id, instance
         ),
         located AS (
-            SELECT c.rack_id, rr.room_id, rm.datacenter_id, c.value
+            SELECT c.force, c.rack_id, rr.room_id, rm.datacenter_id, c.value
             FROM per_sensor c
             JOIN rack r      ON r.id  = c.rack_id
             JOIN rack_row rr ON rr.id = r.row_id
             JOIN room rm     ON rm.id = rr.room_id
         )
-        SELECT rack_id::text       AS rack_id,
+        SELECT force,
+               rack_id::text       AS rack_id,
                room_id::text       AS room_id,
                datacenter_id::text AS datacenter_id,
                -- A percentile needs a population to rank. One sensor has no
@@ -414,20 +427,28 @@ async def thermal_p90(session: AsyncSession, *, focus_start: datetime,
                     THEN percentile_cont(0.9) WITHIN GROUP (ORDER BY value)
                END AS p90
         FROM located
-        GROUP BY GROUPING SETS ((rack_id), (room_id), (datacenter_id), ())
+        GROUP BY GROUPING SETS ((force, rack_id), (force, room_id),
+                                (force, datacenter_id), (force))
     """), {"f0": focus_start, "f1": focus_end,
-           "force": force})).mappings().all()
-    out: dict[str, Any] = {"racks": {}, "rooms": {}, "sites": {}, "total": None}
+           "forces": forces})).mappings().all()
+    return _p90_tiers(rows, forces)
+
+
+def _p90_tiers(rows: Any, forces: list[str]) -> dict[str, dict[str, Any]]:
+    """Grouping-set rows as {pin: {"racks", "rooms", "sites", "total"}}."""
+    out: dict[str, dict[str, Any]] = {
+        f: {"racks": {}, "rooms": {}, "sites": {}, "total": None} for f in forces}
     for r in rows:
         p90 = None if r["p90"] is None else float(r["p90"])
+        tiers = out[r["force"]]
         if r["rack_id"] is not None:
-            out["racks"][r["rack_id"]] = p90
+            tiers["racks"][r["rack_id"]] = p90
         elif r["room_id"] is not None:
-            out["rooms"][r["room_id"]] = p90
+            tiers["rooms"][r["room_id"]] = p90
         elif r["datacenter_id"] is not None:
-            out["sites"][r["datacenter_id"]] = p90
+            tiers["sites"][r["datacenter_id"]] = p90
         else:
-            out["total"] = p90
+            tiers["total"] = p90
     return out
 
 
@@ -756,6 +777,112 @@ async def thermal_delta_trend(session: AsyncSession, *, start: datetime,
         GROUP BY b
         ORDER BY b
     """), params)).mappings().all()
+    return [dict(r) for r in rows]
+
+
+async def thermal_trends(session: AsyncSession, *, start: datetime, end: datetime,
+                         bucket: str, source: str, low_c: float, high_c: float,
+                         allowable_c: float) -> list[dict[str, Any]]:
+    """What `thermal_trend`, `thermal_compliance_trend` and
+    `thermal_delta_trend` read, for every room and every intake pin, in one
+    scan. They read the same rows; asked one by one, a page cost three scans,
+    and each room and each pin three more.
+
+    Rows of three kinds, told apart by `kind`:
+
+      intake   per pin, bucket and room: sums and counts over the room's
+               sensors, so a site and the estate are their rooms added up;
+      exhaust  the same for the servers' exhaust. No pin: it has one source;
+      p90      per pin and bucket, at each tier. A percentile does not add up,
+               so it is taken per room, per site (`room` null) and for the
+               estate (both null).
+
+    Each rack's source is chosen once over the window, as in the single reads,
+    and every definition here is theirs: see them for the reasons.
+    """
+    table = _TREND_SOURCE[source]
+    if source == "raw":
+        stamp, mean, peak, weight = "t.ts", "t.value", "t.value", "1"
+    else:
+        stamp, mean, peak, weight = ("t.bucket", "t.avg_value", "t.max_value",
+                                     "t.sample_count")
+    rows = (await session.execute(text(f"""
+        WITH s AS MATERIALIZED (
+            SELECT d.rack_id, rr.room_id, rm.datacenter_id AS site_id,
+                   t.device_id, t.instance, m.key,
+                   time_bucket(:width, {stamp}) AS b,
+                   {mean} AS value, {peak} AS peak, {weight} AS weight
+            FROM {table} t
+            JOIN metric m    ON m.id = t.metric_id
+            JOIN device d    ON d.id = t.device_id
+                            AND d.rack_id IS NOT NULL
+                            AND d.lifecycle <> 'decommissioned'
+            JOIN rack r      ON r.id  = d.rack_id
+            JOIN rack_row rr ON rr.id = r.row_id
+            JOIN room rm     ON rm.id = rr.room_id
+            WHERE m.key IN ('inlet_temperature', 'ambient_temperature',
+                            'exhaust_temperature')
+              AND {stamp} >= :t0 AND {stamp} < :t1
+        ),
+        src AS (
+            SELECT rack_id, bool_or(key = 'ambient_temperature') AS has_probe
+            FROM s WHERE key <> 'exhaust_temperature' GROUP BY rack_id
+        ),
+        -- Which metric speaks for a rack under each pin.
+        speaks AS (
+            SELECT src.rack_id, pin.name AS pin,
+                   CASE WHEN pin.name = 'probes'  THEN 'ambient_temperature'
+                        WHEN pin.name = 'servers' THEN 'inlet_temperature'
+                        WHEN src.has_probe        THEN 'ambient_temperature'
+                        ELSE 'inlet_temperature' END AS key
+            FROM src CROSS JOIN (VALUES ('auto'), ('probes'), ('servers')) AS pin(name)
+        ),
+        per_sensor AS (
+            SELECT rack_id, room_id, site_id, device_id, instance, key, b,
+                   sum(value * weight) AS total, sum(weight) AS weight,
+                   max(peak) AS peak,
+                   count(*) FILTER (WHERE value < :low)::double precision
+                       / count(*) AS below,
+                   count(*) FILTER (WHERE value >= :low AND value <= :high)::double precision
+                       / count(*) AS in_band,
+                   count(*) FILTER (WHERE value > :high AND value <= :allow)::double precision
+                       / count(*) AS warm,
+                   count(*) FILTER (WHERE value > :allow)::double precision
+                       / count(*) AS hot
+            FROM s
+            WHERE value IS NOT NULL
+            GROUP BY rack_id, room_id, site_id, device_id, instance, key, b
+        )
+        SELECT 'intake' AS kind, sp.pin, ps.b,
+               ps.site_id::text AS site, ps.room_id::text AS room,
+               sum(ps.total)::double precision AS total,
+               sum(ps.weight)::double precision AS weight,
+               max(ps.peak)::double precision AS peak,
+               sum(ps.below) AS below, sum(ps.in_band) AS in_band,
+               sum(ps.warm) AS warm, sum(ps.hot) AS hot,
+               sum(ps.total / NULLIF(ps.weight, 0))::double precision AS means,
+               count(*) AS sensors, 0::bigint AS racks,
+               NULL::double precision AS p90
+        FROM per_sensor ps
+        JOIN speaks sp ON sp.rack_id = ps.rack_id AND sp.key = ps.key
+        GROUP BY sp.pin, ps.b, ps.site_id, ps.room_id
+        UNION ALL
+        SELECT 'exhaust', NULL, b, site_id::text, room_id::text,
+               NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+               sum(total / NULLIF(weight, 0))::double precision,
+               count(*), count(DISTINCT rack_id), NULL
+        FROM per_sensor
+        WHERE key = 'exhaust_temperature'
+        GROUP BY b, site_id, room_id
+        UNION ALL
+        SELECT 'p90', sp.pin, s.b, s.site_id::text, s.room_id::text,
+               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0,
+               percentile_cont(0.9) WITHIN GROUP (ORDER BY s.value)
+        FROM s JOIN speaks sp ON sp.rack_id = s.rack_id AND sp.key = s.key
+        GROUP BY GROUPING SETS ((sp.pin, s.b), (sp.pin, s.b, s.site_id),
+                                (sp.pin, s.b, s.room_id))
+    """), {"t0": start, "t1": end, "width": _TREND_WIDTH[bucket], "low": low_c,
+           "high": high_c, "allow": allowable_c})).mappings().all()
     return [dict(r) for r in rows]
 
 
@@ -1225,6 +1352,12 @@ async def thermal_racks_now(session: AsyncSession, *, since: datetime,
 
 async def thermal_p90_now(session: AsyncSession, *,
                           since: datetime, force: str = "") -> dict[str, Any]:
+    """`thermal_p90s_now` for one intake source."""
+    return (await thermal_p90s_now(session, since=since, forces=[force]))[force]
+
+
+async def thermal_p90s_now(session: AsyncSession, *, since: datetime,
+                           forces: list[str]) -> dict[str, dict[str, Any]]:
     """The 90th percentile across SENSORS at this instant, per tier.
 
     Both forms rank sensors: the windowed one collapses each to its mean over
@@ -1264,27 +1397,29 @@ async def thermal_p90_now(session: AsyncSession, *,
             FROM s GROUP BY rack_id
         ),
         chosen AS (
-            SELECT s.rack_id, s.value
+            SELECT pin.force, s.rack_id, s.value
             FROM s JOIN src USING (rack_id)
+            CROSS JOIN unnest(CAST(:forces AS text[])) AS pin(force)
             -- `force` pins every rack to one source, for a reader comparing
             -- what the probes say against what the servers say. Honoured HERE
             -- as well as in the rows: a percentile taken over a different
             -- population from the average beside it is two answers to one
             -- question.
             WHERE s.key = CASE
-                      WHEN :force <> '' THEN :force
+                      WHEN pin.force <> '' THEN pin.force
                       WHEN src.has_probe  THEN 'ambient_temperature'
                       WHEN src.has_server THEN 'inlet_temperature'
                       ELSE 'network_intake' END
         ),
         located AS (
-            SELECT c.rack_id, rr.room_id, rm.datacenter_id, c.value
+            SELECT c.force, c.rack_id, rr.room_id, rm.datacenter_id, c.value
             FROM chosen c
             JOIN rack r      ON r.id  = c.rack_id
             JOIN rack_row rr ON rr.id = r.row_id
             JOIN room rm     ON rm.id = rr.room_id
         )
-        SELECT rack_id::text       AS rack_id,
+        SELECT force,
+               rack_id::text       AS rack_id,
                room_id::text       AS room_id,
                datacenter_id::text AS datacenter_id,
                -- A percentile needs a population to rank. One sensor has no
@@ -1298,20 +1433,10 @@ async def thermal_p90_now(session: AsyncSession, *,
                     THEN percentile_cont(0.9) WITHIN GROUP (ORDER BY value)
                END AS p90
         FROM located
-        GROUP BY GROUPING SETS ((rack_id), (room_id), (datacenter_id), ())
-    """), {"t0": since, "force": force})).mappings().all()
-    out: dict[str, Any] = {"racks": {}, "rooms": {}, "sites": {}, "total": None}
-    for r in rows:
-        p90 = None if r["p90"] is None else float(r["p90"])
-        if r["rack_id"] is not None:
-            out["racks"][r["rack_id"]] = p90
-        elif r["room_id"] is not None:
-            out["rooms"][r["room_id"]] = p90
-        elif r["datacenter_id"] is not None:
-            out["sites"][r["datacenter_id"]] = p90
-        else:
-            out["total"] = p90
-    return out
+        GROUP BY GROUPING SETS ((force, rack_id), (force, room_id),
+                                (force, datacenter_id), (force))
+    """), {"t0": since, "forces": forces})).mappings().all()
+    return _p90_tiers(rows, forces)
 
 
 async def thermal_alarms(session: AsyncSession, *,
