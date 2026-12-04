@@ -69,7 +69,7 @@ export function DeviceAlarms({ deviceId, deviceName, compact = false, view = 'op
 
   const refresh = () => {
     for (const key of [['alarms'], ['alarm'], ['alarm-summary'], ['device-state', deviceId],
-                       ['twin-scene'], ['estate-alarms'], ['dashboard']]) {
+                       ['twin-scene'], ['alarm-board'], ['dashboard']]) {
       qc.invalidateQueries({ queryKey: key });
     }
   };

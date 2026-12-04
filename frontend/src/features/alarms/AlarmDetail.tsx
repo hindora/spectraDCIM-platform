@@ -230,7 +230,7 @@ export function AlarmDetailModal({ alarm: given, onClose, onOpenAlarm }: {
 
   const refresh = () => {
     for (const key of [['alarms'], ['alarm'], ['alarm-context'], ['alarm-summary'],
-                       ['room-conditions'], ['estate-alarms'], ['dashboard'], ['sites-overview']]) {
+                       ['alarm-board'], ['dashboard'], ['sites-overview']]) {
       qc.invalidateQueries({ queryKey: key });
     }
   };

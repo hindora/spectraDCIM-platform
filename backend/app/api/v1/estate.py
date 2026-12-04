@@ -352,12 +352,20 @@ async def alarm_board(
     severity: list[str] | None = Query(None, description="The row's own severity."),
     response_class: list[str] | None = Query(None, description="The row's own class."),
     state: list[str] | None = Query(None, description=(
-        "ACTIVE or ACKNOWLEDGED: of the row, so of the alarm that stands for it.")),
+        "ACTIVE, ACKNOWLEDGED or, for history, CLEARED: of the row, so of the "
+        "alarm that stands for it.")),
     device_type: list[str] | None = Query(None, description=(
         "Rows holding a condition on this kind of device.")),
     alarm_type: list[str] | None = Query(None, description=(
         "Rows holding this condition - on that kind of device, when both are given.")),
-    limit: int = Query(25, ge=1, le=200),
+    detection: list[str] | None = Query(None, description=(
+        "History: rows holding a condition found this way.")),
+    since: date | None = Query(None, description=(
+        "History: the first day (inclusive). With `until`, the rows are what was "
+        "raised in the window, open or over, newest first.")),
+    until: date | None = Query(None, description="History: the last day (inclusive)."),
+    # A screen asks for a page; the CSV asks for everything.
+    limit: int = Query(25, ge=1, le=5000),
     offset: int = Query(0, ge=0),
     session: AsyncSession = Depends(get_session),
     _: Principal = Depends(current_principal),
@@ -376,16 +384,15 @@ async def alarm_board(
                             f"unknown category: {', '.join(unknown)}")
     _uuids("site", [site] if isinstance(site, str) else None)
     _uuids("room", [room] if isinstance(room, str) else None)
-    facets = _facet_params(severity, None, device_type, response_class,
+    facets = _facet_params(severity, detection, device_type, response_class,
                            state, None, alarm_type)
-    return await service.alarm_board(
-        session, categories=list(dict.fromkeys(category)),
-        alarms_only=alarms_only is True,
-        datacenter_id=site if isinstance(site, str) else None,
-        room_id=room if isinstance(room, str) else None,
-        search=(q.strip() or None) if isinstance(q, str) else None,
-        limit=limit if isinstance(limit, int) else 25,
-        offset=offset if isinstance(offset, int) else 0, **facets)
+    try:
+        return await service.alarm_board(
+            session, categories=list(dict.fromkeys(category)), alarms_only=alarms_only,
+            datacenter_id=site, room_id=room, search=(q or "").strip() or None,
+            limit=limit, offset=offset, since=since, until=until, **facets)
+    except ValueError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from None
 
 
 @router.get("/alarm-trend", summary="Conditions raised per day in a scope")

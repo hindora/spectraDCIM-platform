@@ -591,7 +591,7 @@ export function UnitAlarms({ deviceId, deviceName }: { deviceId: string; deviceN
     refetchInterval: 30_000,
   });
   const refresh = () => {
-    for (const key of [['alarms'], ['alarm'], ['alarm-summary'], ['twin-scene'], ['estate-alarms'], ['dashboard']]) {
+    for (const key of [['alarms'], ['alarm'], ['alarm-summary'], ['twin-scene'], ['alarm-board'], ['dashboard']]) {
       qc.invalidateQueries({ queryKey: key });
     }
   };

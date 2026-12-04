@@ -459,6 +459,10 @@ def _returns(value):
 # Everything is derived from racks; rooms are a skeleton the racks fold into.
 
 
+_NO_ALARMS = {"racks": {}, "rooms": {}, "sites": {}, "total": 0,
+              "in_racks": {"rooms": {}, "sites": {}, "total": 0}}
+
+
 @pytest.fixture(autouse=True)
 def _no_thermal_alarms(monkeypatch):
     """Open-condition counts are their own query against the alarm table.
@@ -467,7 +471,7 @@ def _no_thermal_alarms(monkeypatch):
     an estate with nothing open; the tests that are about the counts say so.
     """
     monkeypatch.setattr(estate.repo, "thermal_alarms", _returns(
-        {"racks": {}, "rooms": {}, "sites": {}, "total": 0}))
+        _NO_ALARMS))
 
 
 def _room(room_id: str, dc: str, code: str, *, rack_count=2, name=None,
@@ -1497,13 +1501,14 @@ async def test_a_silent_rack_is_absent_in_now_too(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_alarm_count_lands_on_the_row_that_raised_it(monkeypatch):
-    """A condition is placed where its DEVICE is, and every tier adds up.
+    """A condition is placed where its DEVICE is, and every row counts its panel.
 
     The count and the drill-down take the same category list, so a number an
     operator clicks cannot disagree with the rows behind it.
     """
     monkeypatch.setattr(estate.repo, "thermal_alarms", _returns(
-        {"racks": {"r1": 3}, "rooms": {"a": 5}, "sites": {"dc1": 5}, "total": 5}))
+        {"racks": {"r1": 3}, "rooms": {"a": 5}, "sites": {"dc1": 5}, "total": 5,
+         "in_racks": {"rooms": {"a": 3}, "sites": {"dc1": 3}, "total": 3}}))
     _thermal(monkeypatch, [_room("a", "dc1", "DC1")],
              [_rack("r1", "a", f_sum=2000.0, f_n=100, f_max=24.0, f_in_band=100),
               _rack("r2", "a")])
@@ -1537,7 +1542,7 @@ async def test_an_intake_alarm_on_a_server_is_not_a_thermal_page_count(monkeypat
 
     async def counts(session, **kw):
         seen.update(kw)
-        return {"racks": {}, "rooms": {}, "sites": {}, "total": 0}
+        return _NO_ALARMS
 
     monkeypatch.setattr(estate.repo, "thermal_alarms", counts)
     _thermal(monkeypatch, [_room("a", "dc1", "DC1")], [_rack("r1", "a")])
@@ -2148,7 +2153,8 @@ async def test_power_alarms_split_racks_from_floor_standing_plant(monkeypatch):
         _rack_row("r1", "h", "dc1", "DC1", avg_it=9.5, rated=10.0),
     ]))
     monkeypatch.setattr(estate.repo, "thermal_alarms", _returns(
-        {"racks": {"r1": 1}, "rooms": {"h": 3}, "sites": {"dc1": 3}, "total": 3}))
+        {"racks": {"r1": 1}, "rooms": {"h": 3}, "sites": {"dc1": 3}, "total": 3,
+         "in_racks": {"rooms": {"h": 1}, "sites": {"dc1": 1}, "total": 1}}))
     out = await estate.power(_FakeSession(), live=True)
     assert out["alarm_categories"] == ["power"]
     assert out["racks"][0]["alarms_open"] == 1

@@ -502,27 +502,7 @@ def _thermal_page(reads: dict[str, Any], p90: dict[str, Any], forced: str) -> di
     totals = _fold_total(rooms, rate_hours)
     alarms_open = reads["alarms"]
     _attach_cooling(reads["cooling"], rooms, sites, totals)
-    _attach_count(racks, alarms_open["racks"])
-    _attach_count(rooms, alarms_open["rooms"])
-    _attach_count(sites, alarms_open["sites"])
-    totals["alarms_open"] = alarms_open["total"]
-    # How many of a row's conditions are on something IN a rack.
-    #
-    # A CRAH stands on the floor and belongs to no rack, so a hall can show
-    # two open conditions while every rack under it shows none - correct, and
-    # unreadable without saying which. Every other figure on this page folds
-    # from the racks; this one does not, and the difference is the plant.
-    _in_racks: dict[str, int] = {}
-    for rack in racks:
-        _in_racks[rack["room_id"]] = _in_racks.get(rack["room_id"], 0) + rack["alarms_open"]
-    for room in rooms:
-        room["alarms_in_racks"] = _in_racks.get(room["id"], 0)
-    _by_site: dict[str, int] = {}
-    for room in rooms:
-        _by_site[room["site_id"]] = _by_site.get(room["site_id"], 0) + room["alarms_in_racks"]
-    for site in sites:
-        site["alarms_in_racks"] = _by_site.get(site["id"], 0)
-    totals["alarms_in_racks"] = sum(r["alarms_in_racks"] for r in rooms)
+    _attach_alarms(racks, rooms, sites, totals, alarms_open)
     _attach_envelope(racks, rooms, sites, totals, envelope, skeleton)
     _attach_p90(racks, p90["racks"])
     _attach_p90(rooms, p90["rooms"])
@@ -883,13 +863,24 @@ def _distribution(acc: dict[str, Any]) -> dict[str, float] | None:
     }
 
 
-def _attach_count(rows: list[dict[str, Any]], by_id: dict[str, int]) -> None:
-    """Zero, not absent: a row with nothing open is a fact, and a dash there
+def _attach_alarms(racks: list[dict[str, Any]], rooms: list[dict[str, Any]],
+                   sites: list[dict[str, Any]], totals: dict[str, Any],
+                   counts: dict[str, Any]) -> None:
+    """What is open on every row (`repo.thermal_alarms`), and how much of it is
+    on something in a rack: a CRAH or a UPS stands on the floor, so a hall can
+    show two while every rack under it shows none, and the row has to say so.
+
+    Zero, not absent: a row with nothing open is a fact, and a dash there
     would read as "not counted"."""
-    for r in rows:
-        r["alarms_open"] = int(by_id.get(r["id"], 0))
+    racked = counts["in_racks"]
+    for rack in racks:
         # A rack has nothing under it, so everything it counts is its own.
-        r.setdefault("alarms_in_racks", r["alarms_open"])
+        rack["alarms_open"] = rack["alarms_in_racks"] = int(counts["racks"].get(rack["id"], 0))
+    for tier, rows in (("rooms", rooms), ("sites", sites)):
+        for row in rows:
+            row["alarms_open"] = int(counts[tier].get(row["id"], 0))
+            row["alarms_in_racks"] = int(racked[tier].get(row["id"], 0))
+    totals["alarms_open"], totals["alarms_in_racks"] = counts["total"], racked["total"]
 
 
 def _attach_p90(rows: list[dict[str, Any]], by_id: dict[str, float | None]) -> None:
@@ -1165,25 +1156,7 @@ async def power(session: AsyncSession, *, start: datetime | None = None,
     sites = _fold_power_sites(rooms, inv["site_design_kw"], peaks["sites"])
     totals = _fold_power_total(rooms, racks, peaks["total"])
 
-    _attach_count(racks, alarms["racks"])
-    _attach_count(rooms, alarms["rooms"])
-    _attach_count(sites, alarms["sites"])
-    totals["alarms_open"] = alarms["total"]
-    # How many of a row's conditions are on something IN a rack. A UPS or an
-    # RPP stands on the floor, so a hall can show open power conditions
-    # while every rack under it shows none - correct, and unreadable
-    # without saying which.
-    in_racks: dict[str, int] = {}
-    for rack in racks:
-        in_racks[rack["room_id"]] = in_racks.get(rack["room_id"], 0) + rack["alarms_open"]
-    for room in rooms:
-        room["alarms_in_racks"] = in_racks.get(room["id"], 0)
-    by_site: dict[str, int] = {}
-    for room in rooms:
-        by_site[room["site_id"]] = by_site.get(room["site_id"], 0) + room["alarms_in_racks"]
-    for site in sites:
-        site["alarms_in_racks"] = by_site.get(site["id"], 0)
-    totals["alarms_in_racks"] = sum(r["alarms_in_racks"] for r in rooms)
+    _attach_alarms(racks, rooms, sites, totals, alarms)
 
     # Planning figures: headroom against rating and stranded allocation from
     # the seven-day p95, the energy PUE beside the ratio, and whether a
@@ -1972,8 +1945,12 @@ async def alarm_board(session: AsyncSession, *, categories: list[str],
                       datacenter_id: str | None = None, room_id: str | None = None,
                       search: str | None = None, limit: int = 25, offset: int = 0,
                       alarms_only: bool = False,
+                      since: date | None = None, until: date | None = None,
                       **facets: list[str] | None) -> dict[str, Any]:
     """One page of the live panel: causes and independent alarms, worst first.
+
+    With `since` and `until` (inclusive days), of the history tab instead: the
+    same rows once they are over, newest first.
 
     `total` is the rows the filters leave and `alarms` / `alerts` the
     conditions in them; `all_rows` is the rows with no filter. `facets` is the
@@ -1983,24 +1960,34 @@ async def alarm_board(session: AsyncSession, *, categories: list[str],
     `unknown` when that alarm's row has gone) and how much is under it; an
     alarm row is the condition itself, with its room and site.
     """
-    # An axis of the history tab, and the two halves of a fold: not the rows'.
-    for axis in ("standings", "causes", "detections"):
+    # The two halves of a fold: not the rows'.
+    for axis in ("standings", "causes"):
         facets.pop(axis, None)
-    rows = await repo.alarm_board(session, categories=categories,
-                                  datacenter_id=datacenter_id, room_id=room_id,
-                                  alarms_only=alarms_only,
-                                  search=search, limit=limit, offset=offset, **facets)
+    since_at, until_at = _window(since, until)
+    asked: dict[str, Any] = {
+        "categories": categories, "datacenter_id": datacenter_id, "room_id": room_id,
+        "alarms_only": alarms_only, "search": search, "limit": limit, "offset": offset,
+        **facets}
+    if since_at is not None and until_at is not None:
+        rows = await repo.alarm_history_board(session, since=since_at, until=until_at, **asked)
+    else:
+        asked.pop("detections", None)       # an axis of the history tab
+        rows = await repo.alarm_board(session, **asked)
     # Conditions with no room are in no site's and no room's panel.
     unlocated = 0
     if not (datacenter_id or room_id):
-        away = await repo.unlocated_alarms_by_category(session, categories=categories)
+        away = await repo.unlocated_alarms_by_category(
+            session, categories=categories, since=since_at, until=until_at,
+            lifecycle="all" if since_at else "open")
         unlocated = away["alarms" if alarms_only else "total"]
     items = []
     for r in rows:
         if r["row_kind"] is None:
             continue
         cause = r["row_kind"] == "cause"
-        key = str(r["key"]) if r["key"] is not None else None
+        # A history row's key is its group's name; what it opens is beside it.
+        opens = r["opens"] if "opens" in r else r["key"]
+        key = str(opens) if opens is not None else None
         items.append({
             # A broken link is one condition with two ends, not a cause with
             # one consequence: `link` rows name both devices and do not open.
@@ -2035,6 +2022,9 @@ async def alarm_board(session: AsyncSession, *, categories: list[str],
             "recovering_since": r.get("recovering_since"),
             "peak_n": r.get("peak_n"), "open_n": r.get("open_n"),
             "since": r["since"], "last_seen": r.get("last_seen"),
+            # History: whether it is over, when, and how often it came back.
+            "open": r.get("is_open", True), "ended": r.get("ended"),
+            "times": int(r.get("times") or 1), "first_at": r.get("first_at"),
             "n": int(r["n"]), "alarms": int(r["alarms"]),
             "rooms": int(r["rooms"]), "devices": int(r["devices"]),
             "worst": _SEVERITY_BY_RANK[min(int(r["worst_rank"]), 4)],

@@ -4272,62 +4272,6 @@ export interface UtilPage {
   notes: string[];
 }
 
-export interface AlarmDrillRow {
-  room_id: string;
-  room_name: string;
-  floor: string | null;
-  site_id: string;
-  site_code: string;
-  site_name: string;
-  /** Alarms: what the counter that opened the panel was counting. */
-  qty: number;
-  /** Informational conditions in the same room and category. Context beside
-   *  the alarm count, never added to any total - a room with two cooling
-   *  alarms and forty cooling alerts is a different room from one with two
-   *  and none. */
-  alerts: number;
-  /** Of qty + alerts, what is folded under a cause. */
-  folded?: number;
-  /** Of qty + alerts, and of qty, what is under a cause. */
-  under_cause?: number;
-  under_cause_alarms?: number;
-  /** Distinct devices behind `qty` - the alarms only. */
-  devices: number;
-  /** The same count over both classes, for a panel that lists both. One
-   *  device faulting in two categories is still one device. */
-  devices_all: number;
-  /** The room's version: when its list of conditions last changed shape
-   *  (a raise, a clear, an acknowledgement; not a poll). ISO instant, or
-   *  null for a row with nothing in it. */
-  changed_at: string | null;
-  critical: number;
-  major: number;
-  by_severity: { critical: number; major: number; minor: number; warning: number };
-  by_detection: Record<AlarmDetection, number>;
-  /** Alarms per kind of device, keyed by device_type code. Only the kinds
-   *  present; the labels are on the response's `by_device_type`. */
-  by_device_type: Record<string, number>;
-  /** Distinct devices behind each key of `by_device_type`. */
-  devices_by_type: Record<string, number>;
-  /** Alarms per condition, keyed by alarm_type. Labels are the taxonomy's. */
-  by_condition: Record<string, number>;
-  /** Distinct devices behind each key of `by_condition`, in this room. */
-  devices_by_condition: Record<string, number>;
-  /** Cause, consequence or alone. The live fold: only the open population
-   *  means anything here, since clearing a consequence drops its mark. */
-  by_standing: { cause: number; consequence: number; alone: number };
-  /** Acknowledged or not; `cleared` carries weight only in history. */
-  by_state: { active: number; acknowledged: number; cleared: number };
-}
-
-/** One condition alarming, as the drill lists them, worst first. */
-export interface AlarmDrillCondition {
-  /** alarm_type code - what `alarm_type=` takes back. */
-  key: string;
-  n: number;
-  devices: number;
-}
-
 /** The pressed chips on an alarm panel, as every endpoint behind it takes
  *  them: the drill, and the room list under each row, so the two keep
  *  agreeing. */
@@ -4393,6 +4337,13 @@ export interface AlarmBoardItem {
   response_class: ResponseClass | null;
   /** When the incident opened, the cause's alarm began, or the alarm began. */
   since: string | null;
+  /** With a window: whether it is still open, when it ended, how often it
+   *  came back in the window and when the first of those began. `since` and
+   *  `ended` are the last time's. */
+  open?: boolean;
+  ended?: string | null;
+  times?: number;
+  first_at?: string | null;
   /** An alarm or link row's last report; null on a cause row. */
   last_seen?: string | null;
   /** Kind `link`: the far end of the broken link. */
@@ -4429,8 +4380,8 @@ export interface AlarmBoard {
   all_rows: number;
   /** Severity, class and handled are the row's own. A row counts once in each
    *  device kind and condition under it, so those do not add up to the rows. */
-  facets: Record<'severity' | 'response_class' | 'state' | 'device_type' | 'alarm_type',
-                 AlarmBoardFacet[]>;
+  facets: Record<'severity' | 'response_class' | 'state' | 'device_type' | 'alarm_type'
+                 | 'detection', AlarmBoardFacet[]>;
   /** Open conditions with no room, which no row says. */
   unlocated: number;
   limit: number;
@@ -4452,16 +4403,6 @@ export interface TrendWindow { since: string; until: string }
 const windowQuery = (w?: TrendWindow) =>
   w ? `&since=${w.since}&until=${w.until}` : '';
 
-/** One kind of device alarming, as the drill's third facet row lists it. */
-export interface AlarmDrillKind {
-  /** device_type code - what `device_type=` takes back. */
-  key: string;
-  label: string;
-  /** Alarms on devices of this kind, and the devices behind them. */
-  n: number;
-  devices: number;
-}
-
 export interface AlarmTrend {
   categories: AlarmCategory[];
   days: number;
@@ -4477,47 +4418,6 @@ export interface AlarmTrend {
    *  the bucket's first day. */
   points: { day: string; raised: number }[];
   total: number;
-}
-
-export interface AlarmDrill {
-  categories: AlarmCategory[];
-  /** The facet filters this response was narrowed by; empty when none. */
-  severities: string[];
-  detections: AlarmDetection[];
-  device_types: string[];
-  response_classes: string[];
-  states: string[];
-  standings: string[];
-  alarm_types: string[];
-  rows: AlarmDrillRow[];
-  /** Every open condition in the category, in a room - exactly what the rows
-   *  add up to and exactly what the counter that opened the panel counts. */
-  total: number;
-  /** The actionable part of `total`. */
-  alarms: number;
-  /** Of `total`, what is folded under a cause. */
-  folded?: number;
-  /** Of `total`, and of `alarms`, what is under a cause. */
-  under_cause?: number;
-  under_cause_alarms?: number;
-  /** Platform conditions in this category, which belong to no room and are in
-   *  NEITHER number above. Reported so the panel can name what it is not
-   *  counting and point at the monitoring badge that is. */
-  unlocated: number;
-  /** The alarm part of `unlocated`. */
-  unlocated_alarms: number;
-  /** Folded from the rows above, so the facets and the rows can never be two
-   *  different instants of the estate. Excludes `unlocated` - those have no
-   *  row to face against. */
-  by_severity: { critical: number; major: number; minor: number; warning: number };
-  by_detection: Record<AlarmDetection, number>;
-  /** The kinds of device alarming, worst first - only those present, since
-   *  an IT panel and a power panel share no vocabulary. */
-  by_device_type: AlarmDrillKind[];
-  /** The conditions alarming, worst first - only those present. */
-  by_condition: AlarmDrillCondition[];
-  by_standing: { cause: number; consequence: number; alone: number };
-  by_state: { active: number; acknowledged: number; cleared: number };
 }
 
 export interface RoomKpi {
@@ -6134,27 +6034,17 @@ export const api = {
     request<{ room_id: string; panels: { device_id: string; name: string; meters: PanelMeter[] }[] }>(
       `/estate/rooms/${roomId}/panels`),
 
-  /** One or more categories in one request: a grouped counter is one question,
-   *  and one room must come back as one row. */
-  /** The rooms behind a counter. `lifecycle` is `open` for what the counter
-   *  is counting and `all` for the history behind the same rooms, cleared
-   *  conditions included - one endpoint, one arithmetic, two populations. */
-  estateAlarms: (categories: string[], lifecycle: 'open' | 'all' = 'open',
-                 facets?: AlarmFacets, window?: TrendWindow) =>
-    request<AlarmDrill>(`/estate/alarms?lifecycle=${lifecycle}`
-      + categories.map((c) => `&category=${encodeURIComponent(c)}`).join('')
-      + facetQuery(facets) + windowQuery(window)),
-
   alarmTaxonomy: () => request<AlarmTaxonomy>('/estate/alarm-categories'),
 
-  /** The live panel, one page: causes and independent alarms, worst first. */
+  /** The alarm panel, one page: causes and independent alarms, what is open
+   *  worst first, or with a window what was raised in it newest first. */
   alarmBoard: (categories: string[], facets: AlarmFacets | undefined,
                scope: { site?: string; room?: string } | undefined, alarmsOnly: boolean,
-               q: string, limit: number, offset: number) => {
-    const { standing: _s, cause: _c, detection: _d, ...rest } = facets ?? {};
+               q: string, limit: number, offset: number, window?: TrendWindow) => {
+    const { standing: _s, cause: _c, ...rest } = facets ?? {};
     return request<AlarmBoard>(`/estate/alarm-board?limit=${limit}&offset=${offset}&`
       + categories.map((x) => `category=${encodeURIComponent(x)}`).join('&')
-      + facetQuery(rest)
+      + facetQuery(rest) + windowQuery(window)
       + (scope?.site ? `&site=${encodeURIComponent(scope.site)}` : '')
       + (scope?.room ? `&room=${encodeURIComponent(scope.room)}` : '')
       + (alarmsOnly ? '&alarms_only=true' : '')
@@ -6234,40 +6124,6 @@ export const api = {
       + (scope?.room ? `&room=${encodeURIComponent(scope.room)}` : '')
       + (scope?.site ? `&site=${encodeURIComponent(scope.site)}` : '')
       + windowQuery(window) + facetQuery(facets)),
-
-  /** The conditions behind one row of an alarm panel.
-   *
-   *  Both classes, always. The row above it splits alarms from alerts because
-   *  the split is what an operator triages on; once the row is open the
-   *  question has changed to "what is actually wrong in this room", and
-   *  answering it with half the conditions would make the panel look broken
-   *  against its own alert column.
-   *
-   *  Roots only and open only, the same two filters the roll-up counts with,
-   *  so the expansion adds up to the numbers on the row. */
-  /** Conditions in one room. `states` selects the lifecycle to show: omitted,
-   *  the server answers with the open ones (ACTIVE + ACKNOWLEDGED), which is
-   *  what the roll-up counters are counting. */
-  roomConditions: (roomId: string, categories: string[], states?: string[],
-                   offset = 0, facets?: AlarmFacets,
-                   includeSymptoms = false, window?: TrendWindow,
-                   page?: {
-                     /** Rows per page; the server's cap is 500. */
-                     limit: number;
-                     /** The instant the walk started: rows raised after it are
-                      *  left out, so the pages never shift underneath. */
-                     before?: string;
-                     order: 'triage' | 'recent';
-                   }) =>
-    request<{ items: Alarm[]; total: number }>(
-      `/alarms?limit=${page?.limit ?? 500}&offset=${offset}&with_total=true`
-      + `&room=${encodeURIComponent(roomId)}`
-      + (page ? `&order=${page.order}` : '')
-      + (page?.before ? `&before=${encodeURIComponent(page.before)}` : '')
-      + (includeSymptoms ? '&include_symptoms=true' : '')
-      + categories.map((c) => `&category=${encodeURIComponent(c)}`).join('')
-      + (states ?? []).map((s) => `&state=${encodeURIComponent(s)}`).join('')
-      + facetQuery(facets) + windowQuery(window)),
 
   /** Who this instance belongs to. Unauthenticated on purpose: the shell needs
    *  a name before anybody has signed in. */

@@ -546,7 +546,7 @@ export function Thermal() {
           : inRacks
             ? ` - ${inRacks} in racks, ${onPlant} on floor-standing plant`
             : ` - none in racks, all ${onPlant} on floor-standing plant such as CRAHs`;
-        const label = `${n} open cooling or environmental condition${n === 1 ? '' : 's'} ${where}${split}`;
+        const label = `${n} open cooling or environmental incident${n === 1 ? '' : 's'} or alarm${n === 1 ? '' : 's'} ${where}${split}`;
         // A rack has no drill-down of its own: the panel groups by room, and
         // answering for one rack would mean showing rows that are not it.
         // The row already goes to the rack's elevation, which is where a

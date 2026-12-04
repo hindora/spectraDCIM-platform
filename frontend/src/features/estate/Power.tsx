@@ -472,7 +472,7 @@ export function Power() {
           : inRacks
             ? ` - ${inRacks} in racks, ${onPlant} on floor-standing gear`
             : ` - none in racks, all ${onPlant} on floor-standing gear such as a UPS or a panel`;
-        const label = `${n} open power condition${n === 1 ? '' : 's'} ${where}${split}`;
+        const label = `${n} open power incident${n === 1 ? '' : 's'} or alarm${n === 1 ? '' : 's'} ${where}${split}`;
         if (r.kind === 'rack') return <Tip tip={label}>{n}</Tip>;
         return (
           <Tip tip={`${label} - open them`}>

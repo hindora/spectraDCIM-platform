@@ -237,7 +237,7 @@ CAUSE choice. The Live tab of every alarm panel is one list, worst first:
   value is the rows it leaves, and the heading is the rows too, with the
   alarms and alerts in them beside it. They used to pick conditions, so MAJOR
   listed a CRITICAL incident, and a panel of one row was headed 499. `Found
-  by` is on History only, where the filters still count conditions.
+  by` is on History only.
 - An incident is shown as one only once it is a cascade: its common alarm
   is up (consequences on three devices, `CASCADE_MIN_DEVICES`, the ISA-18.2
   flood point). Before that its row is its root alarm - "CHL1-DC1-CP:
@@ -253,7 +253,13 @@ CAUSE choice. The Live tab of every alarm panel is one list, worst first:
   incident's lead is inside its row at every stage. Operator's call, same
   day, after the network room's last two hot CPUs were listed one by one
   while their incident was still open.
-- History keeps the room table: a cleared condition has no live cause.
+- History is the same table (2026-12-04, replacing the rooms): what was raised
+  in the window, newest first, with when it began, how long it lasted and
+  whether it is over. An incident holds everything it ever held, as its page
+  does. Anything else is one row per device and condition, saying how many
+  times it came back. The conditions in the rows add up to the trend chart.
+- The ALARMS cells on Thermal and Power count these rows too, so a cell is
+  the length of the list it opens.
 - The counters and cells print the length of this list (operator's call,
   same day: IT read 0 during the plant failure while its panel listed the
   two incidents). Each condition maps to the row that says it
@@ -262,7 +268,7 @@ CAUSE choice. The Live tab of every alarm panel is one list, worst first:
   strip group in one DISTINCT, never summed from the categories, so a cause
   reaching cooling and environmental is one Cooling row. The number of
   conditions under a cause stays on the line beneath.
-- Live CSV download went with the room table; History still has it.
+- History's CSV is its rows, every one the filters leave.
 
 ## 6. Edge cases
 

@@ -306,6 +306,61 @@ def test_a_filter_picks_rows_and_a_menu_leaves_its_own_out():
     assert out["items"] == [] and out["total"] == 0 and out["facets"] == {}
 
 
+def test_history_is_the_same_rows_once_they_are_over():
+    """One chiller failure was one row on Live and hundreds of alarms over
+    four rooms on History."""
+    import asyncio
+    from datetime import UTC, date, datetime
+
+    import pytest
+
+    from app.services import estate as svc
+    t0, t1 = datetime(2026, 12, 1, 9, tzinfo=UTC), datetime(2026, 12, 1, 10, tzinfo=UTC)
+    s = _BoardSession([
+        _board_row(row_kind="cause", key="inc-1", opens="inc-1", is_incident=True, n=494,
+                   alarms=262, title="CHL1-DC1-CP: chiller", since=t0, ended=t1, is_open=False,
+                   times=1, first_at=t0),
+        _board_row(key="d1:ups_output_overload", opens="a9", since=t1, ended=None, is_open=True,
+                   times=6, n=6, first_at=t0)])
+    week = {"since": date(2026, 12, 1), "until": date(2026, 12, 7)}
+    out = asyncio.run(svc.alarm_board(s, categories=["cooling"], detections=["state"],
+                                      states=["cleared"], **week))
+    inc, flap = out["items"]
+    assert (inc["kind"], inc["key"], inc["open"], inc["ended"]) == ("incident", "inc-1", False, t1)
+    # A row that came back six times opens its latest.
+    assert (flap["kind"], flap["key"], flap["open"], flap["times"]) == ("alarm", "a9", True, 6)
+    assert s.params["until"] == datetime(2026, 12, 8, tzinfo=UTC)     # the last day whole
+    base = s.sql[s.sql.index("base AS ("):s.sql.index("kinds AS (")]
+    # Everything the incident ever held, the incident page's rule.
+    for held in ("incident_id", "released_from_incident", "held ha"):
+        assert held in base
+    assert "ORDER BY since DESC, key" in s.sql and "k.detection = ANY" in s.sql
+    with pytest.raises(ValueError):
+        asyncio.run(svc.alarm_board(s, categories=["cooling"], since=week["since"]))
+
+
+def test_a_thermal_or_power_cell_is_the_length_of_the_list_it_opens():
+    import asyncio
+
+    from app.repositories import estate as repo
+
+    def row(tier, n, racked=0, own=0, **ids):
+        return {"device_id": None, "rack_id": None, "room_id": None, "datacenter_id": None,
+                "n": n, "in_racks": racked, "own": own, "tier": tier, **ids}
+    s = _CauseSession([row(0b1111, 1, 1), row(0b1101, 1, 1, datacenter_id="dc"),
+                       row(0b1011, 1, 1, room_id="hall"), row(0b0111, 1, 1, rack_id="r1"),
+                       row(0b0111, 1),                         # outside any rack: no rack's
+                       row(0b1110, 1, 0, 3, device_id="chl1"),
+                       row(0b1110, 1, 1, 0, device_id="s1")])
+    got = asyncio.run(repo.thermal_alarms(s, categories=["cooling"]))
+    assert (got["total"], got["sites"], got["rooms"], got["racks"]) == (
+        1, {"dc": 1}, {"hall": 1}, {"r1": 1})
+    assert got["in_racks"] == {"rooms": {"hall": 1}, "sites": {"dc": 1}, "total": 1}
+    assert got["devices"] == {"chl1": 3}                       # its own, not what it suffers
+    from app.core.alert_taxonomy import board_key_sql
+    assert board_key_sql("a") in s.sql
+
+
 def test_an_alarms_panel_leaves_alerts_out_before_the_rows_are_made():
     """Its counter counts rows over the alarm class, so the panel must too; a
     filter on the row's class would keep an incident whose alarms are over."""

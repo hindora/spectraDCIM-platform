@@ -155,7 +155,7 @@ export function IncidentPage() {
   const ack = useMutation({
     mutationFn: () => api.acknowledgeAlarm(q.data!.ack!.alarm_id),
     onSuccess: () => {
-      for (const key of [['anomaly-incident'], ['alarms'], ['alarm'], ['estate-alarms'], ['alarm-board']]) {
+      for (const key of [['anomaly-incident'], ['alarms'], ['alarm'], ['alarm-board']]) {
         qc.invalidateQueries({ queryKey: key });
       }
     },

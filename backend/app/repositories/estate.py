@@ -1441,72 +1441,72 @@ async def thermal_p90s_now(session: AsyncSession, *, since: datetime,
 
 async def thermal_alarms(session: AsyncSession, *,
                          categories: list[str]) -> dict[str, Any]:
-    """Open thermal conditions per rack, room, site and estate.
+    """What is open per rack, room, site and estate: the rows its panel lists.
 
-    Counted by CATEGORY, and by the same categories the drill-down opens
-    with, so the number on a row and the rows behind it can never disagree -
-    a count an operator cannot reconcile with what a click shows is worse
-    than no count.
+    Counted by CATEGORY, and by the key and the categories the drill-down
+    groups with (`board_key_sql`), so the number on a row is the length of the
+    list it opens: an incident is one, however many conditions it has there.
+    It used to count conditions that stood on their own, and a site with one
+    chiller incident read 5 over a panel of one row.
 
-    A condition is placed where its DEVICE is: a probe or a server in a rack
-    counts against that rack, a CRAH or an air handler standing on the floor
-    counts against its room. Both roll up to the site, so a room's figure
-    includes what its racks are raising and what nothing in a rack is.
+    Placed where the DEVICE is: a probe or a server in a rack counts against
+    that rack, a CRAH standing on the floor against its room. One incident
+    over forty racks is one in each and one in the room, so the tiers do not
+    add up, and `in_racks` says how many of a room's, a site's or the
+    estate's rows touch something in a rack: the rest are floor-standing plant
+    alone.
 
     Returns {"devices": {id: n}, "racks": {...}, "rooms": {...},
-    "sites": {...}, "total": n}. The device level is what lets a cooling
-    unit say whether anybody has been told about it, using the same
-    predicate and the same categories as the rows above it - so the units
-    in a hall add up to the hall's figure instead of meaning something
-    slightly different.
+    "sites": {...}, "total": n, "in_racks": {"rooms", "sites", "total"}}.
+    The device level is the unit's own open conditions, consequences left out:
+    whether anybody has been told about that machine.
     """
-    rows = (await session.execute(text("""
-        WITH located AS (
-            SELECT a.id,
-                   d.id AS device_id,
-                   d.rack_id,
-                   COALESCE(rr.room_id, d.room_id) AS room_id,
-                   COALESCE(rm.datacenter_id, rm2.datacenter_id) AS datacenter_id
+    rows = (await session.execute(text(f"""
+        WITH {_DEV_CTE},
+        located AS (
+            SELECT a.device_id, d.rack_id, dev.room_id, dev.datacenter_id,
+                   a.is_symptom, {board_key_sql('a')} AS bkey
             FROM alarm a
-            JOIN device d      ON d.id = a.device_id
-            LEFT JOIN rack r   ON r.id = d.rack_id
-            LEFT JOIN rack_row rr ON rr.id = r.row_id
-            LEFT JOIN room rm  ON rm.id = rr.room_id
-            LEFT JOIN room rm2 ON rm2.id = d.room_id
-            -- The same population the drill-down shows, to the predicate:
-            -- open is "not cleared", not "active", and a symptom is a
-            -- consequence of a root condition rather than a second thing to
-            -- answer. Counting either differently gives a number that does
-            -- not survive being clicked.
+            JOIN dev      ON dev.device_id = a.device_id
+            JOIN device d ON d.id = a.device_id
+            -- The board's own population, to the predicate.
             WHERE a.state <> 'CLEARED'
               AND a.shelved_reason IS NULL
-              AND a.is_symptom = false
+              AND NOT {restatement_sql('a')}
               AND a.category = ANY(:cats)
-              AND d.lifecycle <> 'decommissioned'
+              AND dev.room_id IS NOT NULL
         )
         SELECT device_id::text     AS device_id,
                rack_id::text       AS rack_id,
                room_id::text       AS room_id,
                datacenter_id::text AS datacenter_id,
-               count(*)            AS n
+               count(DISTINCT bkey)                                     AS n,
+               count(DISTINCT bkey) FILTER (WHERE rack_id IS NOT NULL)  AS in_racks,
+               count(*) FILTER (WHERE NOT is_symptom)                   AS own,
+               GROUPING(rack_id, room_id, datacenter_id, device_id)     AS tier
         FROM located
         GROUP BY GROUPING SETS ((device_id), (rack_id), (room_id),
                                 (datacenter_id), ())
     """), {"cats": list(categories)})).mappings().all()
-    out: dict[str, Any] = {"devices": {}, "racks": {}, "rooms": {},
-                           "sites": {}, "total": 0}
+    out: dict[str, Any] = {"devices": {}, "racks": {}, "rooms": {}, "sites": {}, "total": 0,
+                           "in_racks": {"rooms": {}, "sites": {}, "total": 0}}
+    # By what each row was grouped by, not by which id is set: the group of
+    # everything outside a rack has no id either, and is not the estate.
     for r in rows:
-        n = int(r["n"] or 0)
-        if r["device_id"] is not None:
-            out["devices"][r["device_id"]] = n
-        elif r["rack_id"] is not None:
-            out["racks"][r["rack_id"]] = n
-        elif r["room_id"] is not None:
-            out["rooms"][r["room_id"]] = n
-        elif r["datacenter_id"] is not None:
+        n, racked = int(r["n"] or 0), int(r["in_racks"] or 0)
+        if r["tier"] == 0b1110:
+            if r["own"]:
+                out["devices"][r["device_id"]] = int(r["own"])
+        elif r["tier"] == 0b0111:
+            if r["rack_id"] is not None:
+                out["racks"][r["rack_id"]] = n
+        elif r["tier"] == 0b1011:
+            out["rooms"][r["room_id"]], out["in_racks"]["rooms"][r["room_id"]] = n, racked
+        elif r["tier"] == 0b1101:
             out["sites"][r["datacenter_id"]] = n
+            out["in_racks"]["sites"][r["datacenter_id"]] = racked
         else:
-            out["total"] = n
+            out["total"], out["in_racks"]["total"] = n, racked
     return out
 
 
@@ -2655,6 +2655,120 @@ def _rank(expr: str) -> str:
             f"WHEN 'MINOR' THEN 2 WHEN 'WARNING' THEN 3 ELSE 4 END)")
 
 
+def _board_tail(params: dict[str, Any], *, order: str,
+                severities: list[str] | None = None,
+                response_classes: list[str] | None = None,
+                states: list[str] | None = None,
+                device_types: list[str] | None = None,
+                alarm_types: list[str] | None = None,
+                detections: list[str] | None = None,
+                search: str | None = None) -> str:
+    """The end of an alarm board's query: which of its rows the filters leave,
+    how many each menu value would, and one page of them.
+
+    Both tabs end in it, so a filter means one thing on both. It reads three
+    CTEs: `board` (the rows), `base` (the conditions, by `bkey`) and `kinds`
+    (what is under each row). Binds its own parameters into `params`.
+    """
+    def picks(column: str, name: str, values: list[str] | None) -> str:
+        if not values:
+            return "true"
+        params[name] = values
+        return f"{column} = ANY(CAST(:{name} AS text[]))"
+
+    of_kind = picks("k.device_type", "device_types", device_types)
+    of_type = picks("k.alarm_type", "alarm_types", alarm_types)
+    of_way = picks("k.detection", "detections", detections)
+    # What is under a row, each menu's own test left out of its own counts.
+    inside = {"device_type": of_kind, "alarm_type": of_type, "detection": of_way}
+    # One test per menu, each a column of `f`, so a menu's counts can leave
+    # its own out.
+    tests = {
+        "severity": picks("b.severity_word", "severities",
+                          [x.upper() for x in severities or []]),
+        "response_class": picks("b.row_class", "response_classes", response_classes),
+        "state": picks("b.handled", "states", [x.upper() for x in states or []]),
+        "under": "true" if not (device_types or alarm_types or detections) else (
+            "EXISTS (SELECT 1 FROM kinds k WHERE k.key = b.key AND "
+            + " AND ".join(inside.values()) + ")"),
+        "search": "true",
+    }
+    if search:
+        params["q"] = f"%{search}%"
+        tests["search"] = """(
+            b.label ILIKE :q OR replace(b.label, '_', ' ') ILIKE :q
+            OR EXISTS (SELECT 1 FROM jsonb_array_elements(b.machines) m
+                        WHERE m->>'name' ILIKE :q)
+            OR b.key IN (
+                SELECT x.bkey FROM base x
+                  JOIN device d      ON d.id = x.device_id
+                  JOIN room rm       ON rm.id = x.room_id
+                  JOIN datacenter dc ON dc.id = x.datacenter_id
+                 WHERE concat_ws(' ', d.name, x.alarm_type, replace(x.alarm_type, '_', ' '),
+                                 rm.name, dc.code) ILIKE :q))"""
+
+    def passing(but: str = "") -> str:
+        return " AND ".join(f"f.ok_{name}" for name in tests if name != but)
+
+    def own(name: str, column: str) -> str:
+        """A menu of something each row has one of."""
+        return f"""'{name}', COALESCE((
+            SELECT jsonb_agg(jsonb_build_object('key', c.key, 'n', c.n) ORDER BY c.n DESC, c.key)
+              FROM (SELECT f.{column} AS key, count(*) AS n FROM f
+                     WHERE {passing(name)} GROUP BY f.{column}) c), '[]'::jsonb)"""
+
+    def under(name: str) -> str:
+        """A menu of what is under the rows: a row is counted once in each
+        value it holds, so these do not add up to the rows."""
+        other = " AND ".join(v for k, v in inside.items() if k != name)
+        return f"""'{name}', COALESCE((
+            SELECT jsonb_agg(jsonb_build_object('key', c.key, 'label', c.label, 'n', c.n)
+                             ORDER BY c.n DESC, c.key)
+              FROM (SELECT k.{name} AS key, count(DISTINCT k.key) AS n,
+                           max({"k.type_label" if name == "device_type" else "NULL::text"})
+                               AS label
+                      FROM kinds k JOIN f ON f.key = k.key
+                     WHERE {passing("under")} AND {other} AND k.{name} IS NOT NULL
+                     GROUP BY k.{name}) c), '[]'::jsonb)"""
+
+    return f"""named AS (
+            SELECT board.*,
+                   (ARRAY['CRITICAL', 'MAJOR', 'MINOR', 'WARNING', 'INFO'])
+                       [LEAST(worst_rank, 4) + 1] AS severity_word,
+                   COALESCE(ui_class, CASE WHEN alarms > 0 THEN '{ALARM}'
+                                           ELSE '{ALERT}' END) AS row_class
+            FROM board
+        ),
+        f AS MATERIALIZED (
+            SELECT b.*, {", ".join(f"{sql} AS ok_{name}" for name, sql in tests.items())}
+            FROM named b
+        ),
+        counts AS (
+            SELECT count(*) FILTER (WHERE {passing()})                 AS total,
+                   COALESCE(sum(f.n) FILTER (WHERE {passing()}), 0)      AS total_n,
+                   COALESCE(sum(f.alarms) FILTER (WHERE {passing()}), 0) AS total_alarms,
+                   count(*) AS all_rows,
+                   jsonb_build_object(
+                       {own("severity", "severity_word")},
+                       {own("response_class", "row_class")},
+                       {own("state", "handled")},
+                       {under("device_type")},
+                       {under("alarm_type")},
+                       {under("detection")}) AS facets
+            FROM f
+        ),
+        page AS (
+            SELECT *, row_number() OVER (ORDER BY {order}) AS place
+            FROM f WHERE {passing()}
+            ORDER BY {order}
+            LIMIT :limit OFFSET :offset
+        )
+        SELECT p.*, c.total, c.total_n, c.total_alarms, c.all_rows, c.facets
+        FROM counts c LEFT JOIN page p ON true
+        ORDER BY p.place
+"""
+
+
 async def alarm_board(session: AsyncSession, *,
                       categories: list[str],
                       severities: list[str] | None = None,
@@ -2721,62 +2835,9 @@ async def alarm_board(session: AsyncSession, *,
     if alarms_only:
         scope += f" AND a.response_class = '{ALARM}'"
 
-    def picks(column: str, name: str, values: list[str] | None) -> str:
-        if not values:
-            return "true"
-        params[name] = values
-        return f"{column} = ANY(CAST(:{name} AS text[]))"
-
-    of_kind = picks("k.device_type", "device_types", device_types)
-    of_type = picks("k.alarm_type", "alarm_types", alarm_types)
-    # One test per menu, each a column of `f`, so a menu's counts can leave
-    # its own out.
-    tests = {
-        "severity": picks("b.severity_word", "severities",
-                          [x.upper() for x in severities or []]),
-        "response_class": picks("b.row_class", "response_classes", response_classes),
-        "state": picks("b.handled", "states", [x.upper() for x in states or []]),
-        "under": "true" if not (device_types or alarm_types) else (
-            f"EXISTS (SELECT 1 FROM kinds k WHERE k.key = b.key AND {of_kind} AND {of_type})"),
-        "search": "true",
-    }
-    if search:
-        params["q"] = f"%{search}%"
-        tests["search"] = """(
-            b.label ILIKE :q OR replace(b.label, '_', ' ') ILIKE :q
-            OR EXISTS (SELECT 1 FROM jsonb_array_elements(b.machines) m
-                        WHERE m->>'name' ILIKE :q)
-            OR b.key IN (
-                SELECT x.bkey FROM base x
-                  JOIN device d      ON d.id = x.device_id
-                  JOIN room rm       ON rm.id = x.room_id
-                  JOIN datacenter dc ON dc.id = x.datacenter_id
-                 WHERE concat_ws(' ', d.name, x.alarm_type, replace(x.alarm_type, '_', ' '),
-                                 rm.name, dc.code) ILIKE :q))"""
-
-    def passing(but: str = "") -> str:
-        return " AND ".join(f"f.ok_{name}" for name in tests if name != but)
-
-    def own(name: str, column: str) -> str:
-        """A menu of something each row has one of."""
-        return f"""'{name}', COALESCE((
-            SELECT jsonb_agg(jsonb_build_object('key', c.key, 'n', c.n) ORDER BY c.n DESC, c.key)
-              FROM (SELECT f.{column} AS key, count(*) AS n FROM f
-                     WHERE {passing(name)} GROUP BY f.{column}) c), '[]'::jsonb)"""
-
-    def under(name: str, other: str) -> str:
-        """A menu of what is under the rows: a row is counted once in each
-        value it holds, so these do not add up to the rows."""
-        return f"""'{name}', COALESCE((
-            SELECT jsonb_agg(jsonb_build_object('key', c.key, 'label', c.label, 'n', c.n)
-                             ORDER BY c.n DESC, c.key)
-              FROM (SELECT k.{name} AS key, count(DISTINCT k.key) AS n,
-                           max({"k.type_label" if name == "device_type" else "NULL::text"})
-                               AS label
-                      FROM kinds k JOIN f ON f.key = k.key
-                     WHERE {passing("under")} AND {other}
-                     GROUP BY k.{name}) c), '[]'::jsonb)"""
-
+    tail = _board_tail(params, order="worst_rank, (row_kind <> 'cause'), n DESC, since DESC, key",
+                       severities=severities, response_classes=response_classes, states=states,
+                       device_types=device_types, alarm_types=alarm_types, search=search)
     rows = (await session.execute(text(f"""
         WITH {_DEV_CTE},
         base AS (
@@ -2798,7 +2859,7 @@ async def alarm_board(session: AsyncSession, *,
         ),
         -- What is wrong under each row, and on what kind of device.
         kinds AS (
-            SELECT DISTINCT x.bkey AS key, x.device_type, x.alarm_type,
+            SELECT DISTINCT x.bkey AS key, x.device_type, x.alarm_type, NULL::text AS detection,
                    dt.display_name AS type_label
             FROM base x LEFT JOIN device_type dt ON dt.code::text = x.device_type
             WHERE x.alarm_type <> 'cascade_incident'
@@ -2924,39 +2985,162 @@ async def alarm_board(session: AsyncSession, *,
             JOIN datacenter dc ON dc.id = b.datacenter_id
             WHERE NOT g.is_cause
         ),
-        named AS (
-            SELECT board.*,
-                   (ARRAY['CRITICAL', 'MAJOR', 'MINOR', 'WARNING', 'INFO'])
-                       [LEAST(worst_rank, 4) + 1] AS severity_word,
-                   COALESCE(ui_class, CASE WHEN alarms > 0 THEN '{ALARM}'
-                                           ELSE '{ALERT}' END) AS row_class
-            FROM board
+        {tail}
+    """), params)).mappings().all()
+    return [dict(r) for r in rows]
+
+
+async def alarm_history_board(session: AsyncSession, *,
+                              categories: list[str],
+                              since: datetime, until: datetime,
+                              datacenter_id: str | None = None,
+                              room_id: str | None = None,
+                              alarms_only: bool = False,
+                              limit: int = 25, offset: int = 0,
+                              **filters: Any) -> list[dict[str, Any]]:
+    """The history tab, one page: what happened in a window, newest first.
+
+    The live board's rows, once they are over. An incident is one row holding
+    everything it ever held (the incident page's rule: by the stamp an alarm
+    keeps after it clears, by the one left when the incident let it go, and by
+    the membership array for incidents older than either). Anything else is
+    one row per device and condition however often it came back: a port that
+    flapped forty times is one fact, with forty in it. What was folded beneath
+    an alarm is in that alarm's row.
+
+    A repeated row speaks for its latest time round - the open one if there is
+    one - so `since` and `ended` are that one's, `times` how many there were
+    and `first_at` when the first began.
+
+    The window is on when a condition was RAISED, as the trend chart's is, so
+    the conditions in the rows add up to its bars. Filters, menus and the
+    counts are the live board's (`_board_tail`), with how a condition was
+    found beside them; handled has a third answer here, over.
+    """
+    params: dict[str, Any] = {"categories": categories, "limit": limit, "offset": offset}
+    scope = _window_clause(since, until, params)
+    if datacenter_id:
+        scope += " AND dev.datacenter_id = CAST(:dc AS uuid)"
+        params["dc"] = datacenter_id
+    if room_id:
+        scope += " AND dev.room_id = CAST(:room AS uuid)"
+        params["room"] = room_id
+    if alarms_only:
+        scope += f" AND a.response_class = '{ALARM}'"
+
+    def incident(alias: str, array: str) -> str:
+        return (f"COALESCE({alias}.incident_id, "
+                f"CASE WHEN {alias}.state = 'CLEARED' THEN {alias}.released_from_incident END, "
+                f"CASE WHEN {alias}.alarm_type = 'cascade_incident' "
+                f"THEN CAST({alias}.attributes->>'incident_id' AS uuid) END, {array}.inc)")
+
+    tail = _board_tail(params, order="since DESC, key", **filters)
+    rows = (await session.execute(text(f"""
+        WITH {_DEV_CTE},
+        held AS (
+            SELECT DISTINCT ON (m.id) m.id, i.id AS inc
+            FROM anomaly_incident i CROSS JOIN LATERAL unnest(i.member_alarm_ids) AS m(id)
+            ORDER BY m.id, i.opened_at DESC
         ),
-        f AS MATERIALIZED (
-            SELECT b.*, {", ".join(f"{sql} AS ok_{name}" for name, sql in tests.items())}
-            FROM named b
+        base AS (
+            SELECT a.id, a.alarm_type, a.severity::text AS severity, a.response_class,
+                   a.detection, a.first_seen, a.state::text AS state,
+                   a.device_id, dev.room_id, dev.datacenter_id,
+                   dev.device_type::text AS device_type,
+                   i.id AS inc, COALESCE(r.id, a.id) AS episode,
+                   CASE WHEN i.id IS NOT NULL THEN i.id::text
+                        ELSE COALESCE(r.device_id, a.device_id)::text || ':'
+                             || COALESCE(r.alarm_type, a.alarm_type) END AS bkey
+            FROM alarm a
+            JOIN dev ON dev.device_id = a.device_id
+            LEFT JOIN held ha ON ha.id = a.id
+            -- What it was folded beneath, whose row it is then in.
+            LEFT JOIN alarm r ON r.id = a.root_cause_alarm_id AND a.is_symptom
+            LEFT JOIN held hr ON hr.id = r.id
+            LEFT JOIN anomaly_incident i
+                   ON i.id = COALESCE({incident("a", "ha")}, {incident("r", "hr")})
+            WHERE a.shelved_reason IS NULL
+              AND NOT {restatement_sql('a')}
+              AND a.category = ANY(:categories)
+              AND dev.room_id IS NOT NULL
+              {scope}
         ),
-        counts AS (
-            SELECT count(*) FILTER (WHERE {passing()})                 AS total,
-                   COALESCE(sum(f.n) FILTER (WHERE {passing()}), 0)      AS total_n,
-                   COALESCE(sum(f.alarms) FILTER (WHERE {passing()}), 0) AS total_alarms,
-                   count(*) AS all_rows,
-                   jsonb_build_object(
-                       {own("severity", "severity_word")},
-                       {own("response_class", "row_class")},
-                       {own("state", "handled")},
-                       {under("device_type", of_type)},
-                       {under("alarm_type", of_kind)}) AS facets
-            FROM f
+        kinds AS (
+            SELECT DISTINCT x.bkey AS key, x.device_type, x.alarm_type, x.detection,
+                   dt.display_name AS type_label
+            FROM base x LEFT JOIN device_type dt ON dt.code::text = x.device_type
+            WHERE x.alarm_type <> 'cascade_incident'
         ),
-        page AS (
-            SELECT * FROM f WHERE {passing()}
-            ORDER BY worst_rank, (row_kind <> 'cause'), n DESC, since DESC, key
-            LIMIT :limit OFFSET :offset
-        )
-        SELECT p.*, c.total, c.total_n, c.total_alarms, c.all_rows, c.facets
-        FROM counts c LEFT JOIN page p ON true
-        ORDER BY p.worst_rank, (p.row_kind <> 'cause'), p.n DESC, p.since DESC, p.key
+        grp AS (
+            SELECT bkey AS key, inc, count(*) AS n,
+                   count(*) FILTER (WHERE response_class = '{ALARM}') AS alarms,
+                   count(DISTINCT room_id) AS rooms, count(DISTINCT device_id) AS devices,
+                   min({_rank('severity')}) AS worst_rank, min(first_seen) AS first_at,
+                   bool_or(state <> 'CLEARED') AS any_open,
+                   count(DISTINCT episode) AS times,
+                   (array_agg(episode ORDER BY (state <> 'CLEARED') DESC, first_seen DESC))[1]
+                       AS latest
+            FROM base
+            GROUP BY bkey, inc
+        ),
+        board AS (
+            SELECT CASE WHEN g.n > g.times OR i.id IS NOT NULL THEN 'cause'
+                        ELSE 'alarm' END AS row_kind,
+                   g.key, g.n, g.alarms, g.rooms, g.devices,
+                   -- An incident reads its own peak, as on the live board.
+                   CASE WHEN w.named AND i.evidence->>'peak' IS NOT NULL
+                        THEN {_rank("i.evidence->>'peak'")}
+                        ELSE g.worst_rank END AS worst_rank,
+                   COALESCE(i.opened_at, r.first_seen, g.first_at) AS since,
+                   CASE WHEN i.id IS NOT NULL THEN i.resolved_at
+                        WHEN NOT g.any_open THEN COALESCE(r.cleared_at, r.last_seen) END AS ended,
+                   CASE WHEN i.id IS NOT NULL THEN i.state = 'open'
+                        ELSE g.any_open END AS is_open,
+                   CASE WHEN i.id IS NULL THEN g.times ELSE 1 END AS times, g.first_at,
+                   w.named AS is_incident,
+                   CASE WHEN w.named THEN i.title END AS title,
+                   -- What the row opens: its incident, or its latest alarm.
+                   CASE WHEN w.named THEN i.id ELSE r.id END::text AS opens,
+                   r.alarm_type, r.severity::text AS severity,
+                   rd.id::text AS device_id, rd.name AS device_name,
+                   lrm.id::text AS room_id, lrm.name AS room_name, dc.code AS site_code,
+                   r.state::text AS state, r.message, r.instance, r.response_class,
+                   r.last_seen,
+                   CASE WHEN w.named THEN i.evidence->>'peak_class' END AS ui_class,
+                   CASE WHEN w.named THEN (
+                       SELECT jsonb_agg(jsonb_build_object('id', md.id::text, 'name', md.name)
+                                        ORDER BY m.ord)
+                         FROM jsonb_array_elements_text(
+                                  COALESCE(i.evidence->'machines', '[]'::jsonb))
+                              WITH ORDINALITY AS m(id, ord)
+                         JOIN device md ON md.id::text = m.id) END AS machines,
+                   concat_ws(' ', CASE WHEN w.named THEN i.title END, rd.name, r.alarm_type,
+                             dc.code) AS label,
+                   CASE WHEN NOT (CASE WHEN i.id IS NOT NULL THEN i.state = 'open'
+                                       ELSE g.any_open END) THEN 'CLEARED'
+                        WHEN CASE WHEN e.on THEN e.acked ELSE r.state = 'ACKNOWLEDGED' END
+                        THEN 'ACKNOWLEDGED' ELSE 'ACTIVE' END AS handled
+            FROM grp g
+            LEFT JOIN anomaly_incident i ON i.id = g.inc
+            LEFT JOIN LATERAL (
+                SELECT true AS on,
+                       x.state = 'ACKNOWLEDGED' OR x.acknowledged_at IS NOT NULL AS acked
+                  FROM alarm x
+                 WHERE x.alarm_type = 'cascade_incident'
+                   AND x.attributes->>'incident_id' = i.id::text
+                 ORDER BY (x.state <> 'CLEARED') DESC, x.first_seen DESC
+                 LIMIT 1) e ON i.id IS NOT NULL
+            -- Named an incident once it was a cascade. One from before there
+            -- was an alarm to say so is one by its size.
+            CROSS JOIN LATERAL (
+                SELECT i.id IS NOT NULL AND (e.on IS TRUE OR g.devices >= 3) AS named) w
+            LEFT JOIN alarm r        ON r.id = COALESCE(i.root_alarm_id, g.latest)
+            LEFT JOIN device rd      ON rd.id = r.device_id
+            LEFT JOIN dev ldev       ON ldev.device_id = rd.id
+            LEFT JOIN room lrm       ON lrm.id = ldev.room_id
+            LEFT JOIN datacenter dc  ON dc.id = COALESCE(ldev.datacenter_id, i.datacenter_id)
+        ),
+        {tail}
     """), params)).mappings().all()
     return [dict(r) for r in rows]
 
