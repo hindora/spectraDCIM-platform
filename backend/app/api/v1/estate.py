@@ -344,21 +344,27 @@ async def alarm_board(
         "One or more of: " + ", ".join(CATEGORIES) + ", as for /alarms.")),
     site: str | None = Query(None, description="Only this site (datacenter id)."),
     room: str | None = Query(None, description="Only this room."),
+    alarms_only: bool = Query(False, description=(
+        "Leave alerts out, as the counter of what needs a response does.")),
     q: str | None = Query(None, max_length=120, description=(
-        "Only rows whose incident title, device, condition, room or site "
-        "contains this.")),
-    severity: list[str] | None = Query(None, description="As for /alarms."),
-    detection: list[str] | None = Query(None, description="As for /alarms."),
-    device_type: list[str] | None = Query(None, description="As for /alarms."),
-    response_class: list[str] | None = Query(None, description="As for /alarms."),
-    state: list[str] | None = Query(None, description="As for /alarms."),
-    alarm_type: list[str] | None = Query(None, description="As for /alarms."),
+        "Only rows whose incident title, failed machines, or any device, "
+        "condition, room or site under them contains this.")),
+    severity: list[str] | None = Query(None, description="The row's own severity."),
+    response_class: list[str] | None = Query(None, description="The row's own class."),
+    state: list[str] | None = Query(None, description=(
+        "ACTIVE or ACKNOWLEDGED: of the row, so of the alarm that stands for it.")),
+    device_type: list[str] | None = Query(None, description=(
+        "Rows holding a condition on this kind of device.")),
+    alarm_type: list[str] | None = Query(None, description=(
+        "Rows holding this condition - on that kind of device, when both are given.")),
     limit: int = Query(25, ge=1, le=200),
     offset: int = Query(0, ge=0),
     session: AsyncSession = Depends(get_session),
     _: Principal = Depends(current_principal),
 ) -> dict:
     """Every cause and every alarm that stands on its own, worst first.
+
+    The filters pick rows, and `facets` counts the rows behind each value.
 
     A cause row's `key` is what /alarms and /estate/alarms take back as
     `cause=`, so it opens to the rooms and conditions it counted. Paged in
@@ -370,10 +376,11 @@ async def alarm_board(
                             f"unknown category: {', '.join(unknown)}")
     _uuids("site", [site] if isinstance(site, str) else None)
     _uuids("room", [room] if isinstance(room, str) else None)
-    facets = _facet_params(severity, detection, device_type, response_class,
+    facets = _facet_params(severity, None, device_type, response_class,
                            state, None, alarm_type)
     return await service.alarm_board(
         session, categories=list(dict.fromkeys(category)),
+        alarms_only=alarms_only is True,
         datacenter_id=site if isinstance(site, str) else None,
         room_id=room if isinstance(room, str) else None,
         search=(q.strip() or None) if isinstance(q, str) else None,

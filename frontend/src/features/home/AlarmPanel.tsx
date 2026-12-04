@@ -19,7 +19,9 @@
  */
 
 import { Fragment, useEffect, useRef, useState } from 'react';
-import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData, useQueries, useQuery, useQueryClient, type UseQueryResult,
+} from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
   api,
@@ -27,6 +29,7 @@ import {
   type AlarmCategory,
   type AlarmDetection,
   type AlarmDrill,
+  type AlarmBoard,
   type AlarmBoardItem,
   type AlarmDrillRow,
   type AlarmTaxonomy,
@@ -450,33 +453,19 @@ const boardNew = (i: AlarmBoardItem, after?: string) => i.kind === 'alarm'
  *  and then its conditions; an independent alarm is a row of its own and
  *  opens to its detail. So a plant failure is two rows, and the UPS that
  *  failed for its own reasons during it is the third, not the 1,269th. */
-function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, newAfter, expected,
-                      onOpen }: {
-  categories: AlarmCategory[]; scope?: PanelScope; alarmsOnly?: boolean;
-  facets: Facets; search: string; refresh: number | false; newAfter?: string;
+function BoardTable({ board, loading, alarmsOnly, filtering, search, page, pageSize, newAfter,
+                      expected, onPage, onSize, onOpen }: {
+  /** The panel's own read: its heading and menus count the same answer. */
+  board: UseQueryResult<AlarmBoard>; loading: boolean;
+  alarmsOnly?: boolean; filtering: boolean; search: string;
+  page: number; pageSize: number; newAfter?: string;
   /** See `AlarmPanel`. */
   expected?: number;
+  onPage: (page: number) => void; onSize: (size: number) => void;
   onOpen: (a: Alarm) => void;
 }) {
-  const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState(25);
-  const q = search.trim();
-  // An alarms-only panel lists the alarm class; everything else reads the
-  // panel's own chips.
-  const chips: Facets = { ...facets, standing: [], cause: [],
-    ...(alarmsOnly ? { response_class: ['alarm'] } : {}) };
-  useEffect(() => { setPage(0); }, [q, facetKey(chips).join('|')]);
-  const board = useQuery({
-    queryKey: ['alarm-board', ...categories, scope?.kind ?? '', scope?.id ?? '',
-               ...facetKey(chips), q, page, pageSize],
-    queryFn: () => api.alarmBoard(categories, chips, scope
-      ? (scope.kind === 'site' ? { site: scope.id } : { room: scope.id }) : undefined,
-      q, pageSize, page * pageSize),
-    refetchInterval: refresh,
-    placeholderData: keepPreviousData,
-  });
   const { data, error } = board;
-  const loading = useSwitching(board);
+  const q = search.trim();
   const keyOf = (i: AlarmBoardItem) => `${i.kind}:${i.key ?? 'none'}`;
   const openAlarm = (id: string | null) => {
     if (id) void api.alarm(id).then(onOpen).catch(() => undefined);
@@ -484,10 +473,15 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  // Rows cleared while the reader was on the last page: go to the one that is
+  // last now.
+  const past = Boolean(data) && !board.isPlaceholderData && page >= pageCount;
+  useEffect(() => { if (past) onPage(pageCount - 1); }, [past, pageCount, onPage]);
   if (error) return <Notice tone="error">Could not load the open conditions.</Notice>;
   // A counter that read zero has answered already; this read only checks it.
   if (total === 0 && (!loading || (!data && expected === 0))) {
     return <p className="muted">{q ? `Nothing matches “${search}”.`
+      : filtering ? 'Nothing open matches these filters.'
       : 'Nothing open here. Cleared conditions are under History.'}</p>;
   }
   return (
@@ -617,8 +611,8 @@ function BoardTable({ categories, scope, alarmsOnly, facets, search, refresh, ne
         <Pagination page={page + 1} pageSize={pageSize} shown={items.length}
                     total={total} hasNext={page < pageCount - 1}
                     noun={total === 1 ? 'row' : 'rows'}
-                    onPage={(n) => setPage(n - 1)}
-                    onSize={(n) => { setPageSize(n); setPage(0); }} />
+                    onPage={(n) => onPage(n - 1)}
+                    onSize={onSize} />
       </div>
     </>
   );
@@ -694,17 +688,20 @@ type SortKey = 'room' | 'site' | 'qty' | 'alerts' | 'devices';
  *  cell, not as the cell's colour: the control's colour says "pressed",
  *  the dot says "critical", and neither has to be read from the other.
  *
- *  The counts are ALWAYS the unfiltered population, so a pressed cell can
- *  be compared with its neighbours and un-pressed; the rows below are the
- *  narrowed one. Cells in one strip combine as OR, the two strips as AND,
- *  and the server does the arithmetic for both. */
-function FacetMenu({ id, label, entries, on, onToggle, onClear, tip, hue, open, onOpen }: {
+ *  A menu's counts are under the OTHER menus and never its own, so a pressed
+ *  value can be compared with its neighbours and un-pressed. Values in one
+ *  menu combine as OR, the menus as AND, and the server does the arithmetic.
+ *  On the live tab a count is the rows the value leaves; on history it is
+ *  conditions, because there the rows are rooms. */
+function FacetMenu({ id, label, entries, on, onToggle, onClear, tip, hue, parts = true, open, onOpen }: {
   id: string; label: string; entries: { key: string; label: string; n: number }[];
   on: string[]; onToggle: (key: string) => void; onClear: () => void;
   /** What a value means, on hover - the taxonomy's own words. */
   tip?: (key: string) => string | undefined;
   /** Whether a value carries a severity dot. */
   hue?: boolean;
+  /** Whether the values add up to something worth printing. */
+  parts?: boolean;
   open: boolean; onOpen: (open: boolean) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -751,7 +748,7 @@ function FacetMenu({ id, label, entries, on, onToggle, onClear, tip, hue, open, 
       {open && (
         <div className="facet-pop" id={id} role="group" aria-label={`${label} filter`}>
           <div className="fp-head">
-            <span>{label}<b>{total.toLocaleString()}</b></span>
+            <span>{label}{parts && <b>{total.toLocaleString()}</b>}</span>
             {pressed.length > 0 && (
               <button type="button" className="fp-clear" onClick={onClear}>Clear</button>
             )}
@@ -916,19 +913,35 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, exp
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, openAlarm]);
 
-  // One query, however many categories the counter covers. Asking per category
+  // The live tab is the board: causes and independent alarms in one list. One
+  // read says the rows, the heading over them and the count beside each menu
+  // value. The menus used to count conditions from another read, so a panel
+  // of one incident was headed 499 and offered 216 criticals.
+  const board = !history;
+  const term = search.trim();
+  const boardQ = useQuery({
+    queryKey: ['alarm-board', ...categories, scope?.kind ?? '', scope?.id ?? '',
+               alarmsOnly ? 'alarms' : '', ...facetKey(facets), term, page, pageSize],
+    queryFn: () => api.alarmBoard(categories, facets, scope
+      ? (scope.kind === 'site' ? { site: scope.id } : { room: scope.id }) : undefined,
+      Boolean(alarmsOnly), term, pageSize, page * pageSize),
+    enabled: board,
+    refetchInterval: refresh,
+    placeholderData: keepPreviousData,
+  });
+  const boardWaits = useSwitching(boardQ);
+  const live = boardQ.data;
+
+  // History: one query, however many categories the counter covers. Asking per category
   // and stitching the answers together in the browser gave one room two rows
   // and no honest way to count its devices - a device faulting in two domains
   // is one device, and only the database can say so.
-  // The tab is part of the key: live and history are two populations of the
-  // same rooms, and the server does the arithmetic for whichever is asked.
   // This one is UNFILTERED: what a row's chips count while nothing else
   // is pressed.
   const wholeQ = useQuery({
     queryKey: ['estate-alarms', tab, ...categories, ...wkey],
-    queryFn: () => api.estateAlarms(categories, history ? 'all' : 'open', undefined, win),
-    enabled: askable,
-    refetchInterval: refresh,
+    queryFn: () => api.estateAlarms(categories, 'all', undefined, win),
+    enabled: history && askable,
     placeholderData: (prev) => prev,
   });
   const { data: whole, error } = wholeQ;
@@ -936,16 +949,15 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, exp
   // headline and the device counts come from here then.
   const narrowedQ = useQuery({
     queryKey: ['estate-alarms', tab, ...categories, ...wkey, ...facetKey(facets)],
-    queryFn: () => api.estateAlarms(categories, history ? 'all' : 'open', facets, win),
-    enabled: filtering && askable,
-    refetchInterval: refresh,
+    queryFn: () => api.estateAlarms(categories, 'all', facets, win),
+    enabled: history && filtering && askable,
     placeholderData: (prev) => prev,
   });
   const { data: narrowed } = narrowedQ;
   const data = filtering ? narrowed : whole;
   const wholeWaits = useSwitching(wholeQ);
   const narrowedWaits = useSwitching(narrowedQ);
-  const switching = filtering ? narrowedWaits : wholeWaits;
+  const switching = board ? boardWaits : filtering ? narrowedWaits : wholeWaits;
 
   // Each row's chips count every OTHER row's filter and never their own:
   // press Server and the conditions narrow to what servers raise, while
@@ -961,9 +973,8 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, exp
       const others: Facets = { ...facets, [row]: [] };
       return {
         queryKey: ['estate-alarms', tab, ...categories, ...wkey, ...facetKey(others)],
-        queryFn: () => api.estateAlarms(categories, history ? 'all' : 'open', others, win),
-        enabled: askable,
-        refetchInterval: refresh,
+        queryFn: () => api.estateAlarms(categories, 'all', others, win),
+        enabled: history && askable,
         placeholderData: (prev: AlarmDrill | undefined) => prev,
       };
     }),
@@ -1005,8 +1016,8 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, exp
   const alarms = scope
     ? all.reduce((n, r) => n + r.qty, 0)
     : (data?.alarms ?? 0);
-  const total = alarmsOnly ? alarms : totalAll;
-  const unlocated = scope ? 0
+  const total = board ? (live?.total ?? 0) : alarmsOnly ? alarms : totalAll;
+  const unlocated = board ? (live?.unlocated ?? 0) : scope ? 0
     : alarmsOnly ? (data?.unlocated_alarms ?? 0) : (data?.unlocated ?? 0);
 
   // The alert column belongs to a panel about a domain, not to one about what
@@ -1117,9 +1128,11 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, exp
   }));
   const classTip = (key: string) =>
     taxonomy?.response_classes.find((c) => c.key === key)?.description;
-  // The live tab is the board: causes and independent alarms in one list.
-  const board = !history;
-  const quiet = board && !data && !error && expected === 0;
+  const quiet = board && !live && !boardQ.error && expected === 0;
+  const known = board ? Boolean(live) : Boolean(data);
+  // A search narrows the live rows on the server; on history it only picks
+  // among the rooms already here.
+  const narrowing = filtering || (board && term !== '');
   // Whether anybody has it. A fixed vocabulary; the counts are the rows' own.
   const stateRows = rowsFor('state');
   const states = STATES.map((s) => ({
@@ -1133,8 +1146,8 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, exp
   // them; everything else as the response keyed it.
   const menu = (row: keyof Facets, label: string,
                 entries: { key: string; label: string; n: number }[],
-                tip?: (key: string) => string | undefined, hue?: boolean) => (
-    <FacetMenu id={`facet-${row}`} label={label} entries={entries} hue={hue}
+                tip?: (key: string) => string | undefined, hue?: boolean, parts?: boolean) => (
+    <FacetMenu id={`facet-${row}`} label={label} entries={entries} hue={hue} parts={parts}
                on={facets[row]}
                onToggle={(k) => toggleFacet(row, row === 'severity' ? k.toUpperCase() : k)}
                onClear={() => clearFacet(row)}
@@ -1142,6 +1155,21 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, exp
                open={openFacet === row}
                onOpen={(o) => setOpenFacet(o ? row : null)} />
   );
+
+  // The live tab's menus: rows, as the board counted them.
+  const boardMenu = (row: keyof AlarmBoard['facets'],
+                     labelOf: (key: string, label?: string | null) => string) => {
+    const found = live?.facets[row] ?? [];
+    const gone = facets[row].filter((k) => !found.some((e) => e.key === k));
+    return [...found.map((e) => ({ key: e.key, label: labelOf(e.key, e.label), n: e.n })),
+            ...gone.map((key) => ({ key, label: labelOf(key), n: 0 }))];
+  };
+  const boardSeverity = [...SEVERITIES, 'info'].map((key) => ({
+    key, label: key.toUpperCase(),
+    n: live?.facets.severity.find((e) => e.key === key.toUpperCase())?.n ?? 0,
+  }));
+  const boardStates = boardMenu('state', (key) =>
+    STATES.find((s) => s.key === key.toLowerCase())?.label ?? key);
 
   function toggleFacet(row: keyof Facets, key: string) {
     setFacets((f) => {
@@ -1158,7 +1186,7 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, exp
 
   // What the headline is "of" while a filter is pressed: the same figure it
   // would show with nothing pressed, so the two numbers are the same kind.
-  const wholeTotal = !whole ? 0
+  const wholeTotal = board ? (live?.all_rows ?? 0) : !whole ? 0
     : scope
       ? rowsOf(whole).reduce((n, r) => n + r.qty + (alarmsOnly ? 0 : r.alerts), 0)
       : (alarmsOnly ? whole.alarms : whole.total);
@@ -1263,21 +1291,24 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, exp
                 <CategoryGlyph kind={meta.glyph} size={20} />
               </span>
               {title}{scope ? ` in ${scope.label}` : ''}:
-              <span className="count"> {quiet ? 0 : switching ? <LineSkeleton width={28} /> : data ? total : '—'}</span>
+              <span className="count"> {quiet ? 0 : switching ? <LineSkeleton width={28} /> : known ? total.toLocaleString() : '—'}</span>
               {/* Filtered, the headline says what it is a share of; the
                   strips below say which share. */}
-              {data && filtering && (
+              {known && narrowing && (
                 <span className="of-which filtered">
                   of {wholeTotal.toLocaleString()} · filtered
                 </span>
               )}
-              {(data || quiet) && !filtering && !alarmsOnly && (
+              {data && history && !filtering && !alarmsOnly && (
                 <span className="of-which">
-                  {history
-                    ? `${alarms} raised as alarm${alarms === 1 ? '' : 's'}`
-                    : alarms > 0
-                      ? `${alarms} needing a response`
-                      : 'none needing a response'}
+                  {`${alarms} raised as alarm${alarms === 1 ? '' : 's'}`}
+                </span>
+              )}
+              {/* The rows are causes; this is how much is under them. */}
+              {board && live && live.all_rows > 0 && !narrowing && !switching && !alarmsOnly && (
+                <span className={`of-which${live.alarms > 0 ? '' : ' filtered'}`}>
+                  {`${live.alarms.toLocaleString()} alarm${live.alarms === 1 ? '' : 's'}, `
+                   + `${live.alerts.toLocaleString()} alert${live.alerts === 1 ? '' : 's'}`}
                 </span>
               )}
             </h2>
@@ -1350,12 +1381,34 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, exp
                 </div>
               )}
               <span className="facet-label">Filter</span>
-              {menu('severity', 'Severity', severity, (k) => `Only ${k} conditions`, true)}
-              {!alarmsOnly && menu('response_class', 'Class', classes, classTip)}
-              {menu('state', 'Handled', states, fixedTip(STATES))}
-              {menu('detection', 'Found by', detections, detectionTip)}
-              {menu('device_type', 'Device', kinds, kindTip)}
-              {menu('alarm_type', 'Condition', conditions, conditionTip)}
+              {board ? (
+                /* What the rows are, then what is under them. How a thing was
+                   found does not help answer it, so that is history's. Whether
+                   it is handled is a choice only once somebody has handled
+                   something. */
+                <>
+                  {menu('severity', 'Severity', boardSeverity, (k) => `Only rows marked ${k}`, true)}
+                  {!alarmsOnly && menu('response_class', 'Class', boardMenu('response_class', (key) =>
+                    taxonomy?.response_classes.find((c) => c.key === key)?.label ?? key), classTip)}
+                  {(boardStates.length > 1 || facets.state.length > 0)
+                    && menu('state', 'Handled', boardStates,
+                            (key) => STATES.find((s) => s.key === key.toLowerCase())?.tip)}
+                  {menu('device_type', 'Device', boardMenu('device_type',
+                    (key, label) => label ?? humanise(key)), undefined, false, false)}
+                  {menu('alarm_type', 'Condition', boardMenu('alarm_type', conditionLabel),
+                        (key) => taxonomy?.conditions.find((x) => x.key === key)?.detail,
+                        false, false)}
+                </>
+              ) : (
+                <>
+                  {menu('severity', 'Severity', severity, (k) => `Only ${k} conditions`, true)}
+                  {!alarmsOnly && menu('response_class', 'Class', classes, classTip)}
+                  {menu('state', 'Handled', states, fixedTip(STATES))}
+                  {menu('detection', 'Found by', detections, detectionTip)}
+                  {menu('device_type', 'Device', kinds, kindTip)}
+                  {menu('alarm_type', 'Condition', conditions, conditionTip)}
+                </>
+              )}
               {filtering && (
                 <button type="button" className="facet-clear-all"
                         onClick={() => { setFacets(NO_FACETS); setPage(0); }}>
@@ -1389,11 +1442,12 @@ export function AlarmPanel({ categories, title, scope, alarmsOnly, newAfter, exp
             )
           )}
 
-          {/* Asked beside the counts above, not after them. */}
           {board && (
-            <BoardTable categories={categories} scope={scope} alarmsOnly={alarmsOnly}
-                        facets={facets} search={search} refresh={refresh}
-                        newAfter={newAfter} expected={expected} onOpen={setOpenAlarm} />
+            <BoardTable board={boardQ} loading={boardWaits} alarmsOnly={alarmsOnly}
+                        filtering={filtering} search={search} page={page} pageSize={pageSize}
+                        newAfter={newAfter} expected={expected} onPage={setPage}
+                        onSize={(n) => { setPageSize(n); setPage(0); }}
+                        onOpen={setOpenAlarm} />
           )}
           {board && <ShelvedList onOpen={setOpenAlarm} />}
 

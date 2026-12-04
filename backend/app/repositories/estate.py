@@ -2658,13 +2658,13 @@ def _rank(expr: str) -> str:
 async def alarm_board(session: AsyncSession, *,
                       categories: list[str],
                       severities: list[str] | None = None,
-                      detections: list[str] | None = None,
                       device_types: list[str] | None = None,
                       response_classes: list[str] | None = None,
                       states: list[str] | None = None,
                       alarm_types: list[str] | None = None,
                       datacenter_id: str | None = None,
                       room_id: str | None = None,
+                      alarms_only: bool = False,
                       search: str | None = None,
                       limit: int = 25, offset: int = 0) -> list[dict[str, Any]]:
     """The live alarm panel, one page: every cause and every alarm that
@@ -2688,7 +2688,27 @@ async def alarm_board(session: AsyncSession, *,
     just tripped reads as the chiller.
 
     Located conditions only. One query, paged in the database over a total
-    order, so a page is stable between fetches; `total` rides on every row.
+    order, so a page is stable between fetches.
+
+    The filters pick ROWS, and a row's figures are the same whichever picked
+    it. Severity, class and handled are the row's own, the ones it prints; an
+    incident is handled when the alarm that stands for it has been (the
+    incident page's rule). A device kind and a condition are what is UNDER the
+    row, and asked together they mean one condition: a down link ON a switch.
+    The correlator's common alarm is how an incident is named, not something
+    that is wrong, so it is neither. `search` reads the row and all under it.
+
+    They used to pick conditions before the grouping, so MAJOR listed a
+    CRITICAL incident for the major alarms inside it.
+
+    `alarms_only` is the panel's population, not a filter: alerts are left out
+    before the grouping, as the counter that opens that panel leaves them out.
+
+    Every row returned carries the counts of the whole answer: `total` and its
+    conditions, the same before any filter (`all_*`), and `facets`, the rows
+    each menu value would leave - under the other menus and not its own, so
+    the value beside the pressed one can still be read. A page with nothing on
+    it is one row with no `row_kind`.
     """
     params: dict[str, Any] = {"categories": categories, "limit": limit, "offset": offset}
     scope = ""
@@ -2698,16 +2718,72 @@ async def alarm_board(session: AsyncSession, *,
     if room_id:
         scope += " AND dev.room_id = CAST(:room AS uuid)"
         params["room"] = room_id
-    where_q = ""
+    if alarms_only:
+        scope += f" AND a.response_class = '{ALARM}'"
+
+    def picks(column: str, name: str, values: list[str] | None) -> str:
+        if not values:
+            return "true"
+        params[name] = values
+        return f"{column} = ANY(CAST(:{name} AS text[]))"
+
+    of_kind = picks("k.device_type", "device_types", device_types)
+    of_type = picks("k.alarm_type", "alarm_types", alarm_types)
+    # One test per menu, each a column of `f`, so a menu's counts can leave
+    # its own out.
+    tests = {
+        "severity": picks("b.severity_word", "severities",
+                          [x.upper() for x in severities or []]),
+        "response_class": picks("b.row_class", "response_classes", response_classes),
+        "state": picks("b.handled", "states", [x.upper() for x in states or []]),
+        "under": "true" if not (device_types or alarm_types) else (
+            f"EXISTS (SELECT 1 FROM kinds k WHERE k.key = b.key AND {of_kind} AND {of_type})"),
+        "search": "true",
+    }
     if search:
-        where_q = "WHERE label ILIKE :q"
         params["q"] = f"%{search}%"
+        tests["search"] = """(
+            b.label ILIKE :q OR replace(b.label, '_', ' ') ILIKE :q
+            OR EXISTS (SELECT 1 FROM jsonb_array_elements(b.machines) m
+                        WHERE m->>'name' ILIKE :q)
+            OR b.key IN (
+                SELECT x.bkey FROM base x
+                  JOIN device d      ON d.id = x.device_id
+                  JOIN room rm       ON rm.id = x.room_id
+                  JOIN datacenter dc ON dc.id = x.datacenter_id
+                 WHERE concat_ws(' ', d.name, x.alarm_type, replace(x.alarm_type, '_', ' '),
+                                 rm.name, dc.code) ILIKE :q))"""
+
+    def passing(but: str = "") -> str:
+        return " AND ".join(f"f.ok_{name}" for name in tests if name != but)
+
+    def own(name: str, column: str) -> str:
+        """A menu of something each row has one of."""
+        return f"""'{name}', COALESCE((
+            SELECT jsonb_agg(jsonb_build_object('key', c.key, 'n', c.n) ORDER BY c.n DESC, c.key)
+              FROM (SELECT f.{column} AS key, count(*) AS n FROM f
+                     WHERE {passing(name)} GROUP BY f.{column}) c), '[]'::jsonb)"""
+
+    def under(name: str, other: str) -> str:
+        """A menu of what is under the rows: a row is counted once in each
+        value it holds, so these do not add up to the rows."""
+        return f"""'{name}', COALESCE((
+            SELECT jsonb_agg(jsonb_build_object('key', c.key, 'label', c.label, 'n', c.n)
+                             ORDER BY c.n DESC, c.key)
+              FROM (SELECT k.{name} AS key, count(DISTINCT k.key) AS n,
+                           max({"k.type_label" if name == "device_type" else "NULL::text"})
+                               AS label
+                      FROM kinds k JOIN f ON f.key = k.key
+                     WHERE {passing("under")} AND {other}
+                     GROUP BY k.{name}) c), '[]'::jsonb)"""
+
     rows = (await session.execute(text(f"""
         WITH {_DEV_CTE},
         base AS (
             SELECT a.id, a.alarm_type, a.severity::text AS severity, a.response_class,
                    a.first_seen, a.last_seen, a.state::text AS state, a.message, a.instance,
                    a.device_id, dev.room_id, dev.datacenter_id,
+                   dev.device_type::text AS device_type,
                    {board_key_sql('a')} AS bkey
             FROM alarm a
             JOIN dev ON dev.device_id = a.device_id
@@ -2718,9 +2794,14 @@ async def alarm_board(session: AsyncSession, *,
                         AND rs.alarm_type = a.alarm_type))
               AND a.category = ANY(:categories)
               AND dev.room_id IS NOT NULL
-              {_facet_clauses(severities, detections, params, device_types,
-                              response_classes, states, None, alarm_types)}
               {scope}
+        ),
+        -- What is wrong under each row, and on what kind of device.
+        kinds AS (
+            SELECT DISTINCT x.bkey AS key, x.device_type, x.alarm_type,
+                   dt.display_name AS type_label
+            FROM base x LEFT JOIN device_type dt ON dt.code::text = x.device_type
+            WHERE x.alarm_type <> 'cascade_incident'
         ),
         grp AS (
             SELECT bkey AS key, count(*) AS n,
@@ -2797,7 +2878,9 @@ async def alarm_board(session: AsyncSession, *,
                          JOIN device md ON md.id::text = m.id) END AS machines,
                    COALESCE(CASE WHEN e.on THEN i.title END,
                             rd.name || ' ' || r.alarm_type || COALESCE(' ' || pd.name, ''),
-                            i.title, '') AS label
+                            i.title, '') AS label,
+                   CASE WHEN CASE WHEN e.on THEN e.acked ELSE r.state = 'ACKNOWLEDGED' END
+                        THEN 'ACKNOWLEDGED' ELSE 'ACTIVE' END AS handled
             FROM grp g
             LEFT JOIN anomaly_incident i ON i.id = g.key
             -- Named an incident once it has been a cascade: its common alarm
@@ -2805,9 +2888,12 @@ async def alarm_board(session: AsyncSession, *,
             -- alarm is raised with, not from `incident_id`: the stamp lets go
             -- of that the pass before the common alarm clears.
             LEFT JOIN LATERAL (
-                SELECT true AS on FROM alarm x
+                SELECT true AS on,
+                       x.state = 'ACKNOWLEDGED' OR x.acknowledged_at IS NOT NULL AS acked
+                  FROM alarm x
                  WHERE x.alarm_type = 'cascade_incident'
                    AND x.attributes->>'incident_id' = i.id::text
+                 ORDER BY (x.state <> 'CLEARED') DESC, x.first_seen DESC
                  LIMIT 1) e ON i.id IS NOT NULL
             LEFT JOIN alarm r            ON r.id = CASE WHEN i.id IS NULL THEN g.key
                                                         ELSE i.root_alarm_id END
@@ -2829,19 +2915,48 @@ async def alarm_board(session: AsyncSession, *,
                    b.state, b.message, b.instance, b.response_class, b.last_seen,
                    NULL::text, NULL::text, NULL::text,
                    NULL::text, NULL::text, NULL::int, NULL::int, NULL::jsonb,
-                   d.name || ' ' || b.alarm_type || ' ' || rm.name || ' ' || dc.code
+                   d.name || ' ' || b.alarm_type || ' ' || rm.name || ' ' || dc.code,
+                   b.state
             FROM grp g
             JOIN base b        ON b.id = g.key
             JOIN device d      ON d.id = b.device_id
             JOIN room rm       ON rm.id = b.room_id
             JOIN datacenter dc ON dc.id = b.datacenter_id
             WHERE NOT g.is_cause
+        ),
+        named AS (
+            SELECT board.*,
+                   (ARRAY['CRITICAL', 'MAJOR', 'MINOR', 'WARNING', 'INFO'])
+                       [LEAST(worst_rank, 4) + 1] AS severity_word,
+                   COALESCE(ui_class, CASE WHEN alarms > 0 THEN '{ALARM}'
+                                           ELSE '{ALERT}' END) AS row_class
+            FROM board
+        ),
+        f AS MATERIALIZED (
+            SELECT b.*, {", ".join(f"{sql} AS ok_{name}" for name, sql in tests.items())}
+            FROM named b
+        ),
+        counts AS (
+            SELECT count(*) FILTER (WHERE {passing()})                 AS total,
+                   COALESCE(sum(f.n) FILTER (WHERE {passing()}), 0)      AS total_n,
+                   COALESCE(sum(f.alarms) FILTER (WHERE {passing()}), 0) AS total_alarms,
+                   count(*) AS all_rows,
+                   jsonb_build_object(
+                       {own("severity", "severity_word")},
+                       {own("response_class", "row_class")},
+                       {own("state", "handled")},
+                       {under("device_type", of_type)},
+                       {under("alarm_type", of_kind)}) AS facets
+            FROM f
+        ),
+        page AS (
+            SELECT * FROM f WHERE {passing()}
+            ORDER BY worst_rank, (row_kind <> 'cause'), n DESC, since DESC, key
+            LIMIT :limit OFFSET :offset
         )
-        SELECT *, count(*) OVER () AS total
-        FROM board
-        {where_q}
-        ORDER BY worst_rank, (row_kind <> 'cause'), n DESC, since DESC, key
-        LIMIT :limit OFFSET :offset
+        SELECT p.*, c.total, c.total_n, c.total_alarms, c.all_rows, c.facets
+        FROM counts c LEFT JOIN page p ON true
+        ORDER BY p.worst_rank, (p.row_kind <> 'cause'), p.n DESC, p.since DESC, p.key
     """), params)).mappings().all()
     return [dict(r) for r in rows]
 

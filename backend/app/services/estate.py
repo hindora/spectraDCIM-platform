@@ -1971,20 +1971,34 @@ async def alarm_causes(session: AsyncSession, *, categories: list[str],
 async def alarm_board(session: AsyncSession, *, categories: list[str],
                       datacenter_id: str | None = None, room_id: str | None = None,
                       search: str | None = None, limit: int = 25, offset: int = 0,
+                      alarms_only: bool = False,
                       **facets: list[str] | None) -> dict[str, Any]:
     """One page of the live panel: causes and independent alarms, worst first.
+
+    `total` is the rows the filters leave and `alarms` / `alerts` the
+    conditions in them; `all_rows` is the rows with no filter. `facets` is the
+    rows behind each menu value (see the repository).
 
     A cause row says what it is (`incident`, a `fold` beneath an alarm, or
     `unknown` when that alarm's row has gone) and how much is under it; an
     alarm row is the condition itself, with its room and site.
     """
-    facets.pop("standings", None)
-    facets.pop("causes", None)
+    # An axis of the history tab, and the two halves of a fold: not the rows'.
+    for axis in ("standings", "causes", "detections"):
+        facets.pop(axis, None)
     rows = await repo.alarm_board(session, categories=categories,
                                   datacenter_id=datacenter_id, room_id=room_id,
+                                  alarms_only=alarms_only,
                                   search=search, limit=limit, offset=offset, **facets)
+    # Conditions with no room are in no site's and no room's panel.
+    unlocated = 0
+    if not (datacenter_id or room_id):
+        away = await repo.unlocated_alarms_by_category(session, categories=categories)
+        unlocated = away["alarms" if alarms_only else "total"]
     items = []
     for r in rows:
+        if r["row_kind"] is None:
+            continue
         cause = r["row_kind"] == "cause"
         key = str(r["key"]) if r["key"] is not None else None
         items.append({
@@ -2014,7 +2028,7 @@ async def alarm_board(session: AsyncSession, *, categories: list[str],
             #
             # An incident's are its own (its peak, kept while it recovers and
             # the same on every panel); a fold takes its open root's class.
-            "class": r.get("ui_class") or ("alarm" if int(r["alarms"]) > 0 else "alert"),
+            "class": r["row_class"],
             # Set on an incident whose causes have all cleared: when that was
             # first seen, how many conditions it held at its largest, and how
             # many are still open - recovery is a STATE, not a lower severity.
@@ -2025,8 +2039,12 @@ async def alarm_board(session: AsyncSession, *, categories: list[str],
             "rooms": int(r["rooms"]), "devices": int(r["devices"]),
             "worst": _SEVERITY_BY_RANK[min(int(r["worst_rank"]), 4)],
         })
-    return {"items": items, "total": int(rows[0]["total"]) if rows else 0,
-            "limit": limit, "offset": offset}
+    whole = rows[0]
+    alarms = int(whole["total_alarms"])
+    return {"items": items, "total": int(whole["total"]),
+            "alarms": alarms, "alerts": int(whole["total_n"]) - alarms,
+            "all_rows": int(whole["all_rows"]), "facets": whole["facets"],
+            "unlocated": unlocated, "limit": limit, "offset": offset}
 
 
 async def alarm_trend(session: AsyncSession, *, categories: list[str],

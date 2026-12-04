@@ -214,8 +214,19 @@ class _BoardSession:
         self.rows, self.sql, self.params = rows, "", {}
 
     async def execute(self, stmt, params=None):
+        if "FROM board" not in str(stmt):      # the conditions with no room
+            return _First({"n": 7, "alarms": 2})
         self.sql, self.params = str(stmt), params or {}
-        return _Rows(self.rows)
+        return _Rows(self.rows or [dict(_COUNTS, row_kind=None)])
+
+
+class _First(_Rows):
+    def first(self):
+        return self._rows
+
+
+#: What rides on every row, and on the one row of an empty page.
+_COUNTS = {"total": 0, "total_n": 0, "total_alarms": 0, "all_rows": 0, "facets": {}}
 
 
 def _board_row(**kw):
@@ -224,7 +235,8 @@ def _board_row(**kw):
            "alarm_type": "ups_output_overload", "severity": "MAJOR", "device_id": "d1",
            "device_name": "UPSA-DC1-UR", "room_id": "r1", "room_name": "UPS Room",
            "site_code": "DC1", "state": "ACTIVE", "message": None, "instance": "",
-           "response_class": "alarm", "label": "", "total": 3, "last_seen": None}
+           "response_class": "alarm", "label": "", "last_seen": None, "row_class": "alarm",
+           **_COUNTS, "total": 3, "total_n": 502, "total_alarms": 264, "all_rows": 3}
     row.update(kw)
     return row
 
@@ -235,7 +247,8 @@ def test_the_board_lists_causes_and_alarms_worst_first_and_pages_in_the_database
     from app.services import estate as svc
     rows = [_board_row(row_kind="cause", key="inc-1", is_incident=True, n=499, alarms=263,
                        rooms=4, devices=256, worst_rank=0, title="CHL1-DC1-CP: chiller"),
-            _board_row(row_kind="cause", key=None, n=2, alarms=0, worst_rank=3),
+            _board_row(row_kind="cause", key=None, n=2, alarms=0, worst_rank=3,
+                       row_class="alert"),
             _board_row()]
     s = _BoardSession(rows)
     out = asyncio.run(svc.alarm_board(s, categories=["power"], search="ups",
@@ -250,7 +263,7 @@ def test_the_board_lists_causes_and_alarms_worst_first_and_pages_in_the_database
     # class likewise; recovery is carried as a state beside them.
     assert "i.evidence->>'peak'" in s.sql and "i.evidence->>'peak_class'" in s.sql
     row = _board_row(row_kind="cause", key="inc-2", is_incident=True, n=4, alarms=0,
-                     worst_rank=0, ui_class="alarm", recovering_since="2026-11-27T10:20:00+00:00",
+                     worst_rank=0, recovering_since="2026-11-27T10:20:00+00:00",
                      peak_n=729, open_n=4)
     got = asyncio.run(svc.alarm_board(_BoardSession([row]),
                                       categories=["it_equipment"]))["items"][0]
@@ -259,8 +272,54 @@ def test_the_board_lists_causes_and_alarms_worst_first_and_pages_in_the_database
     assert out["total"] == 3 and out["offset"] == 50
     assert s.params["limit"] == 25 and s.params["offset"] == 50 and s.params["q"] == "%ups%"
     assert "ORDER BY worst_rank, (row_kind <> 'cause')" in s.sql
-    assert "count(*) OVER () AS total" in s.sql and "LIMIT :limit OFFSET :offset" in s.sql
+    assert "LIMIT :limit OFFSET :offset" in s.sql
     assert ":standings" not in s.sql and ":causes" not in s.sql
+    # What the heading says: the rows, and the conditions in them.
+    assert (out["alarms"], out["alerts"], out["all_rows"]) == (264, 238, 3)
+
+
+def test_a_filter_picks_rows_and_a_menu_leaves_its_own_out():
+    """MAJOR listed a CRITICAL incident for the major alarms inside it, and a
+    menu offered 216 criticals over a table of one row."""
+    import asyncio
+    import re
+
+    from app.services import estate as svc
+    s = _BoardSession([])
+    out = asyncio.run(svc.alarm_board(
+        s, categories=["cooling"], severities=["major"], response_classes=["alarm"],
+        states=["active"], device_types=["switch"], alarm_types=["link_down"],
+        detections=["state"], search="hall a"))
+    assert s.params["severities"] == ["MAJOR"] and s.params["states"] == ["ACTIVE"]
+    base = s.sql[s.sql.index("base AS ("):s.sql.index("grp AS (")]
+    assert not re.search(r":(severities|response_classes|states|alarm_types|q)", base)
+    assert ":detections" not in s.sql                       # history's axis
+    # A device kind and a condition together mean one condition: a down link
+    # ON a switch, not an incident with a switch in it and a link down elsewhere.
+    assert re.search(r"k\.key = b\.key AND k\.device_type = ANY\(.*?\) "
+                     r"AND k\.alarm_type = ANY", s.sql)
+    assert "x.alarm_type <> 'cascade_incident'" in s.sql    # a name, not a fault
+    menus = s.sql[s.sql.index("'severity', COALESCE"):]
+    severity = menus[:menus.index("'response_class'")]
+    assert "f.ok_severity" not in severity and "f.ok_state" in severity
+    # Nothing on the page is still an answer: the menus, and no rows.
+    assert out["items"] == [] and out["total"] == 0 and out["facets"] == {}
+
+
+def test_an_alarms_panel_leaves_alerts_out_before_the_rows_are_made():
+    """Its counter counts rows over the alarm class, so the panel must too; a
+    filter on the row's class would keep an incident whose alarms are over."""
+    import asyncio
+
+    from app.services import estate as svc
+    s = _BoardSession([])
+    out = asyncio.run(svc.alarm_board(s, categories=["cooling"], alarms_only=True))
+    base = s.sql[s.sql.index("base AS ("):s.sql.index("kinds AS (")]
+    assert "a.response_class = 'alarm'" in base
+    assert out["unlocated"] == 2
+    # A condition with no room is in no site's panel.
+    assert asyncio.run(svc.alarm_board(s, categories=["cooling"],
+                                       datacenter_id="dc"))["unlocated"] == 0
 
 
 def test_a_cause_is_said_once():
@@ -271,7 +330,8 @@ def test_a_cause_is_said_once():
     from app.services import estate as svc
     s = _BoardSession([])
     out = asyncio.run(svc.alarm_board(s, categories=["cooling"]))
-    assert out == {"items": [], "total": 0, "limit": 25, "offset": 0}
+    assert out == {"items": [], "total": 0, "alarms": 0, "alerts": 0, "all_rows": 0,
+                   "facets": {}, "unlocated": 7, "limit": 25, "offset": 0}
     # Grouped by the row that says each condition - the counters' key.
     from app.core.alert_taxonomy import board_key_sql
     assert f"{board_key_sql('a')} AS bkey" in s.sql
@@ -325,7 +385,7 @@ def test_an_incident_is_shown_as_one_only_once_it_is_a_cascade():
     assert "x.alarm_type = 'cascade_incident'" in s.sql
     # Once a cascade, always named one: the common alarm may have cleared.
     lateral = s.sql[s.sql.index("LEFT JOIN LATERAL"):s.sql.index(") e ON")]
-    assert "x.state" not in lateral
+    assert "x.state" not in lateral[lateral.index("WHERE"):lateral.index("ORDER BY")]
     assert "x.attributes->>'incident_id' = i.id::text" in lateral
     assert "COALESCE(e.on, false) AS is_incident" in s.sql
     assert "CASE WHEN e.on THEN i.title END AS title" in s.sql

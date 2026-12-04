@@ -230,8 +230,14 @@ CAUSE choice. The Live tab of every alarm panel is one list, worst first:
   incident's lead stays on a cooling panel whose list has no row for it.
 - Order: severity, then causes before single alarms, then size, then newest.
 - `GET /estate/alarm-board` returns it, paged in the database over a total
-  order, with `q` searching titles, devices, conditions, rooms and sites.
-  The panel's chips narrow it as they narrow everything else.
+  order, with `q` searching titles and the devices, conditions, rooms and
+  sites under each row.
+- The Live filters pick ROWS (2026-12-04). Severity, Class and Handled are the
+  row's own; Device and Condition are what is under it. The number beside a
+  value is the rows it leaves, and the heading is the rows too, with the
+  alarms and alerts in them beside it. They used to pick conditions, so MAJOR
+  listed a CRITICAL incident, and a panel of one row was headed 499. `Found
+  by` is on History only, where the filters still count conditions.
 - An incident is shown as one only once it is a cascade: its common alarm
   is up (consequences on three devices, `CASCADE_MIN_DEVICES`, the ISA-18.2
   flood point). Before that its row is its root alarm - "CHL1-DC1-CP:

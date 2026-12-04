@@ -4417,7 +4417,25 @@ export interface AlarmBoardItem {
    *  incident's is its peak, kept until it closes. */
   worst: string;
 }
-export interface AlarmBoard { items: AlarmBoardItem[]; total: number; limit: number; offset: number }
+/** One value of a board menu: the rows it would leave. */
+export interface AlarmBoardFacet { key: string; label?: string | null; n: number }
+export interface AlarmBoard {
+  items: AlarmBoardItem[];
+  /** Rows the filters and the search leave, and the conditions in them. */
+  total: number;
+  alarms: number;
+  alerts: number;
+  /** Rows with no filter. */
+  all_rows: number;
+  /** Severity, class and handled are the row's own. A row counts once in each
+   *  device kind and condition under it, so those do not add up to the rows. */
+  facets: Record<'severity' | 'response_class' | 'state' | 'device_type' | 'alarm_type',
+                 AlarmBoardFacet[]>;
+  /** Open conditions with no room, which no row says. */
+  unlocated: number;
+  limit: number;
+  offset: number;
+}
 
 /** The chips as query parameters. One place, so another row later is one
  *  line here rather than one per endpoint. Every key is the parameter name. */
@@ -6131,14 +6149,15 @@ export const api = {
 
   /** The live panel, one page: causes and independent alarms, worst first. */
   alarmBoard: (categories: string[], facets: AlarmFacets | undefined,
-               scope: { site?: string; room?: string } | undefined,
+               scope: { site?: string; room?: string } | undefined, alarmsOnly: boolean,
                q: string, limit: number, offset: number) => {
-    const { standing: _s, cause: _c, ...rest } = facets ?? {};
+    const { standing: _s, cause: _c, detection: _d, ...rest } = facets ?? {};
     return request<AlarmBoard>(`/estate/alarm-board?limit=${limit}&offset=${offset}&`
       + categories.map((x) => `category=${encodeURIComponent(x)}`).join('&')
       + facetQuery(rest)
       + (scope?.site ? `&site=${encodeURIComponent(scope.site)}` : '')
       + (scope?.room ? `&room=${encodeURIComponent(scope.room)}` : '')
+      + (alarmsOnly ? '&alarms_only=true' : '')
       + (q ? `&q=${encodeURIComponent(q)}` : ''));
   },
 
