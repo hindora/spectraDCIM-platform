@@ -557,7 +557,7 @@ button.facet.on {
 
 /* "of 8,584 · filtered" is context, not a call to action: the muted ink,
    not the response colour the of-which span otherwise wears. */
-.of-which.filtered { color: var(--text-muted); }
+.sheet-head h2 .of-which.filtered { color: var(--text-muted); }
 
 /* --- the alarm panel ------------------------------------------------------
  *
