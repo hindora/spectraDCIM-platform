@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   api, type AlarmCategory, type PowerBank, type PowerFailover, type PowerFeeds, type PowerOutlets, type PowerRow,
   type PowerSpread,
@@ -581,10 +581,6 @@ export function Power() {
       <PageHead
         title="Power"
         loading={supplyTab ? supplyLoading : loading}
-        sub={<>Metered draw against what each rack and hall was built for. Amber from {bands.warn_pct} % of
-          rating, red from {bands.critical_pct} %; rack PDUs are excluded from every total so the servers behind
-          them are not counted twice.{' '}
-          <Link to="/power?scope=supply">The feed: supplies and redundancy →</Link></>}
         kpis={supplyTab ? [
           { caption: 'Utility', value: sh ? `${sh.utility.healthy}/${sh.utility.total}` : null,
             tone: sh && sh.utility.healthy < sh.utility.total ? 'critical' : 'ok',
@@ -814,6 +810,7 @@ export function Power() {
         ...(data?.notes ?? []),
         'The trends read the five-minute rollup for up to two days of hourly points and '
         + 'the hourly rollup beyond, with the newest two hours redrawn from the readings; '
+        + 'daily points read the daily rollup, and the newest days the hourly one; '
         + 'a gap in a line is a period nothing reported.',
         // The one number that would otherwise look like an error: the header
         // totals the whole estate, the rows show white space.
