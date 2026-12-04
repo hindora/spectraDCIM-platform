@@ -147,3 +147,26 @@ async def test_a_platform_alarm_is_decided_too(session):
         session, alarm_type="collector_duplicate", instance=uuid.uuid4().hex,
         severity="MAJOR", message="m", observed_at=AT)
     assert row["severity"] == "MINOR"
+
+
+@live
+async def test_a_milder_second_report_leaves_severity_and_class_agreeing(session):
+    dev = await session.scalar(text(
+        "INSERT INTO device (name, device_type, lifecycle) VALUES (:n, 'pdu', 'in_service') "
+        "RETURNING id::text"), {"n": uuid.uuid4().hex})
+
+    async def report(alarm_type, severity, source):
+        row = await repo.raise_alarm(
+            session, device_id=dev, alarm_type=alarm_type, instance="", severity=severity,
+            message="m", source=source, observed_at=AT)
+        return row["severity"], await session.scalar(text(
+            "SELECT response_class FROM alarm WHERE id = CAST(:i AS uuid)"), {"i": row["id"]})
+
+    # Nobody decided this one: the trap's CRITICAL stands, and so does its class.
+    assert await report("link_flap", "CRITICAL", "snmp_trap") == ("CRITICAL", "alarm")
+    assert await report("link_flap", "WARNING", "threshold") == ("CRITICAL", "alarm")
+    # Decided while it was open.
+    assert await report("link_down", "MAJOR", "snmp_trap") == ("MAJOR", "alarm")
+    await repo.set_class(session, alarm_type="link_down", instance="", device_type="",
+                         response_class="alert", actor="a")
+    assert await report("link_down", "WARNING", "threshold") == ("MINOR", "alert")

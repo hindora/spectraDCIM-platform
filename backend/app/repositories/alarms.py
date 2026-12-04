@@ -269,6 +269,17 @@ _SEV_RANK = ("CASE {col}::text WHEN 'CRITICAL' THEN 0 WHEN 'MAJOR' THEN 1 "
              "ELSE 5 END")
 
 
+#: An open alarm reported again takes the new severity when it is worse, or
+#: when it comes from whoever set the one it has.
+_TAKES_NEW = (f"({_SEV_RANK.format(col='EXCLUDED.severity')} "
+              f"< {_SEV_RANK.format(col='alarm.severity')} "
+              "OR alarm.source IS NOT DISTINCT FROM EXCLUDED.source)")
+_DECIDED_NOW = alert_taxonomy.class_lookup_sql(
+    "alarm.alarm_type", "alarm.instance",
+    f"(SELECT {alert_taxonomy.class_device_type_sql('cd')} FROM device cd "
+    "WHERE cd.id = alarm.device_id)")
+
+
 # ------------------------------------------------------------------ alarms
 
 async def raise_alarm(session: AsyncSession, *, device_id: str, alarm_type: str,
@@ -396,12 +407,11 @@ async def raise_alarm(session: AsyncSession, *, device_id: str, alarm_type: str,
             -- severity: a threshold rule walking its own value back down
             -- through its own bands is telling the truth about its own
             -- measurement. Otherwise the way down is the clear path.
+            -- Kept, it is still held to a class decided since it was raised.
             severity         = CASE
-                WHEN {_SEV_RANK.format(col='EXCLUDED.severity')}
-                   < {_SEV_RANK.format(col='alarm.severity')}
-                  OR alarm.source IS NOT DISTINCT FROM EXCLUDED.source
-                THEN EXCLUDED.severity
-                ELSE alarm.severity
+                WHEN {_TAKES_NEW} THEN EXCLUDED.severity
+                ELSE CAST({alert_taxonomy.severity_within_sql(
+                    "CAST(alarm.severity AS text)", _DECIDED_NOW)} AS severity_t)
             END,
             message          = EXCLUDED.message,
             trigger_value    = EXCLUDED.trigger_value,
@@ -421,8 +431,13 @@ async def raise_alarm(session: AsyncSession, *, device_id: str, alarm_type: str,
             -- stops being something to schedule and becomes something to
             -- answer. `category` deliberately does NOT follow - it records
             -- what kind of thing this was when it was raised - but urgency is
-            -- a property of the condition now, not of its history.
-            response_class   = EXCLUDED.response_class,
+            -- a property of the condition now, not of its history. When the
+            -- severity was kept the class is too: a poll's WARNING must not
+            -- make an alert of what a trap says is CRITICAL.
+            response_class   = CASE
+                WHEN {_TAKES_NEW} THEN EXCLUDED.response_class
+                ELSE COALESCE({_DECIDED_NOW}, alarm.response_class)
+            END,
             -- Merged, never replaced: a caller that passes no attributes
             -- (every L1 detector) concatenates an empty object, which is a no-op.
             attributes       = alarm.attributes
