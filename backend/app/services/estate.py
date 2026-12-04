@@ -2080,6 +2080,15 @@ _TAIL_FROM_FINE = timedelta(hours=3)
 #: today and the three days before it are still read from the hourly rollup.
 _DAILY_TAIL = timedelta(days=3)
 
+#: The hour in progress is a SUM over devices, so until the slowest has been
+#: polled (every ten minutes) it is short of some and draws as a collapse:
+#: 320 kW fell to 20 at the turn of every hour. It is left out until then.
+_HOUR_FILLS = timedelta(minutes=12)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
 
 def _trend_window(*, days: int, bucket: str, since: date | None,
                   until: date | None) -> tuple[datetime, datetime, timedelta, int]:
@@ -2653,8 +2662,11 @@ def _trend_answer(reads: list[tuple[bool, list[dict[str, Any]]]], ratings: dict[
                   rack_id: str | None = None) -> dict[str, Any]:
     """One scope's trend, from its rows and what it is rated for."""
     by: dict[datetime, dict[str, Any]] = {}
+    filling = _utcnow() - _HOUR_FILLS if bucket == "hour" else None
     for over, rows in reads:
         for r in rows:
+            if filling is not None and r["b"] > filling:
+                continue
             if over or r["b"] not in by:
                 by[r["b"]] = r
     rated, basis = _scope_rating(ratings, rack_id=rack_id, room_id=room_id,

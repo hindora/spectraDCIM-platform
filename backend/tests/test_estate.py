@@ -2210,6 +2210,8 @@ async def test_power_trend_fills_every_bucket_and_names_the_coincident_peak(monk
     monkeypatch.setattr(estate.repo, "power_trend", _trend)
     monkeypatch.setattr(estate.repo, "power_ratings", _returns(_ratings(
         rooms={"h": {"design_kw": 100.0, "rack_sum_kw": 60.0}})))
+    hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    monkeypatch.setattr(estate, "_utcnow", lambda: hour + timedelta(minutes=12))
 
     out = await estate.power_trend(_FakeSession(), days=1, bucket="hour", room_id="h")
     assert out["source"] == "5m" and calls == ["5m", "raw"]
@@ -2222,6 +2224,12 @@ async def test_power_trend_fills_every_bucket_and_names_the_coincident_peak(monk
     assert out["peak"]["total_kw"] == 60.0 and out["peak"]["t"] == out["points"][-1]["t"]
     assert out["buckets_with_data"] == 2
     assert out["rated_kw"] == 100.0 and out["rating_basis"] == "design"
+
+    # Minutes into the hour not every device has been polled, and a sum short
+    # of some of them is not a fall in draw.
+    monkeypatch.setattr(estate, "_utcnow", lambda: hour + timedelta(minutes=11))
+    early = await estate.power_trend(_FakeSession(), days=1, bucket="hour", room_id="h")
+    assert early["points"][-1]["total_kw"] is None and early["peak"]["total_kw"] == 48.0
 
 
 @pytest.mark.asyncio
