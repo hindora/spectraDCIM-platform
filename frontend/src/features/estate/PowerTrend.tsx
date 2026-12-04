@@ -53,11 +53,14 @@ const trendQuery = (scope: PowerTrendScope | undefined,
   gcTime: 1_800_000,
 });
 
-/** Once the estate's first chart is drawn, the other ranges are fetched, one
- *  after another. The server has them ready (`power_trend_kept`), so this
- *  costs it nothing. Not for a site, a room or a rack: those it has to read. */
-function useRangesAhead(wanted: boolean) {
+/** Once a scope's first chart is drawn, its other ranges are fetched, one
+ *  after another. The server has them ready for the estate, a site and a room
+ *  (`power_trend_kept`), so this costs it nothing. Not for a rack: that it has
+ *  to read. */
+function useRangesAhead(scope: PowerTrendScope | undefined, drawn: boolean) {
   const client = useQueryClient();
+  const { kind, id } = scope ?? {};
+  const wanted = drawn && kind !== 'rack';
   useEffect(() => {
     if (!wanted) return;
     let left = false;
@@ -65,14 +68,14 @@ function useRangesAhead(wanted: boolean) {
       for (const r of RANGES) {
         if (left) return;
         await client.prefetchQuery({
-          ...trendQuery(undefined, { key: String(r.days), days: r.days, bucket: r.bucket,
+          ...trendQuery(kind && id ? { kind, id, label: '' } : undefined, { key: String(r.days), days: r.days, bucket: r.bucket,
                                      window: undefined }),
           staleTime: 60_000,
         });
       }
     })();
     return () => { left = true; };
-  }, [client, wanted]);
+  }, [client, kind, id, wanted]);
 }
 
 function usePowerTrend(scope: PowerTrendScope | undefined, range: TrendRange) {
@@ -259,7 +262,7 @@ function basisWords(basis: TrendData['rating_basis']): string {
 
 export function PowerDraw({ scope, range }: { scope?: PowerTrendScope; range: TrendRange }) {
   const { data, error, loading } = usePowerTrend(scope, range);
-  useRangesAhead(!scope && Boolean(data) && !loading);
+  useRangesAhead(scope, Boolean(data) && !loading);
   const where = whereOf(scope);
   const per = range.bucket === 'hour' ? 'per hour' : 'per day';
   const caption = error ? 'Could not load the trend.'

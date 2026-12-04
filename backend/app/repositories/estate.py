@@ -2915,7 +2915,8 @@ async def power_trend(session: AsyncSession, *, start: datetime, end: datetime,
                       bucket: str, source: str,
                       room_id: str | None = None,
                       datacenter_id: str | None = None,
-                      rack_id: str | None = None) -> list[dict[str, Any]]:
+                      rack_id: str | None = None,
+                      by_room: bool = False) -> list[dict[str, Any]]:
     """IT, cooling and other draw per bucket over a window, in one scope.
 
     The same arithmetic as the power table over time: each device's mean
@@ -2930,9 +2931,14 @@ async def power_trend(session: AsyncSession, *, start: datetime, end: datetime,
     buckets from the hypertable because a rollup is never more current than
     its refresh. Buckets with nothing in them are absent; the service fills
     them so the line breaks where nothing was measured.
+
+    `by_room` gives a row per bucket AND room, with `room` and `site`. A
+    device is in one room, so those rows add up to any site and to the estate:
+    one scan answers for all of them.
     """
     table = _TREND_SOURCE[source]
     width = _TREND_WIDTH[bucket]
+    room = ", room, site" if by_room else ""
     stamp, mean = ("t.ts", "t.value") if source == "raw" else ("t.bucket", "t.avg_value")
     scope = ""
     params: dict[str, Any] = {"t0": start, "t1": end, "width": width}
@@ -2950,6 +2956,8 @@ async def power_trend(session: AsyncSession, *, start: datetime, end: datetime,
             SELECT time_bucket(:width, {stamp}) AS b,
                    t.device_id,
                    dt.category AS cat,
+                   rm.id::text AS room,
+                   rm.datacenter_id::text AS site,
                    avg({mean}) AS w
             FROM {table} t
             JOIN metric m       ON m.id = t.metric_id
@@ -2963,9 +2971,9 @@ async def power_trend(session: AsyncSession, *, start: datetime, end: datetime,
               AND t.instance = ''
               AND {stamp} >= :t0 AND {stamp} < :t1
               {scope}
-            GROUP BY 1, 2, 3
+            GROUP BY 1, 2, 3, rm.id, rm.datacenter_id
         )
-        SELECT b,
+        SELECT b{room},
                COALESCE(sum(w) FILTER (WHERE cat IN ('it', 'network')), 0)/1000.0 AS it_kw,
                COALESCE(sum(w) FILTER (WHERE cat = 'cooling'), 0)/1000.0          AS cooling_kw,
                COALESCE(sum(w) FILTER (
@@ -2973,7 +2981,7 @@ async def power_trend(session: AsyncSession, *, start: datetime, end: datetime,
                                                                                   AS other_kw,
                count(DISTINCT device_id) FILTER (WHERE cat <> 'power')             AS devices
         FROM s
-        GROUP BY b
+        GROUP BY b{room}
         ORDER BY b
     """), params)).mappings().all()
     return [dict(r) for r in rows]

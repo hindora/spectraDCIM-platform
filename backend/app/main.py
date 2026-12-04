@@ -63,8 +63,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from app.services import power_live_kept, power_trend_kept
 
     power_live_kept.start(redis, partial(estate_service.power, live=True))
-    # And its estate charts, one range at a time.
-    power_trend_kept.start(redis, estate_service.power_trend)
+    # And its charts, one range at a time.
+    power_trend_kept.start(redis, estate_service.power_trends)
 
     # Scheduled discovery sweeps. Queued here, claimed and run by a collector.
     import asyncio

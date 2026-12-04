@@ -1,13 +1,15 @@
-"""The Power page's estate charts, read ahead of the people who open them.
+"""The Power page's charts, read ahead of the people who open them.
 
 The three charts share one read, and each range button is another. Read per
 click on the demo host (one CPU, 2026-12-04) they took 1.5 to 10 s, and
 nothing was kept, so the next click on the same button paid again. The slow
 part is the first read: a week of one metric lies scattered over the rollup.
 
-So one loop reads the four preset ranges for the WHOLE ESTATE, one at a time,
-and readers are handed the last answer. A site, a room, a rack or a picked
-window is still read when asked: there are too many to read ahead.
+So one loop reads the four preset ranges, one at a time, and readers are
+handed the last answer. A range is read once for the estate, every site and
+every room together (`estate.power_trends`): it is the estate's one scan,
+added up per room, so the rooms cost no reads of their own. A rack or a picked
+window is still read when asked.
 
 * Hourly ranges are read every five minutes, which is how often the page asks
   again and how often the five-minute rollup moves; daily ones every fifteen.
@@ -28,17 +30,15 @@ import contextlib
 import json
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Any, NamedTuple
-
-from fastapi.encoders import jsonable_encoder
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
 
 log = get_logger(__name__)
 
 #: The version goes up when the answer's shape does.
-KEY = "dcim:power-trend:v1:"
+KEY = "dcim:power-trend:v2:"
 Range = tuple[int, str]
 
 
@@ -118,8 +118,10 @@ async def _read(r: Range, compute: Compute) -> dict[str, Any]:
 
     began = time.time()
     async with get_sessionmaker()() as session:
-        value = jsonable_encoder(await compute(session, days=r[0], bucket=r[1]))
+        answers = await compute(session, days=r[0], bucket=r[1])
     took = time.time() - began
+    # Through JSON once, so this process serves what another would read back.
+    value = json.loads(json.dumps(answers, default=datetime.isoformat))
     if took > SLOW_S:
         log.info("power trend read slow", days=r[0], seconds=round(took, 1))
     _memo[r] = {"at": began, "took": took, "value": value}
@@ -182,14 +184,15 @@ async def _run() -> None:
         await asyncio.sleep(TICK_S)
 
 
-async def read(session: AsyncSession, compute: Compute, *, days: int,
-               bucket: str) -> dict[str, Any]:
-    """The estate's trend for `days`, kept if it is one of the presets."""
-    r = (days, bucket)
-    if _redis is None or r not in RANGES:
-        return await compute(session, days=days, bucket=bucket)
+async def read(scope: str, *, days: int, bucket: str) -> dict[str, Any] | None:
+    """One scope's trend ("", "site:<id>" or "room:<id>"), or None when it is
+    not kept here - not a preset, or a room newer than the answer - and the
+    caller has to read it."""
+    r, compute = (days, bucket), _compute
+    if _redis is None or compute is None or r not in RANGES:
+        return None
     kept = await _kept(r)
     if kept is not None and time.time() - kept["at"] <= RANGES[r].serve_s:
-        return kept["value"]
+        return kept["value"].get(scope)
     # Shielded: a reader who leaves does not cancel it for the rest.
-    return await asyncio.shield(_shared(r, compute))
+    return (await asyncio.shield(_shared(r, compute))).get(scope)

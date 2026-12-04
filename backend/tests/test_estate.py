@@ -2271,6 +2271,55 @@ async def test_daily_power_points_read_the_daily_rollup_and_the_newest_days_the_
     assert [c[0] for c in calls] == ["1d", "1h"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("days", "bucket"), [(1, "hour"), (7, "hour"), (90, "day")])
+async def test_every_scope_from_one_scan_is_what_it_is_when_asked_for_alone(
+        monkeypatch, days, bucket):
+    """Two sites, three rooms, reads that disagree and leave gaps in different
+    rooms: adding rooms up must not change what a site or the estate shows."""
+    rooms = {"r1": "s1", "r2": "s1", "r3": "s2"}
+    calls = []
+
+    async def _trend(session, *, start, end, source, by_room=False,
+                     room_id=None, datacenter_id=None, **kw):
+        calls.append(source)
+        width = timedelta(hours=1) if kw["bucket"] == "hour" else timedelta(days=1)
+        level = {"1d": 1.0, "1h": 2.0, "5m": 3.0, "raw": 4.0}[source]
+        rows = []
+        for n, (room, site) in enumerate(rooms.items(), 1):
+            if room_id not in (None, room) or datacenter_id not in (None, site):
+                continue
+            t, k = start, 0
+            while t < end:
+                # The hourly rollup lacks its newest bucket; r2 was off for a while.
+                if not (source == "1h" and end - t <= width) and not (n == 2 and k % 3 == 0):
+                    rows.append({"b": t, "room": room, "site": site, "it_kw": level * n,
+                                 "cooling_kw": 0.5 * n, "other_kw": 0.25, "devices": n})
+                t, k = t + width, k + 1
+        if by_room:
+            return rows
+        out = {}
+        for r in rows:
+            at = out.setdefault(r["b"], dict.fromkeys(
+                ("it_kw", "cooling_kw", "other_kw", "devices"), 0) | {"b": r["b"]})
+            for f in ("it_kw", "cooling_kw", "other_kw", "devices"):
+                at[f] += r[f]
+        return list(out.values())
+    monkeypatch.setattr(estate.repo, "power_trend", _trend)
+    monkeypatch.setattr(estate.repo, "power_ratings", _returns(_ratings(
+        rooms={r: {"design_kw": 10.0, "rack_sum_kw": None} for r in (*rooms, "empty")},
+        sites={s: {"design_kw": 20.0, "rack_sum_kw": None} for s in ("s1", "s2")})))
+
+    every = await estate.power_trends(_FakeSession(), days=days, bucket=bucket)
+    assert len(calls) == len(set(calls))  # each table once, whatever the rooms
+    assert set(every) == {"", "site:s1", "site:s2", "room:r1", "room:r2", "room:r3", "room:empty"}
+    for key, got in every.items():
+        kind, _, i = key.partition(":")
+        ids = {"": {}, "site": {"datacenter_id": i}, "room": {"room_id": i}}[kind]
+        assert got == await estate.power_trend(_FakeSession(), days=days, bucket=bucket, **ids)
+    assert every["room:empty"]["buckets_with_data"] == 0 < every["site:s2"]["buckets_with_data"]
+
+
 def test_the_scope_rating_follows_the_table_rule():
     ratings = _ratings(
         racks={"r": {"design_kw": 10.0, "rack_sum_kw": None},

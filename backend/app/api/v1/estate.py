@@ -496,10 +496,13 @@ async def power_trend(
         except ValueError:
             raise HTTPException(status.HTTP_400_BAD_REQUEST,
                                 f"{name} is not a uuid: {value}") from None
-    if not (room or site or rack or since or until):
-        # The whole estate's presets are read ahead: see power_trend_kept.
-        return await power_trend_kept.read(session, service.power_trend,
-                                           days=days, bucket=bucket)
+    if not (rack or since or until):
+        # The presets are read ahead for the estate, the sites and the rooms.
+        # A room beats a site, as it does in the read itself.
+        scope = f"room:{UUID(room)}" if room else f"site:{UUID(site)}" if site else ""
+        kept = await power_trend_kept.read(scope, days=days, bucket=bucket)
+        if kept is not None:
+            return kept
     try:
         return await service.power_trend(
             session, days=days, bucket=bucket, since=since, until=until,

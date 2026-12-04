@@ -1,4 +1,4 @@
-"""The Power page's estate charts are read ahead by the API's loop."""
+"""The Power page's charts are read ahead by the API's loop."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import pytest
 from app.services import power_trend_kept as kept
 
 WEEK = (7, "hour")
+ROOM = "room:r1"
 
 
 class FakeRedis:
@@ -39,7 +40,7 @@ class Compute:
         await asyncio.sleep(0.02)
         if self.fail:
             raise RuntimeError("no database")
-        return {"days": days, "n": len(self.calls)}
+        return {s: {"days": days, "n": len(self.calls), "scope": s} for s in ("", ROOM)}
 
 
 @pytest.fixture
@@ -60,7 +61,7 @@ def store(monkeypatch):
 
 
 def answer(at, took=1.0):
-    return {"at": at, "took": took, "value": {"n": 99}}
+    return {"at": at, "took": took, "value": {"": {"n": 99}}}
 
 
 def test_the_loop_reads_one_range_a_tick_and_readers_read_none(store):
@@ -71,7 +72,9 @@ def test_the_loop_reads_one_range_a_tick_and_readers_read_none(store):
             await kept.tick()
             assert len(compute.calls) == n
         await kept.tick()  # nothing is due
-        return [await kept.read(None, compute, days=d, bucket=b) for d, b in kept.RANGES]
+        for d, b in kept.RANGES:
+            assert (await kept.read(ROOM, days=d, bucket=b))["scope"] == ROOM
+        return [await kept.read("", days=d, bucket=b) for d, b in kept.RANGES]
 
     got = asyncio.run(go())
     assert compute.calls == list(kept.RANGES)
@@ -91,19 +94,18 @@ def test_the_page_presets_are_the_ranges_kept():
         == set(kept.RANGES)
 
 
-def test_a_window_that_is_not_a_preset_is_read_when_asked(store):
+def test_what_is_not_kept_is_left_to_the_caller(store, monkeypatch):
     _, compute = store
-    asyncio.run(kept.read(None, compute, days=14, bucket="day"))
-    asyncio.run(kept.read(None, compute, days=14, bucket="day"))
-    assert compute.calls == [(14, "day")] * 2
 
+    async def ask(scope, days, bucket):
+        return await kept.read(scope, days=days, bucket=bucket)
 
-def test_without_a_start_every_read_computes(store, monkeypatch):
-    _, compute = store
+    assert asyncio.run(ask("", 14, "day")) is None and not compute.calls
+    # A room added since the last read.
+    assert asyncio.run(ask("room:new", 7, "hour")) is None
+    # A test or a script, which never started the loop.
     monkeypatch.setattr(kept, "_redis", None)
-    asyncio.run(kept.read(None, compute, days=7, bucket="hour"))
-    asyncio.run(kept.read(None, compute, days=7, bucket="hour"))
-    assert len(compute.calls) == 2
+    assert asyncio.run(ask("", 7, "hour")) is None
 
 
 def test_an_answer_too_old_is_not_served_and_waiters_share_a_read(store):
@@ -113,7 +115,7 @@ def test_an_answer_too_old_is_not_served_and_waiters_share_a_read(store):
 
     async def go():
         return await asyncio.gather(
-            *(kept.read(None, compute, days=7, bucket="hour") for _ in range(4)))
+            *(kept.read(s, days=7, bucket="hour") for s in ("", "", ROOM, ROOM)))
 
     assert [g["n"] for g in asyncio.run(go())] == [1] * 4 and len(compute.calls) == 1
 

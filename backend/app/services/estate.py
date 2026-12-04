@@ -21,6 +21,7 @@ Two rules run through the whole module:
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -2569,33 +2570,93 @@ async def power_trend(session: AsyncSession, *, days: int = 7,
     """
     start, end, width, days = _trend_window(days=days, bucket=bucket,
                                             since=since, until=until)
+    src, reads = await _trend_reads(session, start, end, bucket, room_id=room_id,
+                                    datacenter_id=datacenter_id, rack_id=rack_id)
+    return _trend_answer(reads, await repo.power_ratings(session), start=start, end=end,
+                         width=width, days=days, bucket=bucket, src=src, room_id=room_id,
+                         datacenter_id=datacenter_id, rack_id=rack_id)
+
+
+async def power_trends(session: AsyncSession, *, days: int, bucket: str) -> dict[str, Any]:
+    """`power_trend` for the estate, every site and every room, from the one
+    scan the estate needs anyway: each room's rows, added up.
+
+    Keyed "" for the estate, else "site:<id>" or "room:<id>".
+    """
+    start, end, width, days = _trend_window(days=days, bucket=bucket, since=None, until=None)
+    src, reads = await _trend_reads(session, start, end, bucket, by_room=True)
+    ratings = await repo.power_ratings(session)
+    out: dict[str, Any] = {}
+    # Each read is added up per scope BEFORE the reads are laid over each
+    # other, so every scope gets the answer it gets when asked for alone.
+    summed = [(over, _by_scope(rows)) for over, rows in reads]
+    scopes: list[tuple[str, dict[str, str]]] = [("", {})]
+    scopes += [(f"site:{i}", {"datacenter_id": i}) for i in ratings["sites"]]
+    scopes += [(f"room:{i}", {"room_id": i}) for i in ratings["rooms"]]
+    for key, ids in scopes:
+        out[key] = _trend_answer([(over, by.get(key, [])) for over, by in summed], ratings,
+                                 start=start, end=end, width=width, days=days,
+                                 bucket=bucket, src=src, **ids)
+        # A room's worth of arithmetic at a time, so requests get a turn.
+        await asyncio.sleep(0)
+    return out
+
+
+def _by_scope(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """One read's per-room rows as rows per scope, keyed as `power_trends` is."""
+    sums: dict[str, dict[datetime, dict[str, Any]]] = {}
+    for r in rows:
+        keys = [""]
+        if r["site"]:
+            keys.append(f"site:{r['site']}")
+        if r["room"]:
+            keys.append(f"room:{r['room']}")
+        for key in keys:
+            at = sums.setdefault(key, {}).setdefault(r["b"], {
+                "b": r["b"], "it_kw": 0.0, "cooling_kw": 0.0, "other_kw": 0.0, "devices": 0})
+            for f in ("it_kw", "cooling_kw", "other_kw"):
+                at[f] += float(r[f])
+            at["devices"] += r["devices"]
+    return {key: list(by.values()) for key, by in sums.items()}
+
+
+async def _trend_reads(session: AsyncSession, start: datetime, end: datetime, bucket: str,
+                       **kw: Any) -> tuple[str, list[tuple[bool, list[dict[str, Any]]]]]:
+    """The reads a power trend is made of, in the order they are laid down,
+    each with whether it replaces a bucket already there or only fills one
+    that is missing. First, the name of the main source."""
+    async def read(source: str, t0: datetime, t1: datetime) -> list[dict[str, Any]]:
+        return await repo.power_trend(session, start=t0, end=t1, bucket=bucket,
+                                      source=source, **kw)
+
     src = "5m" if bucket == "hour" and end - start <= _FINE_SOURCE_UP_TO else "1h"
-    kw = {"bucket": bucket, "room_id": room_id, "datacenter_id": datacenter_id,
-          "rack_id": rack_id}
-    read_from = start
-    by: dict[datetime, dict[str, Any]] = {}
+    reads: list[tuple[bool, list[dict[str, Any]]]] = []
     if bucket == "day":
+        read_from = start
         settled = datetime.combine(datetime.now(UTC).date(), time.min, tzinfo=UTC) - _DAILY_TAIL
         if start < settled:
             src, read_from = "1d", min(end, settled)
-            by = {r["b"]: r for r in await repo.power_trend(
-                session, start=start, end=read_from, source="1d", **kw)}
-    if read_from < end:
-        rows = await repo.power_trend(session, start=read_from, end=end,
-                                      source="1h" if src == "1d" else src, **kw)
-        by.update({r["b"]: r for r in rows})
-    if src == "1h" and bucket == "hour":
-        tail = await repo.power_trend(session, start=max(start, end - _TAIL_FROM_FINE),
-                                      end=end, source="5m", **kw)
-        for r in tail:
-            by.setdefault(r["b"], r)
-    if bucket == "hour":
-        fresh = await repo.power_trend(session, start=max(start, end - _RAW_TAIL),
-                                       end=end, source="raw", **kw)
-        for r in fresh:
-            by[r["b"]] = r
+            reads.append((True, await read("1d", start, read_from)))
+        if read_from < end:
+            reads.append((True, await read("1h", read_from, end)))
+        return src, reads
+    reads.append((True, await read(src, start, end)))
+    if src == "1h":
+        reads.append((False, await read("5m", max(start, end - _TAIL_FROM_FINE), end)))
+    reads.append((True, await read("raw", max(start, end - _RAW_TAIL), end)))
+    return src, reads
 
-    ratings = await repo.power_ratings(session)
+
+def _trend_answer(reads: list[tuple[bool, list[dict[str, Any]]]], ratings: dict[str, Any], *,
+                  start: datetime, end: datetime, width: timedelta, days: int, bucket: str,
+                  src: str, room_id: str | None = None, datacenter_id: str | None = None,
+                  rack_id: str | None = None) -> dict[str, Any]:
+    """One scope's trend, from its rows and what it is rated for."""
+    by: dict[datetime, dict[str, Any]] = {}
+    for over, rows in reads:
+        for r in rows:
+            if over or r["b"] not in by:
+                by[r["b"]] = r
     rated, basis = _scope_rating(ratings, rack_id=rack_id, room_id=room_id,
                                  datacenter_id=datacenter_id)
 
